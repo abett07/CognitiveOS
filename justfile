@@ -108,6 +108,9 @@ bench-ci-fresh-4b:
 bench-di1-auto-prompt:
     cargo run --release --offline --example bench_di1_autonomous_prompt_opt
 
+bench-di8-self-rewrite:
+    cargo run --release --offline --example bench_di8_self_rewrite
+
 # Controlled performance benchmarks (inference table + real Chromium 158 UI benchmark)
 bench: bench-inference bench-ui
 
