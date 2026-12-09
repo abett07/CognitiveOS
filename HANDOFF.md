@@ -4,6 +4,19 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Latest verified deployment & staging — Phase 12 Live Pi Services + Phase 11 9B Staged
+
+- **Git Checkpoint (`main` @ `6d423cf`):** Committed all verified `T-007`, `T-008`, and `T-012`–`T-021` work (71 files, 46 passing offline tests, zero real IPs or secrets).
+- **Phase 12 Live Persistent Pi 4B Services (`[Target: Pi 4B Debian 13.6]` — zero `sudo`, `systemd --user` with `Linger=yes`):**
+  - Deployed via `sh scripts/deploy-pi-user-systemd.sh` (exit `0`) using freshly cross-compiled ARM64 binaries (`max GLIBC_2.39`, including migration `0006_goal_budgets`).
+  - Both `cognitive-controller.service` and `cognitive-backup.timer` are `active` and `enabled` under `~/.config/systemd/user/` on `pi@raspberrypi`.
+  - Verified live over Tailscale: authenticated `GET /v1/health` returned `200 OK`, anonymous request returned `401 Unauthorized`.
+  - Triggered first live `cognitive-backup.service` run: created verified ext4 online backup `cognitive-backup-20261209T062629Z-2780.db` + `.sha256` under `~/.local/share/cognitive-os/backups/`.
+  - Pi thermal/power state: `throttled=0x0`, `35.0°C`.
+- **Phase 11 9B Model Staged (`[Host: Ubuntu 26.04.1 Workstation]`):**
+  - Downloaded & SHA-256 verified `var/t007-cache/models/Ternary-Bonsai-2-9B-PTQ1_0.gguf` (`3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b`, ~1.85 GiB, gitignored).
+  - Live 9B GPU benchmark (`sh scripts/run-phase11-9b-benchmark.sh`) is ready to run as soon as the workstation's existing port-8080 `llama-server` frees VRAM (`5810/6141 MiB` currently in use; `13 MiB` free).
+
 ## Latest verified slices — T-020 & T-021
 
 - **`T-020` §13.3 Antigravity ↔ Codex Single-Writer Quota Failover Launcher (`[Host: Ubuntu 26.04.1 Workstation]` `[Fixture: Synthetic]`):**
