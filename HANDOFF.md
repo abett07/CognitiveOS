@@ -4,6 +4,18 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Latest verified slice — T-046 (Phase 11 Three-Model Benchmark & Selection Gate Complete!)
+
+- **`T-046` Phase 11 (§18) RTX 4050 Comparison (`4B` vs `9B` vs `27B`):**
+  - Added 20-case golden fixture ([`fixtures/phase11_golden_tasks.json`](fixtures/phase11_golden_tasks.json): 16 dev + 4 held-out, 5 prompt-injection notes) and evaluation harness ([`scripts/run-phase11-eval.py`](scripts/run-phase11-eval.py)).
+  - **9B E2E (`sh scripts/run-phase11-9b-benchmark.sh`):** Verified SHA-256 (`Ternary-Bonsai-2-9B-PTQ1_0.gguf`), `2061->2167 MiB` VRAM (`3656 MiB` free), cold `1070 ms` / warm `26–316 ms`, verified `project` artifact (`attempt=1`).
+  - **3-Model Golden & Schema Results (full table in [`docs/reports/benchmarks-and-limitations.md`](docs/reports/benchmarks-and-limitations.md)):**
+    - `bonsai-2-4b` (`Vulkan1`): `100/100` schema, `30/60` (`50.0%`) golden, `247.10 ms` median / `73.53 tok/s`, `1181–1235 MiB` VRAM.
+    - `bonsai-2-9b` (`Vulkan1`): `100/100` schema, `45/60` (`75.0%`) golden, `414.39 ms` median / `50.10 tok/s`, `2167 MiB` peak VRAM (`3656 MiB` free), zero OOM.
+    - `bonsai-2.5-27b` (`CUDA`, port `8080`): `17/20` (`85.0%`) golden, `868.19 ms` median / `16.02 tok/s`, `5772 MiB` VRAM (`50–236 MiB` free), aborted once with `CUDA error: out of memory` in `cudaGraphInstantiate` during sustained schema batch.
+  - **Selection Conclusion:** `9B` (`Ternary-Bonsai-2-9B-PTQ1_0`) is the recommended autonomous RTX 4050 daemon default (`100/100` schema + `75%` accuracy + `3.6 GiB` VRAM headroom); untrusted note injections swayed all 3 models (`20%–40%`), empirically confirming mandatory System 0 policy & owner review gates.
+  - **Restored Live Services & Pi Soak Sample:** `bonsai-llama-8080.service` & `cognitive-worker.service` restored (`active`, `{"status":"ok"}`); Pi soak sample #4 recorded (`33.1°C`, `throttled=0x0`, `7533 MiB` avail, both services `active`).
+
 ## Latest verified slices — T-043, T-044 & T-045 (Full UI Surface, Optional Live External Connectors & Live Pi v11 Refresh)
 
 - **`T-043` Full Interactive `/dashboard/*` & `/v1/*` Surface (`UI-01..11`):**

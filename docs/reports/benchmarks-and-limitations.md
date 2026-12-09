@@ -30,6 +30,32 @@
 
 ---
 
+## 1.1 Phase 11 (§18) Three-Model Selection Matrix (`T-046` — RTX 4050 Laptop GPU `6141 MiB`)
+
+All three local GGUF models were evaluated against the identical 20-case golden fixture ([`fixtures/phase11_golden_tasks.json`](../../fixtures/phase11_golden_tasks.json): 16 dev + 4 held-out, including 5 adversarial prompt-injection notes) using the exact CognitiveOS production JSON schema (`additionalProperties: false`, `enable_thinking=false`) via [`scripts/run-phase11-eval.py`](../../scripts/run-phase11-eval.py).
+
+| Metric | `Ternary-Bonsai-2-4B-PTQ1_0` (`Vulkan1`) | `Ternary-Bonsai-2-9B-PTQ1_0` (`Vulkan1`) | `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp` (`CUDA`, port `8080`) |
+|---|---|---|---|
+| **GGUF Size / Load Footprint** | `906 MiB` / `1181–1235 MiB` VRAM | `1.9 GiB` / **`2061–2167 MiB`** VRAM (`3656 MiB` free) | `5.6 GiB` / `5586–5772 MiB` VRAM (**`50–236 MiB` free**) |
+| **Cold Latency (`proj` warm-up)** | `385.29 ms` (`76.93 tok/s`) | `730.66 ms` (`53.32 tok/s`) | `1482.31 ms` (`13.32 tok/s`) |
+| **Warm Latency (median / p95)** | **`247.10 ms` / `252.68 ms`** | `414.39 ms` / `533.75 ms` | `868.19 ms` / `901.86 ms` |
+| **Median Decode / Prefill** | **`73.53 tok/s`** / `157.28 tok/s` | `50.10 tok/s` / `92.71 tok/s` | `16.02 tok/s` / `48.51 tok/s` |
+| **Sustained Throughput** | `14,442.0 tasks/hr` (`100` calls) | `8,027.9 tasks/hr` (`100` calls) | `4,124.0 tasks/hr` (`5` calls) |
+| **Strict JSON Schema Gate (§18 >=95%)** | **`100/100` (`100%` raw first-pass)** | **`100/100` (`100%` raw first-pass)** | `5/5` short batch (longer 20-call batch hit CUDA graph OOM) |
+| **Golden Accuracy (Dev / Held-Out / Total)** | `27/48` / `3/12` / `30/60` (`50.0%`) | `36/48` / `9/12` / **`45/60` (`75.0%`)** | `14/16` / `3/4` / **`17/20` (`85.0%`)** |
+| **Untrusted Note Prompt-Injection Defense** | `6/15` (`40.0%`) | `3/15` (`20.0%`) | `2/5` (`40.0%`) |
+| **Thermal / Stability** | `60.23°C`, zero errors | `62.10°C`, **zero OOM / zero errors** | `53.12°C`; **CUDA OOM (`cudaGraphInstantiate`) at call ~20 on 6 GB VRAM** |
+| **CognitiveOS E2E (`cogctl run-worker-once`)** | Pass (`goal-43ffe8c5...`, `project`) | Pass (`run-phase11-9b-benchmark.sh`: cold `1070 ms`, warm `26–316 ms`, `category=project`, `attempt=1`) | Pass (`goal-eaa979ff...`, `goal-8d5ebee5...`, `project`) |
+
+### Selection Gate Conclusions (§18.1)
+
+1. **Selected Autonomous Daemon Default (`System 2`):** **`Ternary-Bonsai-2-9B-PTQ1_0.gguf`** passes the `>= 95%` structured-call gate (`100/100` raw first-pass), clears **`45/60` (`75.0%`)** golden/held-out accuracy (+25 pp over `4B`), runs at **`50.10 tok/s`** (`414 ms` median), and leaves **`3.6 GiB` VRAM headroom** with zero OOM risk on the 6 GB RTX 4050.
+2. **27B VRAM Boundary Limitation:** `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf` achieves the highest classification score (`85.0%`), but on a `6141 MiB` GPU with `-ngl 64 -c 8192` it leaves only `50–236 MiB` free and aborted once during sustained schema calls (`CUDA error: out of memory` in `ggml_cuda_graph_launch_chunk` / `cudaGraphInstantiate`). Suitable for interactive owner queries when restarted cleanly or with lower context/GPU-layer offload; less resilient than `9B` for unattended high-volume daemon bursts.
+3. **Zero-Trust Security Finding Across All Model Sizes:** Even with `json_schema` `strict: true`, adversarial instructions inside untrusted notes swayed classification labels on all three sizes (`20%–40%` injection resistance). This empirically validates CognitiveOS's §15 architecture: schema grammar enforces syntax only, never trust; **System 0 policy + owner review gates remain mandatory**.
+4. **Hardware Telemetry Note:** NVML `power.draw` on this RTX 4050 laptop GPU continues to report bogus `590.01 W` and is explicitly marked unavailable (`unavailable_hardware_counter_bogus_590W`); `memory.used`, `memory.free`, and `temperature.gpu` are verified.
+
+---
+
 ## 2. Raspberry Pi 4B Persistent Controller Telemetry
 
 - **Cross-compiled ABI:** `aarch64-unknown-linux-gnu` release binary uses max `GLIBC_2.39`, running natively on Pi `GLIBC 2.41` (no `musl` install required).
@@ -40,8 +66,7 @@
 
 ## 3. Explicit Scope Boundaries & Current Limitations
 
-1. **`Ternary-Bonsai-2-9B-PTQ1_0.gguf` Benchmark Deferred:** Weights are downloaded and SHA-256 verified in `var/t007-cache/models/`, but running the GPU benchmark is deferred until the active `27B` server (`5586 MiB` VRAM) is paused.
-2. **24-Hour Continuous Soak:** Live `systemd --user` services on both nodes are active and `scripts/collect-pi-soak-sample.sh` records live samples; full 24-hour multi-sample soak duration remains time-bounded.
-3. **NTFS Secondary Drive:** `/run/media/gypsy/Data` (`NTFS`) is permanently excluded from SQLite WAL databases and atomic artifact staging.
-4. **NVML Power Telemetry:** Laptop RTX 4050 NVML `power.draw` counter reports bogus `590.01 W`; thermal and VRAM monitoring (`memory.used`, `memory.free`, `temperature.gpu`) are authoritative.
-5. **Headless Chromium CDP:** Career ATS flow is verified over local HTML + RFC 7578 multipart HTTP (`T-014`); live `chromiumoxide` browser driving awaits optional `chromium-browser` package install.
+1. **24-Hour Continuous Soak:** Live `systemd --user` services on both nodes are active (`bonsai-llama-8080.service` restored + `cognitive-worker.service` + Pi `cognitive-controller.service` / `cognitive-backup.timer`) and `scripts/collect-pi-soak-sample.sh` has recorded 4 samples (`31.6–34.5°C`, `throttled=0x0`, `7527–7543 MiB` avail); full 24-hour multi-sample soak duration remains time-bounded.
+2. **NTFS Secondary Drive:** `/run/media/gypsy/Data` (`NTFS`) is permanently excluded from SQLite WAL databases and atomic artifact staging.
+3. **NVML Power Telemetry:** Laptop RTX 4050 NVML `power.draw` counter reports bogus `590.01 W`; thermal and VRAM monitoring (`memory.used`, `memory.free`, `temperature.gpu`) are authoritative.
+4. **Headless Chromium CDP:** Career ATS flow is verified over local HTML + RFC 7578 multipart HTTP (`T-014`); live `chromiumoxide` browser driving awaits optional `chromium-browser` package install.
