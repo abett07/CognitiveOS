@@ -70,6 +70,10 @@ test-evolution:
 test-evolution-security:
     python3 scripts/harness.py suite evolution-security
 
+# Evolution crash, power-loss, staged upgrade & unsafe rollback guard tests
+test-evolution-faults:
+    python3 scripts/harness.py suite evolution-faults
+
 # Controlled performance benchmarks (inference table + real Chromium 158 UI benchmark)
 bench: bench-inference bench-ui
 

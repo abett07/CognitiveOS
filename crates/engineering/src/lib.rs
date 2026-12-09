@@ -6,6 +6,7 @@
 //! captures a canonical reviewable unified diff with SHA-256 digest, and cleans up on drop.
 
 pub mod self_rewrite;
+pub mod staged_upgrade;
 
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};

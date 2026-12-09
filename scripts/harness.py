@@ -674,6 +674,17 @@ SUITE_COMMANDS: dict[str, list[list[str]]] = {
             "evolution_dream_e1_e2",
         ]
     ],
+    "evolution-faults": [
+        [
+            "cargo",
+            "test",
+            "--offline",
+            "--test",
+            "evolution_staged_upgrade_e7",
+            "--test",
+            "evolution_dream_e1_e2",
+        ]
+    ],
     "all": [
         ["cargo", "test", "--workspace", "--offline"],
         ["python3", "evals/run_eval.py", "--verify"],

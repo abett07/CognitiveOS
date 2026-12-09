@@ -4,6 +4,19 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Phase E7: Protected Staged Self-Upgrade & Rollback Guards — T-077..T-079 (2026-12-09)
+
+- **Acceptance ID / source requirement:** Phase E7 (`EVO-T22`, `T29`, `T30`, `T31`, §9 & §12.3).
+- **Actual revision, branch, host and changed files:** `main` (based on `cf57fd8`), Ubuntu 26.04.1 Workstation; added `crates/engineering/src/staged_upgrade.rs`, `tests/evolution_staged_upgrade_e7.rs`, `docs/runbooks/staged-upgrade-rollback.md`; updated `crates/engineering/src/lib.rs`, `justfile`, `scripts/harness.py`.
+- **Implementation:** Versioned staging (`releases/<release_id>/artifact.bin`, never overwriting active binary in place), exact SHA-256 + approval-expiry gate (`EVO-T22`), mandatory ChaCha20-Poly1305 encrypted pre-upgrade backup + isolated restore verification, atomic state checkpoints with `recover_interrupted_stage` entering `MaintenanceMode` on power loss (`EVO-T29`), automatic protected rollback on failed post-activation health probe (`EVO-T30`), and hard `PolicyDenied` guard blocking rollback when schema version or deletion watermark advanced (`EVO-T31`).
+- **Commands executed & results (synthetic fixture / development host):**
+  - `just test-evolution-faults` -> exit `0` (`evolution_staged_upgrade_e7` + `evolution_dream_e1_e2` PASS).
+  - `just test-all` -> exit `0` (`cargo test --workspace --offline` **92 passed; 0 failed**, `evals/run_eval.py --verify` PASS).
+  - `just verify-release` -> exit `0` (**6/7 gates PASS, 1/7 OPEN**: `pi_24h_soak_and_recovery_drill` at **24 samples** toward `2026-12-10 03:10 CST`).
+- **Next smallest executable acceptance case:** Live rollout of schema v13 + Phases E1–E7 (`T-067..T-079`) to Pi 4B + workstation when owner approves, or Phase E8 live qualification once the 24h Pi soak completes (`2026-12-10 03:10 CST`).
+
+---
+
 ## Phases E5 + E6: Self-Healing Fault Clustering & Isolated Controlled Source Self-Rewrite — T-075..T-076 (2026-12-09)
 
 - **Acceptance ID / source requirement:** Phases E5 + E6 (`EVO-T19`, `T20`, `T21`, `T22`, `T23`, `T24`, §8.1–8.6).
