@@ -227,6 +227,8 @@ pub struct ReviewQueueItem {
     pub observed_at_ms: i64,
     pub destination: Option<String>,
     pub valid_choices: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_digest_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -131,6 +131,7 @@ impl DurableStore {
                     observed_at_ms: issued_ms,
                     destination: Some(target),
                     valid_choices: vec!["approve".to_string(), "reject".to_string()],
+                    action_digest_sha256: Some(digest),
                 });
             }
         }
@@ -175,6 +176,7 @@ impl DurableStore {
                         "leave_unresolved".to_string(),
                         "dismiss_notice".to_string(),
                     ],
+                    action_digest_sha256: None,
                 });
             }
         }
@@ -223,6 +225,7 @@ impl DurableStore {
                         "select_or_correct".to_string(),
                         "defer".to_string(),
                     ],
+                    action_digest_sha256: None,
                 });
             }
         }
@@ -268,6 +271,7 @@ impl DurableStore {
                         "select_fallback".to_string(),
                         "cancel".to_string(),
                     ],
+                    action_digest_sha256: None,
                 });
             }
         }

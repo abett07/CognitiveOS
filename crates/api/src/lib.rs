@@ -550,6 +550,7 @@ struct DashboardReviewForm {
     category: String,
     expected_version: i64,
     choice: String,
+    current_action_digest: Option<String>,
     now_ms: Option<i64>,
     tz: Option<String>,
 }
@@ -732,6 +733,13 @@ async fn handle_dashboard_review_decide(
     let now_ms = clock_or_system_ms(form.now_ms);
     let tz = form.tz.as_deref().unwrap_or("America/Chicago");
     let decision = match (form.category.as_str(), form.choice.as_str()) {
+        ("pending_approval", "approve" | "reject") => ReviewDecisionRequest::DecideApproval {
+            approval_id: form.review_id.clone(),
+            expected_version: form.expected_version,
+            approve: form.choice == "approve",
+            current_action_digest: form.current_action_digest.clone().unwrap_or_default(),
+            decided_by: "dashboard_owner".to_string(),
+        },
         ("uncertain_outcome", "dismiss_notice" | "leave_unresolved") => {
             ReviewDecisionRequest::HandleUncertainOutcome {
                 task_id: form.review_id.clone(),

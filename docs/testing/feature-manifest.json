@@ -1,0 +1,564 @@
+{
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-09T12:58:27Z",
+  "git_commit": "37361f2",
+  "counts": {
+    "api_routes": 70,
+    "cli_subcommands": 0,
+    "sql_migrations": 11,
+    "integration_test_files": 28,
+    "connector_modules": 4,
+    "subsystems_total": 12,
+    "subsystems_verified": 9,
+    "subsystems_partial": 2,
+    "subsystems_intentionally_disabled": 1
+  },
+  "api_routes": [
+    {
+      "path": "/dashboard",
+      "source": "crates/api/src/lib.rs:596"
+    },
+    {
+      "path": "/dashboard/mobile",
+      "source": "crates/api/src/lib.rs:597"
+    },
+    {
+      "path": "/dashboard/review/decide",
+      "source": "crates/api/src/lib.rs:598"
+    },
+    {
+      "path": "/dashboard/career/mock/decide",
+      "source": "crates/api/src/lib.rs:599"
+    },
+    {
+      "path": "/dashboard/career/followup",
+      "source": "crates/api/src/lib.rs:600"
+    },
+    {
+      "path": "/dashboard/inbox/capture",
+      "source": "crates/api/src/lib.rs:601"
+    },
+    {
+      "path": "/v1/health",
+      "source": "crates/api/src/lib.rs:608"
+    },
+    {
+      "path": "/v1/system/health",
+      "source": "crates/api/src/lib.rs:609"
+    },
+    {
+      "path": "/v1/workers/register",
+      "source": "crates/api/src/lib.rs:610"
+    },
+    {
+      "path": "/v1/goals",
+      "source": "crates/api/src/lib.rs:611"
+    },
+    {
+      "path": "/v1/goals/{goal_id}",
+      "source": "crates/api/src/lib.rs:612"
+    },
+    {
+      "path": "/v1/control/pause",
+      "source": "crates/api/src/lib.rs:613"
+    },
+    {
+      "path": "/v1/inbox",
+      "source": "crates/api/src/lib.rs:614"
+    },
+    {
+      "path": "/v1/inbox/confirm",
+      "source": "crates/api/src/lib.rs:615"
+    },
+    {
+      "path": "/v1/commitments/{commitment_id}/complete",
+      "source": "crates/api/src/lib.rs:616"
+    },
+    {
+      "path": "/v1/today",
+      "source": "crates/api/src/lib.rs:617"
+    },
+    {
+      "path": "/v1/review",
+      "source": "crates/api/src/lib.rs:618"
+    },
+    {
+      "path": "/v1/review/decide",
+      "source": "crates/api/src/lib.rs:619"
+    },
+    {
+      "path": "/v1/career/profiles",
+      "source": "crates/api/src/lib.rs:620"
+    },
+    {
+      "path": "/v1/career/snapshots",
+      "source": "crates/api/src/lib.rs:621"
+    },
+    {
+      "path": "/v1/career/mock",
+      "source": "crates/api/src/lib.rs:622"
+    },
+    {
+      "path": "/v1/career/prepare",
+      "source": "crates/api/src/lib.rs:623"
+    },
+    {
+      "path": "/v1/career/mock/start",
+      "source": "crates/api/src/lib.rs:624"
+    },
+    {
+      "path": "/v1/career/mock/{id}",
+      "source": "crates/api/src/lib.rs:625"
+    },
+    {
+      "path": "/v1/career/mock/{id}/decide",
+      "source": "crates/api/src/lib.rs:626"
+    },
+    {
+      "path": "/v1/career/briefs/{snapshot_id}",
+      "source": "crates/api/src/lib.rs:627"
+    },
+    {
+      "path": "/v1/career/briefs/{snapshot_id}/followup",
+      "source": "crates/api/src/lib.rs:628"
+    },
+    {
+      "path": "/v1/leases/claim",
+      "source": "crates/api/src/lib.rs:629"
+    },
+    {
+      "path": "/v1/leases/heartbeat",
+      "source": "crates/api/src/lib.rs:630"
+    },
+    {
+      "path": "/v1/approvals/authorize",
+      "source": "crates/api/src/lib.rs:631"
+    },
+    {
+      "path": "/v1/approvals/revalidate",
+      "source": "crates/api/src/lib.rs:632"
+    },
+    {
+      "path": "/v1/tasks/complete",
+      "source": "crates/api/src/lib.rs:633"
+    },
+    {
+      "path": "/v1/tasks/fail",
+      "source": "crates/api/src/lib.rs:634"
+    },
+    {
+      "path": "/v1/tasks/ambiguous",
+      "source": "crates/api/src/lib.rs:635"
+    },
+    {
+      "path": "/v1/auth/logout",
+      "source": "crates/api/src/lib.rs:646"
+    },
+    {
+      "path": "/dashboard/search",
+      "source": "crates/api/src/workspace_api.rs:239"
+    },
+    {
+      "path": "/dashboard/workspace",
+      "source": "crates/api/src/workspace_api.rs:240"
+    },
+    {
+      "path": "/dashboard/threads",
+      "source": "crates/api/src/workspace_api.rs:241"
+    },
+    {
+      "path": "/dashboard/threads/message",
+      "source": "crates/api/src/workspace_api.rs:242"
+    },
+    {
+      "path": "/dashboard/artifacts",
+      "source": "crates/api/src/workspace_api.rs:243"
+    },
+    {
+      "path": "/dashboard/artifacts/verify",
+      "source": "crates/api/src/workspace_api.rs:244"
+    },
+    {
+      "path": "/dashboard/connectors",
+      "source": "crates/api/src/workspace_api.rs:245"
+    },
+    {
+      "path": "/dashboard/compartments",
+      "source": "crates/api/src/workspace_api.rs:246"
+    },
+    {
+      "path": "/dashboard/compartments/grant",
+      "source": "crates/api/src/workspace_api.rs:247"
+    },
+    {
+      "path": "/dashboard/connectors/install",
+      "source": "crates/api/src/workspace_api.rs:248"
+    },
+    {
+      "path": "/dashboard/connectors/action",
+      "source": "crates/api/src/workspace_api.rs:249"
+    },
+    {
+      "path": "/dashboard/connectors/sync",
+      "source": "crates/api/src/workspace_api.rs:250"
+    },
+    {
+      "path": "/dashboard/workflows",
+      "source": "crates/api/src/workspace_api.rs:251"
+    },
+    {
+      "path": "/dashboard/workflows/{id}/{ver}",
+      "source": "crates/api/src/workspace_api.rs:252"
+    },
+    {
+      "path": "/dashboard/workflows/action",
+      "source": "crates/api/src/workspace_api.rs:253"
+    },
+    {
+      "path": "/dashboard/projects",
+      "source": "crates/api/src/workspace_api.rs:254"
+    },
+    {
+      "path": "/dashboard/projects/items",
+      "source": "crates/api/src/workspace_api.rs:255"
+    },
+    {
+      "path": "/dashboard/projects/items/move",
+      "source": "crates/api/src/workspace_api.rs:256"
+    },
+    {
+      "path": "/dashboard/intelligence",
+      "source": "crates/api/src/workspace_api.rs:257"
+    },
+    {
+      "path": "/dashboard/research",
+      "source": "crates/api/src/workspace_api.rs:258"
+    },
+    {
+      "path": "/dashboard/decisions",
+      "source": "crates/api/src/workspace_api.rs:259"
+    },
+    {
+      "path": "/dashboard/models",
+      "source": "crates/api/src/workspace_api.rs:260"
+    },
+    {
+      "path": "/dashboard/observatory",
+      "source": "crates/api/src/workspace_api.rs:261"
+    },
+    {
+      "path": "/v1/search",
+      "source": "crates/api/src/workspace_api.rs:266"
+    },
+    {
+      "path": "/v1/compartments/grant",
+      "source": "crates/api/src/workspace_api.rs:271"
+    },
+    {
+      "path": "/v1/connectors/{id}/enable",
+      "source": "crates/api/src/workspace_api.rs:276"
+    },
+    {
+      "path": "/v1/connectors/{id}/disable",
+      "source": "crates/api/src/workspace_api.rs:277"
+    },
+    {
+      "path": "/v1/connectors/{id}/revoke",
+      "source": "crates/api/src/workspace_api.rs:278"
+    },
+    {
+      "path": "/v1/connectors/{id}/sync",
+      "source": "crates/api/src/workspace_api.rs:279"
+    },
+    {
+      "path": "/v1/threads",
+      "source": "crates/api/src/workspace_api.rs:280"
+    },
+    {
+      "path": "/v1/workflows/{id}/trigger",
+      "source": "crates/api/src/workspace_api.rs:305"
+    },
+    {
+      "path": "/v1/projects/{id}/items",
+      "source": "crates/api/src/workspace_api.rs:310"
+    },
+    {
+      "path": "/v1/review/period",
+      "source": "crates/api/src/workspace_api.rs:323"
+    },
+    {
+      "path": "/v1/webhooks/{source}",
+      "source": "crates/api/src/workspace_api.rs:324"
+    },
+    {
+      "path": "/v1/events/stream",
+      "source": "crates/api/src/workspace_api.rs:325"
+    }
+  ],
+  "cli_subcommands": [],
+  "sql_migrations": [
+    "0001_initial_durable_state.sql",
+    "0002_health_inbox_today_review.sql",
+    "0003_standing_note_goals.sql",
+    "0004_world_facts.sql",
+    "0005_standing_note_events.sql",
+    "0006_goal_budgets.sql",
+    "0007_goal_dag_and_device_revocation.sql",
+    "0008_compartments_connectors_ingestion.sql",
+    "0009_increment_b_complete.sql",
+    "0010_increment_c_automation_and_skills.sql",
+    "0011_increment_d_intelligence.sql"
+  ],
+  "integration_test_files": [
+    "agent_failover_launcher.rs",
+    "authenticated_http_protocol.rs",
+    "backup_retention_and_deploy.rs",
+    "career_browser_and_dashboard.rs",
+    "career_snapshots_and_briefs.rs",
+    "compartments_and_connectors.rs",
+    "degraded_health_and_upgrade.rs",
+    "engineering_sandbox.rs",
+    "goal_budgets.rs",
+    "goal_dag_and_replan.rs",
+    "harness_e2e_matrix.rs",
+    "high_risk_daily_use_audit.rs",
+    "hybrid_and_chromium_e2e.rs",
+    "inbox_and_today_workflow.rs",
+    "increment_b_assistant_and_workspace.rs",
+    "increment_c_automation_and_skills.rs",
+    "increment_d_intelligence_depth.rs",
+    "increment_e_optional_expansions.rs",
+    "ingestion_and_universal_search.rs",
+    "live_connectors_and_full_ui.rs",
+    "local_http_llama_adapter.rs",
+    "memory_world_model.rs",
+    "mock_ats_benchmark.rs",
+    "next_level_ui_and_sse.rs",
+    "review_queue_and_dashboard.rs",
+    "security_and_admission.rs",
+    "slice_note_classification.rs",
+    "standing_notes.rs"
+  ],
+  "connector_modules": [
+    "caldav.rs",
+    "git_forge.rs",
+    "home_assistant.rs",
+    "rss.rs"
+  ],
+  "subsystems": [
+    {
+      "id": "SUB-01",
+      "name": "First-run, setup & authenticated protocol",
+      "status": "verified",
+      "test_status": "pass",
+      "entry_points": [
+        "cognitive-controller --serve",
+        "POST /v1/auth/session/login",
+        "POST /v1/workers/register"
+      ],
+      "test_ids": [
+        "tests/authenticated_http_protocol.rs",
+        "tests/security_and_admission.rs"
+      ],
+      "oracle": "HTTP 401/200, SQLite worker registry, constant-time token comparison",
+      "gaps": "Device certificate/key-bound rotation (SEC-03) remains P0 backlog."
+    },
+    {
+      "id": "SUB-02",
+      "name": "Frontend UI & CLI operator surfaces",
+      "status": "verified",
+      "test_status": "pass",
+      "entry_points": [
+        "/dashboard*",
+        "/v1/events/stream",
+        "cogctl"
+      ],
+      "test_ids": [
+        "tests/live_connectors_and_full_ui.rs",
+        "tests/next_level_ui_and_sse.rs",
+        "tests/harness_e2e_matrix.rs",
+        "scripts/bench-ui-chromium.py"
+      ],
+      "oracle": "Chromium 158 screenshots, WCAG 2.2 AA structural checks, strict CSP, SQLite state persistence, two-tab race rejection",
+      "gaps": "Live Pi deployment of 37361f2 UI refresh pending owner-present rollout."
+    },
+    {
+      "id": "SUB-03",
+      "name": "Authentication, System 0 policy & approval boundaries",
+      "status": "verified",
+      "test_status": "pass",
+      "entry_points": [
+        "crates/policy",
+        "crates/api/src/lib.rs",
+        "POST /dashboard/review/decide"
+      ],
+      "test_ids": [
+        "tests/security_and_admission.rs",
+        "tests/high_risk_daily_use_audit.rs",
+        "tests/harness_e2e_matrix.rs"
+      ],
+      "oracle": "Deterministic denial on stale approval, mutated payload, revoked permission, global pause; zero side effects",
+      "gaps": "At-rest SQLite/backup encryption with key recovery (SEC-02) remains P0 backlog."
+    },
+    {
+      "id": "SUB-04",
+      "name": "Inbox, Today, reminders & standing notes",
+      "status": "verified",
+      "test_status": "pass",
+      "entry_points": [
+        "POST /v1/inbox",
+        "GET /v1/today",
+        "POST /dashboard/inbox/capture"
+      ],
+      "test_ids": [
+        "tests/inbox_and_today_workflow.rs",
+        "tests/standing_notes.rs",
+        "tests/review_queue_and_dashboard.rs"
+      ],
+      "oracle": "SQLite inbox/commitment/standing tables, quiet-hours deferral, restart idempotency",
+      "gaps": "None for local/Pi-only mode."
+    },
+    {
+      "id": "SUB-05",
+      "name": "Goals, projects Kanban & durable task engine",
+      "status": "verified",
+      "test_status": "pass",
+      "entry_points": [
+        "POST /v1/goals",
+        "/dashboard/projects",
+        "crates/controller"
+      ],
+      "test_ids": [
+        "tests/goal_dag_and_replan.rs",
+        "tests/goal_budgets.rs",
+        "tests/slice_note_classification.rs"
+      ],
+      "oracle": "DAG cycle rejection, lease expiry, budget caps, single durable artifact per goal",
+      "gaps": "Owner-facing live changed-deadline replan drill (COG-02) pending."
+    },
+    {
+      "id": "SUB-06",
+      "name": "Memory, universal search, compartments & deletion",
+      "status": "verified",
+      "test_status": "pass",
+      "entry_points": [
+        "GET /v1/search",
+        "/dashboard/search",
+        "crates/memory"
+      ],
+      "test_ids": [
+        "tests/memory_world_model.rs",
+        "tests/ingestion_and_universal_search.rs",
+        "tests/compartments_and_connectors.rs",
+        "tests/increment_d_intelligence_depth.rs"
+      ],
+      "oracle": "Scoped FTS5 retrieval, zero cross-scope leakage, deletion tombstones honored on backup restore",
+      "gaps": "Per-source CLI folder ingestion shortcut remains P1 backlog."
+    },
+    {
+      "id": "SUB-07",
+      "name": "Conversation threads, versioned artifacts & documents",
+      "status": "partial",
+      "test_status": "pass",
+      "entry_points": [
+        "/dashboard/workspace",
+        "cogctl doc-qa",
+        "cogctl doc-generate"
+      ],
+      "test_ids": [
+        "tests/increment_b_assistant_and_workspace.rs",
+        "tests/increment_e_optional_expansions.rs"
+      ],
+      "oracle": "SHA-256 artifact verification, section-cited QA over .md/.txt/.csv",
+      "gaps": "Binary formats (.pdf, .docx, .xlsx, .pptx) are explicitly unimplemented (P1 backlog)."
+    },
+    {
+      "id": "SUB-08",
+      "name": "Inference adapters, failover & routing",
+      "status": "verified",
+      "test_status": "pass",
+      "entry_points": [
+        "crates/inference",
+        "cognitive-worker",
+        "evals/run_eval.py"
+      ],
+      "test_ids": [
+        "tests/local_http_llama_adapter.rs",
+        "tests/hybrid_and_chromium_e2e.rs",
+        "scripts/run-isolated-failover-audit.py"
+      ],
+      "oracle": "Loopback-only enforcement, 100/100 schema (4B/9B), 639.8ms failover to 4B CPU (0 MiB VRAM), both-down zero-artifact refusal",
+      "gaps": "27B CUDA OOMs CUDA graphs under sustained batches; 9B Vulkan recommended for unattended daemon. Qwen4/Strata unbenchmarked (requires download approval)."
+    },
+    {
+      "id": "SUB-09",
+      "name": "Agents, skills, workflows & engineering sandbox",
+      "status": "verified",
+      "test_status": "pass",
+      "entry_points": [
+        "/dashboard/workflows",
+        "crates/engineering",
+        "crates/cognition"
+      ],
+      "test_ids": [
+        "tests/increment_c_automation_and_skills.rs",
+        "tests/engineering_sandbox.rs",
+        "tests/agent_failover_launcher.rs"
+      ],
+      "oracle": "bwrap isolation, workflow dry-run gate, skill promotion/rollback, single-writer lock",
+      "gaps": "Live Antigravity<->Codex CLI handoff untested because `agy` binary is absent on host."
+    },
+    {
+      "id": "SUB-10",
+      "name": "Career workflow & Chromium MV3 extension mock ATS",
+      "status": "verified",
+      "test_status": "pass",
+      "entry_points": [
+        "extension/",
+        "crates/career",
+        "/dashboard/career/*"
+      ],
+      "test_ids": [
+        "tests/career_snapshots_and_briefs.rs",
+        "tests/career_browser_and_dashboard.rs",
+        "tests/mock_ats_benchmark.rs",
+        "scripts/run-chromium-extension-mock-ats.py"
+      ],
+      "oracle": "Real Chromium 158 + MV3 extension: 3/3 platforms captured, 2/2 eligible submitted, 6/6 blocked, 1/1 unknown_outcome reconciled without duplicate submit",
+      "gaps": "Live external ATS submission is intentionally disabled by policy."
+    },
+    {
+      "id": "SUB-11",
+      "name": "Connectors & deduplicated webhook ingress",
+      "status": "intentionally-disabled",
+      "test_status": "pass",
+      "entry_points": [
+        "crates/connectors",
+        "POST /v1/connectors/{id}/sync",
+        "POST /v1/webhooks/{source}"
+      ],
+      "test_ids": [
+        "tests/live_connectors_and_full_ui.rs"
+      ],
+      "oracle": "Disabled-by-default enforcement, host allowlist, explicit approval ref for writes/safety calls, loopback mock servers verified",
+      "gaps": "Real external credentials kept disabled by owner policy."
+    },
+    {
+      "id": "SUB-12",
+      "name": "Distributed Pi<->Workstation operation & 24h soak",
+      "status": "partial",
+      "test_status": "skipped",
+      "entry_points": [
+        "cognitive-pi-soak.timer",
+        "scripts/deploy-pi-user-systemd.sh",
+        "scripts/deploy-workstation-worker-systemd.sh"
+      ],
+      "test_ids": [
+        "tests/degraded_health_and_upgrade.rs",
+        "tests/backup_retention_and_deploy.rs"
+      ],
+      "oracle": "Live Pi->Workstation->Pi synthetic goal verified; 18+ soak samples collected in var/pi-soak.jsonl",
+      "gaps": "24-hour soak gate OPEN until 2026-12-10 03:10 CST; live owner-present restart/recovery drill pending."
+    }
+  ]
+}

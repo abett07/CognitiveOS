@@ -4,6 +4,24 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Harness Engineering, Verification & Repair — T-059..T-062 (Section 0, 2026-12-09)
+
+- **`T-059` Full Section 0.2 Agent-Executable Harness (`scripts/harness.py`, `justfile`):**
+  - Implemented and ran `just doctor`, `just harness-up`, `just harness-reset`, `just harness-down` (ephemeral loopback port + isolated temp SQLite DB under `var/harness/env/`; never touches live services or owner data), `just inventory`, `just check` (whitespace, offline build, + 4 architecture invariants), `just test-unit`, `just test-integration`, `just test-e2e`, `just test-security`, `just test-faults`, `just test-ai`, `just bench`, `just test-all` (with explicit skip ledger), and `just verify-release`. Every command writes a machine-readable JSON run record to `var/harness/runs/`.
+- **`T-060` Inventory, Defect Register & Runbook:**
+  - Generated [`docs/testing/feature-manifest.json`](docs/testing/feature-manifest.json) and [`docs/testing/feature-coverage.md`](docs/testing/feature-coverage.md) (`70` Axum routes, `11` SQL migrations, `28` integration test suites, `4` connectors, `9/12` subsystems verified, `2` partial, `1` intentionally disabled).
+  - Published [`docs/testing/defect-register.md`](docs/testing/defect-register.md) (`DEF-001`–`DEF-008`) and [`docs/testing/harness-runbook.md`](docs/testing/harness-runbook.md).
+- **`T-061` Real Defect Reproduced & Fixed (`DEF-008`) + E2E Matrix (`tests/harness_e2e_matrix.rs`):**
+  - **Defect Found:** Clicking `approve` or `reject` on a `pending_approval` row in `/dashboard` returned `422 unsupported dashboard review form action` because `handle_dashboard_review_decide` omitted `pending_approval` and `ReviewQueueItem` did not carry `action_digest_sha256`.
+  - **Surgical Fix:** Added `#[serde(default)] action_digest_sha256: Option<String>` to `ReviewQueueItem` (`crates/contracts/src/ops.rs`, `crates/memory/src/review_ops.rs`, `crates/memory/src/career_ops.rs`), emitted hidden `current_action_digest` in `crates/dashboard/src/lib.rs`, and added the `pending_approval` branch to `handle_dashboard_review_decide` (`crates/api/src/lib.rs`) preserving strict SHA-256 + optimistic version checks.
+  - **Regression Suite (`tests/harness_e2e_matrix.rs`, `2/2` pass):** Verifies mutated-digest denial (`4xx`), two-tab concurrent review race (Tab A `committed=true`, Tab B stale `expected_version=1` -> `committed=false` `already_decided:approved`), controller restart durability + old session cookie invalidation (`401`), hostile CSRF denial (`403`, zero side effects), and SSE `Last-Event-ID` reconnect.
+- **`T-062` Verification & Release Gate Status:**
+  - `just test-all`: **PASS** (`cargo test --workspace --offline` **83 passed; 0 failed**, `evals/run_eval.py --verify` pass).
+  - `just verify-release`: **`5/7` gates PASS, `2/7` OPEN (`pi_24h_soak_and_recovery_drill` at `20` samples, `owner_present_live_deployment_and_recovery_drill`), `0` FAILED**.
+  - **Live Services Untouched:** `bonsai-llama-8080`, `bonsai-llama-fallback-18083`, `cognitive-worker`, `cognitive-pi-soak.timer` all verified `active`.
+
+---
+
 ## Next-Level Product Engineering, UI & Eval Harness — T-055..T-058 (2026-12-09)
 
 - **`T-055` Architecture, Product & Inference Research Docs:**

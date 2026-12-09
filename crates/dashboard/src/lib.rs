@@ -170,12 +170,23 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
                         ch = html_escape(choice),
                     ));
                 } else {
+                    let digest_input = item
+                        .action_digest_sha256
+                        .as_deref()
+                        .map(|d| {
+                            format!(
+                                "<input type=\"hidden\" name=\"current_action_digest\" value=\"{}\">",
+                                html_escape(d)
+                            )
+                        })
+                        .unwrap_or_default();
                     buttons.push_str(&format!(
                         "<form class=\"inline\" method=\"post\" action=\"/dashboard/review/decide\">\
                          <input type=\"hidden\" name=\"review_id\" value=\"{id}\">\
                          <input type=\"hidden\" name=\"category\" value=\"{cat}\">\
                          <input type=\"hidden\" name=\"expected_version\" value=\"{ver}\">\
                          <input type=\"hidden\" name=\"choice\" value=\"{ch}\">\
+                         {digest_input}\
                          <button type=\"submit\" data-review-id=\"{id}\" data-version=\"{ver}\" data-choice=\"{ch}\" aria-label=\"{ch} for review item {id}\">{ch}</button>\
                          </form>",
                         id = html_escape(&item.review_id),

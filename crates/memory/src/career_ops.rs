@@ -412,6 +412,7 @@ mod mock {
                     observed_at_ms: draft.updated_at_ms,
                     destination: Some(format!("Local {} fixture / {}", draft.platform, draft.job_id)),
                     valid_choices,
+                    action_digest_sha256: None,
                 });
             }
             Ok(items)

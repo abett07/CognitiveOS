@@ -1,6 +1,6 @@
-# CognitiveOS v3 Reproducible Engineering & Verification Tasks
+# CognitiveOS v3 Agent-Executable Harness & Verification Surface (Section 0.2)
 # All Rust targets run --offline against the locked workspace.
-# Never stops, restarts, or modifies live systemd services.
+# Never stops, restarts, or modifies live systemd services or owner data.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
@@ -8,13 +8,72 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
+# --- Section 0.2 Agent Harness Commands ---
+
+# Read-only dependency, host capability, and live-service status checks
+doctor:
+    python3 scripts/harness.py doctor
+
+# Start an isolated controller on an ephemeral loopback port + temporary SQLite DB
+harness-up:
+    python3 scripts/harness.py up
+
+# Reset only this isolated harness run's synthetic DB/sandbox (never owner state)
+harness-reset:
+    python3 scripts/harness.py reset
+
+# Terminate owned isolated harness process and clean up temporary resources
+harness-down:
+    python3 scripts/harness.py down
+
+# Enumerate routes, CLI commands, migrations, connectors, and test coverage links
+inventory:
+    python3 scripts/harness.py inventory
+
+# Whitespace, offline workspace build, and architecture boundary checks
+check:
+    python3 scripts/harness.py check
+
+# Workspace unit tests (--lib)
+test-unit:
+    python3 scripts/harness.py suite unit
+
+# Real SQLite and process contract integration tests
+test-integration:
+    python3 scripts/harness.py suite integration
+
+# End-to-end UI/CLI/API/SSE/mock-ATS verification suites
+test-e2e:
+    python3 scripts/harness.py suite e2e
+
+# Denial, isolation, CSRF/CSP, approval mutation, revocation, and hostile input tests
+test-security:
+    python3 scripts/harness.py suite security
+
+# Crash, failover, resource exhaustion, restart, and concurrent race tests
+test-faults:
+    python3 scripts/harness.py suite faults
+
+# Deterministic fixture AI adapter tests + Section-9 hardware eval verification
+test-ai:
+    python3 scripts/harness.py suite ai
+
+# Controlled performance benchmarks (inference table + real Chromium 158 UI benchmark)
+bench: bench-inference bench-ui
+
+# Aggregate required local checks with explicit hardware/owner skips
+test-all: check
+    python3 scripts/harness.py suite all
+
+# Evaluate collected evidence against Section 0.7 / Section 10 release gates
+verify-release:
+    python3 scripts/harness.py verify-release
+
+# --- Section 9 Direct Targets (preserved for compatibility) ---
+
 # Run full Rust workspace unit + integration tests offline
 test:
     cargo test --workspace --offline
-
-# Run isolated end-to-end integration tests (UI, SSE, high-risk executor, mock ATS)
-test-e2e:
-    cargo test --offline --test next_level_ui_and_sse --test high_risk_daily_use_audit --test mock_ats_benchmark --test live_connectors_and_full_ui
 
 # Regenerate and strictly validate Section-9 JSONL + CSV benchmark artifacts
 eval:
@@ -29,9 +88,6 @@ bench-ui:
     cargo build --release --offline -p cognitive-controller
     python3 scripts/bench-ui-chromium.py
 
-# Security & privacy hygiene checks: no leaked private Tailscale IPs, no secret dumps, CSP & auth tests
-security-check:
-    @echo "== Checking for leaked private Tailscale IPs in tracked sources =="
+# Security & privacy hygiene checks
+security-check: test-security
     @if rg -n "100\.122\." docs/ scripts/ crates/ evals/ justfile HANDOFF.md 2>/dev/null; then echo "ERROR: Found private Tailscale IP in tracked files!"; exit 1; else echo "OK: zero leaked Tailscale IPs"; fi
-    @echo "== Running SEC-04 browser security & high-risk policy denial tests =="
-    cargo test --offline --test next_level_ui_and_sse --test high_risk_daily_use_audit

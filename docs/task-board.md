@@ -108,3 +108,14 @@
 | `T-057` | **DONE** | Standardized Section-9 JSONL/CSV evaluation harness (`evals/manifest.json`, `evals/run_eval.py`, `evals/results/baseline-2026-12-09.{jsonl,csv}`) and executable `justfile` | `evals/manifest.json`, `evals/run_eval.py`, `evals/results/baseline-2026-12-09.jsonl`, `justfile` |
 | `T-058` | **DONE** | Real headless Chromium 158 UI benchmark + desktop/mobile screenshots (`just bench-ui`), `tests/next_level_ui_and_sse.rs`, `just test` (**81 passed; 0 failed**), `just security-check` | `scripts/bench-ui-chromium.py`, `tests/next_level_ui_and_sse.rs`, `var/audit-ui/ui-bench.json`, `var/audit-ui/*.png` |
 
+---
+
+### Harness Engineering, Verification & Repair (`T-059`–`T-062`, Section 0, 2026-12-09)
+
+| Task | Status | Scope | Evidence |
+| --- | --- | --- | --- |
+| `T-059` | **DONE** | Full Section 0.2 agent-executable harness (`scripts/harness.py` + `justfile`: `doctor`, `harness-up/reset/down`, `inventory`, `check`, `test-unit/integration/e2e/security/faults/ai/all`, `bench`, `verify-release`) with JSON run records in `var/harness/runs/` | `scripts/harness.py`, `justfile`, `var/harness/runs/*.json` |
+| `T-060` | **DONE** | Repository-wide functionality inventory, defect register, and harness runbook | `docs/testing/feature-manifest.json`, `docs/testing/feature-coverage.md`, `docs/testing/defect-register.md`, `docs/testing/harness-runbook.md` |
+| `T-061` | **DONE** | Section 0.4 E2E matrix (`tests/harness_e2e_matrix.rs`): reproduced and fixed real defect **`DEF-008`** (`POST /dashboard/review/decide` rejected `pending_approval` with `422` and omitted `action_digest_sha256` on `ReviewQueueItem`); verified mutated-digest denial, two-tab optimistic-lock race, controller restart session invalidation + inbox durability + SSE `Last-Event-ID` reconnect, and hostile CSRF `403` denial | `tests/harness_e2e_matrix.rs`, `crates/contracts/src/ops.rs`, `crates/memory/src/review_ops.rs`, `crates/dashboard/src/lib.rs`, `crates/api/src/lib.rs` |
+| `T-062` | **DONE** | Full Section 0.2 verification chain (`just doctor`, `just harness-up/reset/down`, `just inventory`, `just check`, `just test-e2e/security/faults/ai/all`, `just verify-release`: **83 passed; 0 failed**, `5/7` release gates PASS, `2/7` hardware/owner gates OPEN, `0` failed) | `var/harness/runs/test-all-*.json`, `var/harness/runs/verify-release-*.json` |
+
