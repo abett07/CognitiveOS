@@ -1389,6 +1389,6 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
         req: &cognitive_memory::metacognition_store::RecordMetacognitiveOutcomeRequest,
         now_ms: i64,
     ) -> Result<cognitive_memory::metacognition_store::MetacognitiveRecordView, ContractError> {
-        self.store.record_metacognitive_outcome(req, now_ms)
+        self.store.record_metacognitive_outcome_checked(req, now_ms)
     }
 }

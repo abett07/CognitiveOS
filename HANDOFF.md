@@ -4,6 +4,18 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Independent Benchmark Audit, `DEF-009` Forged-Telemetry Fix & Genuine `4B` Ablation — T-105..T-107 (2026-12-09)
+
+- **Honest Audit (`docs/reports/benchmark-100-and-architecture-audit.md`):** Documented that `bench_intelligence_100.rs` is a deterministic control-flow regression check (not proof of general intelligence) due to simulated outcomes, circular prompt prefixes, and estimated tokens.
+- **Security Fix (`DEF-009`, `crates/memory/src/metacognition_store.rs`):** Added `record_metacognitive_outcome_checked` so `POST /v1/evolution/metacognition/record` rejects (`403 PolicyDenied: forged_verified_outcome_denied`) any claim of `verified_correct: true` unless `task_id` is genuinely `status = 'completed'` in SQLite `tasks`. Covered by `tests/adversarial_cognitive_eval.rs` (`8/8` tests in `just test-metacognition`).
+- **Genuine Local-Model `4B` Ablation (`just bench-cognitive-e2e`, `docs/benchmarks/real-cognitive-e2e-ablation.md`, `var/audit-evolution/real-cognitive-e2e-ablation.json`):**
+  - Target: live `127.0.0.1:18083` (`ternary-bonsai-2-4b-ptq1_0`, CPU-only, `0 MiB` VRAM, **100% real backend `usage` token counters**), 10 unseen non-leaked tasks.
+  - **Baseline (All-LLM `4B`):** `5/10` (`50.0%`), `10` LLM calls, `532` real tokens (`432` prompt + `100` completion), `17,264.1 ms` (`17.4` verified tasks/min).
+  - **Unified Cognitive Executive (`MC3` + `MC5` + Real `4B`):** **`7/10` (`70.0%`)**, **`5` LLM calls (`-50%`)**, **`264` real tokens (`-50.4%`, `-90.0%` completion)**, **`1,285.1 ms` (`13.4×` faster, `326.8` verified tasks/min)**. Honestly observed `4B` collapsing to `"reminder"` on `3/5` unseen natural-language notes, confirming `9B`/skills are needed for routine classification.
+- **Live Services Untouched:** All 4 workstation services remain `active`; Pi 4B remains on schema v13 collecting 24h soak toward `2026-12-10 03:10 CST` (`MC9`).
+
+---
+
 ## Closing `MC2`–`MC5`, Trusted Provenance & 100-Task Intelligence Benchmark — T-101..T-104 (2026-12-09)
 
 - **Full `META-T01..T36` Audit:** `docs/reports/metacognition-full-audit.md`.

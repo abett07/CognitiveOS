@@ -139,6 +139,36 @@ impl DurableStore {
         self.record_metacognitive_outcome_with_dream_bridge(req, true, now_ms)
     }
 
+    /// Trusted HTTP ingress guard (`DEF-009`, `§13`): rejects any external claim of
+    /// `verified_correct = true` unless `task_id` genuinely exists with `status = 'completed'`
+    /// in SQLite `tasks`, preventing forged telemetry from skewing calibration or promotion.
+    pub fn record_metacognitive_outcome_checked(
+        &mut self,
+        req: &RecordMetacognitiveOutcomeRequest,
+        now_ms: i64,
+    ) -> Result<MetacognitiveRecordView, ContractError> {
+        if req.verified_correct {
+            let status: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT status FROM tasks WHERE task_id = ?1",
+                    params![req.task_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(world::storage)?;
+            if status.as_deref() != Some("completed") {
+                return Err(ContractError::PolicyDenied {
+                    reason: format!(
+                        "forged_verified_outcome_denied: task '{}' is not completed in durable store (status={:?})",
+                        req.task_id, status
+                    ),
+                });
+            }
+        }
+        self.record_metacognitive_outcome_with_dream_bridge(req, true, now_ms)
+    }
+
     /// Persists a verified metacognitive outcome without emitting a duplicate Experience Reservoir
     /// episode when the caller (`ControllerService::complete_verified`) already captured one.
     pub fn record_metacognitive_outcome_with_dream_bridge(

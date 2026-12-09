@@ -213,7 +213,30 @@ async fn mc8_metacognition_center_api_and_dashboard_reflect_real_state() {
     });
 
     let client = reqwest::Client::new();
-    // Record a real outcome via POST /v1/evolution/metacognition/record
+    // DEF-009 (§13): Forged verified_correct=true for a nonexistent task MUST be denied (403).
+    let forged_resp = client
+        .post(format!("http://{addr}/v1/evolution/metacognition/record"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({
+            "task_id": "task-forged-does-not-exist",
+            "scope": "personal",
+            "task_category": "note_classification",
+            "model_id": "ternary-bonsai-2-4b",
+            "strategy": "deterministic_rule",
+            "predicted_confidence": 0.99,
+            "verified_correct": true,
+            "tokens_used": 0,
+            "latency_ms": 2,
+            "revision_outcome": "none",
+            "error_class": "none",
+            "now_ms": 4999
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forged_resp.status(), 403);
+
+    // Honest failure diagnostic (verified_correct=false) is accepted (200) and displayed in UI.
     let post_resp = client
         .post(format!("http://{addr}/v1/evolution/metacognition/record"))
         .bearer_auth(token)
@@ -224,11 +247,11 @@ async fn mc8_metacognition_center_api_and_dashboard_reflect_real_state() {
             "model_id": "ternary-bonsai-2-4b",
             "strategy": "deterministic_rule",
             "predicted_confidence": 0.95,
-            "verified_correct": true,
+            "verified_correct": false,
             "tokens_used": 0,
             "latency_ms": 2,
-            "revision_outcome": "none",
-            "error_class": "none",
+            "revision_outcome": "harmful_revision_blocked",
+            "error_class": "misclassification",
             "now_ms": 5000
         }))
         .send()
