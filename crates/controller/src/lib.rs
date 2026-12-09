@@ -1043,4 +1043,92 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
             ))),
         }
     }
+
+    fn evolution_status(
+        &self,
+    ) -> Result<cognitive_memory::evolution::EvolutionStatusView, ContractError> {
+        self.store.evolution_status()
+    }
+
+    fn set_evolution_pause(
+        &mut self,
+        paused: bool,
+        reason: Option<&str>,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::evolution::EvolutionStatusView, ContractError> {
+        self.store.set_evolution_pause(paused, reason, now_ms)
+    }
+
+    fn record_experience_episode(
+        &mut self,
+        input: &cognitive_memory::evolution::ExperienceEpisodeInput,
+        now_ms: i64,
+    ) -> Result<(cognitive_memory::evolution::ExperienceEpisodeView, bool), ContractError> {
+        self.store.record_experience_episode(input, now_ms)
+    }
+
+    fn list_experience_episodes(
+        &self,
+        scope: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<cognitive_memory::evolution::ExperienceEpisodeView>, ContractError> {
+        self.store.list_experience_episodes(scope, limit)
+    }
+
+    fn delete_experience_episode(
+        &mut self,
+        episode_id: &str,
+        now_ms: i64,
+    ) -> Result<usize, ContractError> {
+        self.store.delete_experience_episode(episode_id, now_ms)
+    }
+
+    fn run_micro_dream(
+        &mut self,
+        req: &cognitive_memory::evolution::MicroDreamRequest,
+        now_ms: i64,
+    ) -> Result<
+        (
+            cognitive_memory::evolution::DreamRunView,
+            cognitive_memory::evolution::LearningProposalView,
+            bool,
+        ),
+        ContractError,
+    > {
+        self.store.run_micro_dream(req, now_ms)
+    }
+
+    fn cancel_dream_run(
+        &mut self,
+        run_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::evolution::DreamRunView, ContractError> {
+        self.store.cancel_dream_run(run_id, now_ms)
+    }
+
+    fn list_dream_runs(
+        &self,
+        scope: Option<&str>,
+    ) -> Result<Vec<cognitive_memory::evolution::DreamRunView>, ContractError> {
+        self.store.list_dream_runs(scope)
+    }
+
+    fn list_learning_proposals(
+        &self,
+        scope: Option<&str>,
+    ) -> Result<Vec<cognitive_memory::evolution::LearningProposalView>, ContractError> {
+        self.store.list_learning_proposals(scope)
+    }
+
+    fn decide_learning_proposal(
+        &mut self,
+        proposal_id: &str,
+        expected_version: i64,
+        approve: bool,
+        decided_by: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::evolution::ProposalDecisionResult, ContractError> {
+        self.store
+            .decide_learning_proposal(proposal_id, expected_version, approve, decided_by, now_ms)
+    }
 }

@@ -123,3 +123,14 @@
 | `T-065` | **DONE** | Owner-present live rollout of `f2d92ba` to Pi 4B (`cognitive-backup-20261209T130911Z-5361.db`, `34.5°C`, `throttled=0x0`) + workstation worker (`goal-2073ee2a900c1c9f` verified over Tailscale via `bonsai-2.5-27b`) + controlled live Pi restart recovery drill (`658.8ms`, exact state match) + live `/dashboard/models`, `/dashboard/observatory`, `/v1/events/stream` verified (`HTTP 200`); `just verify-release` now **6/7 PASS, 1/7 OPEN** (`pi_24h_soak_and_recovery_drill`) | `var/audit-daily/live-rollout-and-recovery.json`, `var/harness/runs/verify-release-*.json` |
 | `T-066` | **DONE** | Section 5–6 Inference Lab Stage B0/B1 hardware & upstream audit: verified workstation envelope (`14.0 GiB` usable RAM / `9.9 GiB` avail, `6141 MiB` RTX 4050 VRAM, CUDA UMD `13.5`, `152 GiB` NVMe), downloaded & SHA-256 verified Strata `v0.2.29` (`strata-control-0.1.78-linux-x86_64.tar.gz`), and ran Strata's own `qwen4_fit.advise` capacity check — all Qwen4-35B-A3B packs (`Compact` `23.0 GB` needing `12.29 GiB` VRAM / `23.01 GiB` RAM; `GSQ-RCO-IQ2_S` `36.0 GB` / `14 GiB` VRAM; `GSQ-RCO-IQ3_XXS` `38.2 GB` / `16 GiB` VRAM) fail the §6.3 memory-reserve gate and are **blocked by hardware capacity** (`B0` `9B` Vulkan remains Pareto winner) | `docs/benchmarks/qwen4-strata-vs-llamacpp.md`, `var/inference-lab/strata-qwen4-capacity-audit.json` |
 
+---
+
+### Dream Engine & Controlled Evolution (`T-067`–`T-070`, Phases E1–E2, 2026-12-09)
+
+| Task | Status | Scope | Evidence |
+| --- | --- | --- | --- |
+| `T-067` | **DONE** | Migration `0012_dream_and_evolution.sql` + `crates/memory/src/evolution.rs`: disabled-by-default `evolution_state`, idempotent `experience_episodes`, bounded `dream_runs`, `learning_proposals` with optimistic version locking, strict scope filtering, prompt-injection guard, atomic deletion invalidation, and `global_pause` override | `migrations/0012_dream_and_evolution.sql`, `crates/memory/src/evolution.rs` |
+| `T-068` | **DONE** | Authenticated `/v1/evolution/*` API (status, pause, episodes record/list/delete, dreams run/cancel, proposals list/decide) + Evolution Center UI (`/dashboard/evolution`, `/dashboard/evolution/pause`, `/dashboard/evolution/proposals/decide`, strict CSP, zero `<script>`, WCAG 2.2 AA) | `crates/api/src/workspace_api.rs`, `crates/dashboard/src/views.rs`, `crates/controller/src/lib.rs` |
+| `T-069` | **DONE** | `tests/evolution_dream_e1_e2.rs` (`EVO-T01/02/03/07/08/09/10/12/15/32/33`), `configs/evolution.example.toml`, and `just test-dream` / `just test-evolution` targets | `tests/evolution_dream_e1_e2.rs`, `configs/evolution.example.toml`, `justfile`, `scripts/harness.py` |
+| `T-070` | **DONE** | Full harness verification (`just inventory`, `just check`, `just test-dream`, `just test-all` **88 passed; 0 failed**, `just verify-release` **6/7 PASS, 1/7 OPEN**) | `var/harness/runs/test-dream-*.json`, `var/harness/runs/test-all-*.json` |
+

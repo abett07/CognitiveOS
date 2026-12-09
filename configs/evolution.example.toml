@@ -1,0 +1,18 @@
+# CognitiveOS v3 — Evolution & Dream Engine Example Configuration (Section 4.2 / 19)
+# Strictly disabled by default; no secrets or credentials belong in this file.
+
+[evolution]
+enabled_by_default = false
+require_owner_review_for_proposals = true
+allow_auto_code_promotion = false
+allow_network_during_dreams = false
+
+[budgets]
+daily_token_budget = 4096
+micro_dream_max_tokens = 256
+light_dream_max_episodes = 16
+light_dream_max_seconds = 60
+deep_dream_max_minutes = 10
+max_generation_depth = 1
+min_free_ssd_percent = 15
+min_os_ram_reserve_gib = 3.0

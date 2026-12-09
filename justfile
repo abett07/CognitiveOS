@@ -58,6 +58,14 @@ test-faults:
 test-ai:
     python3 scripts/harness.py suite ai
 
+# Phases E1-E2 Experience Reservoir, Micro Dream & Evolution Governor tests
+test-dream:
+    python3 scripts/harness.py suite dream
+
+# Evolution lifecycle, scope isolation, deletion invalidation & pause tests
+test-evolution:
+    python3 scripts/harness.py suite evolution
+
 # Controlled performance benchmarks (inference table + real Chromium 158 UI benchmark)
 bench: bench-inference bench-ui
 

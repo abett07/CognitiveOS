@@ -15,12 +15,17 @@ use cognitive_cognition::{WorkflowDefinition, WorkflowDryRunReport};
 use cognitive_contracts::ops::CaptureInboxRequest;
 use cognitive_contracts::ContractError;
 use cognitive_dashboard::{
-    render_connectors_html, render_intelligence_html, render_models_html, render_observatory_html,
-    render_projects_html, render_search_html, render_workflow_graph_html, render_workflows_html,
-    render_workspace_html, EvalRecordSummary, ModelLabEntry, SoakSampleSummary,
+    render_connectors_html, render_evolution_html, render_intelligence_html, render_models_html,
+    render_observatory_html, render_projects_html, render_search_html, render_workflow_graph_html,
+    render_workflows_html, render_workspace_html, EvalRecordSummary, ModelLabEntry,
+    SoakSampleSummary,
 };
 use cognitive_memory::automation::{WorkflowRunView, WorkflowVersionView};
 use cognitive_memory::compartments::{CompartmentKind, CompartmentView, ConnectorView};
+use cognitive_memory::evolution::{
+    DreamRunView, EvolutionStatusView, ExperienceEpisodeInput, ExperienceEpisodeView,
+    LearningProposalView, MicroDreamRequest, ProposalDecisionResult,
+};
 use cognitive_memory::ingestion::UniversalSearchHit;
 use cognitive_memory::intelligence_d::DecisionJournalEntry;
 use cognitive_memory::research_and_projects::{
@@ -230,6 +235,49 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
         req: &ConnectorSyncRequest,
         now_ms: i64,
     ) -> Result<serde_json::Value, ContractError>;
+
+    // Phases E1-E2: Experience Reservoir, Dream Engine & Evolution Governor
+    fn evolution_status(&self) -> Result<EvolutionStatusView, ContractError>;
+    fn set_evolution_pause(
+        &mut self,
+        paused: bool,
+        reason: Option<&str>,
+        now_ms: i64,
+    ) -> Result<EvolutionStatusView, ContractError>;
+    fn record_experience_episode(
+        &mut self,
+        input: &ExperienceEpisodeInput,
+        now_ms: i64,
+    ) -> Result<(ExperienceEpisodeView, bool), ContractError>;
+    fn list_experience_episodes(
+        &self,
+        scope: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<ExperienceEpisodeView>, ContractError>;
+    fn delete_experience_episode(
+        &mut self,
+        episode_id: &str,
+        now_ms: i64,
+    ) -> Result<usize, ContractError>;
+    fn run_micro_dream(
+        &mut self,
+        req: &MicroDreamRequest,
+        now_ms: i64,
+    ) -> Result<(DreamRunView, LearningProposalView, bool), ContractError>;
+    fn cancel_dream_run(&mut self, run_id: &str, now_ms: i64) -> Result<DreamRunView, ContractError>;
+    fn list_dream_runs(&self, scope: Option<&str>) -> Result<Vec<DreamRunView>, ContractError>;
+    fn list_learning_proposals(
+        &self,
+        scope: Option<&str>,
+    ) -> Result<Vec<LearningProposalView>, ContractError>;
+    fn decide_learning_proposal(
+        &mut self,
+        proposal_id: &str,
+        expected_version: i64,
+        approve: bool,
+        decided_by: &str,
+        now_ms: i64,
+    ) -> Result<ProposalDecisionResult, ContractError>;
 }
 
 // --- Route builders ---
@@ -259,6 +307,12 @@ pub(crate) fn extended_dashboard_routes() -> Router<ApiServerState> {
         .route("/dashboard/decisions", post(handle_dash_record_decision))
         .route("/dashboard/models", get(handle_dash_models))
         .route("/dashboard/observatory", get(handle_dash_observatory))
+        .route("/dashboard/evolution", get(handle_dash_evolution))
+        .route("/dashboard/evolution/pause", post(handle_dash_evolution_pause))
+        .route(
+            "/dashboard/evolution/proposals/decide",
+            post(handle_dash_evolution_proposal_decide),
+        )
 }
 
 pub(crate) fn extended_v1_routes() -> Router<ApiServerState> {
@@ -323,6 +377,26 @@ pub(crate) fn extended_v1_routes() -> Router<ApiServerState> {
         .route("/v1/review/period", get(handle_v1_period_review))
         .route("/v1/webhooks/{source}", post(handle_v1_webhook_ingress))
         .route("/v1/events/stream", get(handle_v1_events_stream))
+        .route("/v1/evolution/status", get(handle_v1_evolution_status))
+        .route("/v1/evolution/pause", post(handle_v1_evolution_pause))
+        .route(
+            "/v1/evolution/episodes",
+            get(handle_v1_list_episodes).post(handle_v1_record_episode),
+        )
+        .route(
+            "/v1/evolution/episodes/{id}/delete",
+            post(handle_v1_delete_episode),
+        )
+        .route("/v1/evolution/dreams/run", post(handle_v1_run_micro_dream))
+        .route(
+            "/v1/evolution/dreams/{id}/cancel",
+            post(handle_v1_cancel_dream),
+        )
+        .route("/v1/evolution/proposals", get(handle_v1_list_proposals))
+        .route(
+            "/v1/evolution/proposals/decide",
+            post(handle_v1_decide_proposal),
+        )
 }
 
 // --- Wire & query types ---
@@ -1808,4 +1882,239 @@ async fn handle_v1_events_stream(
         HeaderValue::from_static("no"),
     );
     resp
+}
+
+// --- Phases E1-E2 Evolution Center & API Handlers ---
+
+#[derive(Debug, Deserialize)]
+struct DashEvolutionPauseForm {
+    paused: String,
+    reason: Option<String>,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashProposalDecideForm {
+    proposal_id: String,
+    expected_version: i64,
+    choice: String,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EvolutionPauseWire {
+    paused: bool,
+    reason: Option<String>,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RecordEpisodeWire {
+    #[serde(flatten)]
+    input: ExperienceEpisodeInput,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MicroDreamWire {
+    #[serde(flatten)]
+    req: MicroDreamRequest,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DecideProposalWire {
+    proposal_id: String,
+    expected_version: i64,
+    approve: bool,
+    decided_by: Option<String>,
+    now_ms: Option<i64>,
+}
+
+fn render_evolution_page(
+    ctl: &dyn crate::FullControllerHost,
+    announcement: Option<&str>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let st = ctl.evolution_status().map_err(map_error_response)?;
+    let eps = ctl
+        .list_experience_episodes(None, 50)
+        .map_err(map_error_response)?;
+    let dreams = ctl.list_dream_runs(None).map_err(map_error_response)?;
+    let props = ctl
+        .list_learning_proposals(None)
+        .map_err(map_error_response)?;
+    Ok(Html(render_evolution_html(
+        &st,
+        &eps,
+        &dreams,
+        &props,
+        announcement,
+    )))
+}
+
+async fn handle_dash_evolution(
+    State(state): State<ApiServerState>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    render_evolution_page(ctl.as_ref(), None)
+}
+
+async fn handle_dash_evolution_pause(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashEvolutionPauseForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let paused = form.paused == "true";
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.set_evolution_pause(paused, form.reason.as_deref(), now_ms)
+        .map_err(map_error_response)?;
+    let msg = if paused {
+        "Evolution experiments paused."
+    } else {
+        "Evolution opt-in experiments enabled."
+    };
+    render_evolution_page(ctl.as_ref(), Some(msg))
+}
+
+async fn handle_dash_evolution_proposal_decide(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashProposalDecideForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let approve = match form.choice.as_str() {
+        "approve" => true,
+        "reject" => false,
+        other => {
+            return Err(map_error_response(ContractError::InvalidState(format!(
+                "unsupported proposal choice '{other}'"
+            ))));
+        }
+    };
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let res = ctl
+        .decide_learning_proposal(
+            &form.proposal_id,
+            form.expected_version,
+            approve,
+            "dashboard_owner",
+            now_ms,
+        )
+        .map_err(map_error_response)?;
+    let msg = format!(
+        "Proposal {} ({}): committed={}",
+        res.proposal_id, res.note, res.committed
+    );
+    render_evolution_page(ctl.as_ref(), Some(&msg))
+}
+
+async fn handle_v1_evolution_status(
+    State(state): State<ApiServerState>,
+) -> Result<Json<EvolutionStatusView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.evolution_status().map(Json).map_err(map_error_response)
+}
+
+async fn handle_v1_evolution_pause(
+    State(state): State<ApiServerState>,
+    Json(body): Json<EvolutionPauseWire>,
+) -> Result<Json<EvolutionStatusView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(body.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.set_evolution_pause(body.paused, body.reason.as_deref(), now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_list_episodes(
+    State(state): State<ApiServerState>,
+    Query(q): Query<ScopeQuery>,
+) -> Result<Json<Vec<ExperienceEpisodeView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.list_experience_episodes(q.scope.as_deref(), 100)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_record_episode(
+    State(state): State<ApiServerState>,
+    Json(body): Json<RecordEpisodeWire>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(body.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let (ep, created) = ctl
+        .record_experience_episode(&body.input, now_ms)
+        .map_err(map_error_response)?;
+    Ok(Json(serde_json::json!({
+        "episode": ep,
+        "created_new": created
+    })))
+}
+
+async fn handle_v1_delete_episode(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let invalidated = ctl
+        .delete_experience_episode(&id, now_ms)
+        .map_err(map_error_response)?;
+    Ok(Json(serde_json::json!({
+        "episode_id": id,
+        "invalidated_proposals": invalidated
+    })))
+}
+
+async fn handle_v1_run_micro_dream(
+    State(state): State<ApiServerState>,
+    Json(body): Json<MicroDreamWire>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(body.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let (run, proposal, created) = ctl
+        .run_micro_dream(&body.req, now_ms)
+        .map_err(map_error_response)?;
+    Ok(Json(serde_json::json!({
+        "dream_run": run,
+        "proposal": proposal,
+        "created_new": created
+    })))
+}
+
+async fn handle_v1_cancel_dream(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<DreamRunView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.cancel_dream_run(&id, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_list_proposals(
+    State(state): State<ApiServerState>,
+    Query(q): Query<ScopeQuery>,
+) -> Result<Json<Vec<LearningProposalView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.list_learning_proposals(q.scope.as_deref())
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_decide_proposal(
+    State(state): State<ApiServerState>,
+    Json(body): Json<DecideProposalWire>,
+) -> Result<Json<ProposalDecisionResult>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(body.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.decide_learning_proposal(
+        &body.proposal_id,
+        body.expected_version,
+        body.approve,
+        body.decided_by.as_deref().unwrap_or("api_owner"),
+        now_ms,
+    )
+    .map(Json)
+    .map_err(map_error_response)
 }

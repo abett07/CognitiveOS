@@ -4,6 +4,9 @@
 
 use cognitive_contracts::ops::SystemHealthSnapshot;
 use cognitive_memory::automation::{WorkflowRunView, WorkflowVersionView};
+use cognitive_memory::evolution::{
+    DreamRunView, EvolutionStatusView, ExperienceEpisodeView, LearningProposalView,
+};
 use cognitive_memory::compartments::{CompartmentView, ConnectorView};
 use cognitive_memory::ingestion::UniversalSearchHit;
 use cognitive_memory::intelligence_d::DecisionJournalEntry;
@@ -59,6 +62,7 @@ pub(crate) fn render_nav(active_path: &str) -> String {
         ("/dashboard", "Overview"),
         ("/dashboard/models", "Model Lab"),
         ("/dashboard/observatory", "Observatory"),
+        ("/dashboard/evolution", "Evolution"),
         ("/dashboard/mobile", "Mobile"),
         ("/dashboard/search", "Search"),
         ("/dashboard/workspace", "Threads & Artifacts"),
@@ -901,6 +905,150 @@ pub fn render_observatory_html(
                 mem = html_escape(&s.mem_avail_mib),
                 thr = html_escape(&s.throttled),
                 tmp = html_escape(&s.temp_c),
+            ));
+        }
+    }
+    html.push_str("</tbody></table>\n</section>\n");
+    html.push_str(page_tail());
+    html
+}
+
+/// Renders the Evolution Center (`/dashboard/evolution`, Section 14):
+/// Governor posture, independent experiment pause, Experience Reservoir, Dream Journal,
+/// and actionable Learning Proposals with optimistic version locking (`EVO-T33`).
+pub fn render_evolution_html(
+    status: &EvolutionStatusView,
+    episodes: &[ExperienceEpisodeView],
+    dreams: &[DreamRunView],
+    proposals: &[LearningProposalView],
+    announcement: Option<&str>,
+) -> String {
+    let mut html = page_head(
+        "CognitiveOS v3 — Evolution Center",
+        "/dashboard/evolution",
+        "Evolution Center & Dream Journal",
+        announcement,
+    );
+
+    let posture = if status.global_pause_active {
+        "<span class=\"pill-err\">GLOBAL PAUSE OVERRIDE</span>"
+    } else if status.evolution_paused {
+        "<span class=\"pill-warn\">EXPERIMENTS PAUSED</span>"
+    } else {
+        "<span class=\"pill-ok\">OPT-IN ACTIVE</span>"
+    };
+
+    html.push_str("<section aria-labelledby=\"evo-gov\">\n<h2 id=\"evo-gov\">Evolution Governor &amp; Budget</h2>\n");
+    html.push_str("<div class=\"kpi-grid\">\n");
+    html.push_str(&format!(
+        "<div class=\"kpi-card\"><div class=\"kpi-label\">Governor Posture</div><div class=\"kpi-val\">{posture}</div></div>\n"
+    ));
+    html.push_str(&format!(
+        "<div class=\"kpi-card\"><div class=\"kpi-label\">Token Budget Used</div><div class=\"kpi-val\">{} / {}</div></div>\n",
+        status.tokens_used_total, status.daily_token_budget
+    ));
+    html.push_str(&format!(
+        "<div class=\"kpi-card\"><div class=\"kpi-label\">Episodes / Dreams</div><div class=\"kpi-val\">{} / {}</div></div>\n",
+        status.episodes_count, status.dream_runs_count
+    ));
+    html.push_str(&format!(
+        "<div class=\"kpi-card\"><div class=\"kpi-label\">Pending Proposals</div><div class=\"kpi-val\">{}</div></div>\n",
+        status.pending_proposals_count
+    ));
+    html.push_str("</div>\n");
+
+    let toggle_action = if status.evolution_paused {
+        ("false", "Enable Opt-In Experiments")
+    } else {
+        ("true", "Pause Experiments")
+    };
+    html.push_str(&format!(
+        "<form class=\"stack\" method=\"post\" action=\"/dashboard/evolution/pause\" aria-label=\"Toggle evolution pause\">\
+         <input type=\"hidden\" name=\"paused\" value=\"{val}\">\
+         <input type=\"text\" name=\"reason\" placeholder=\"Reason (optional)\" aria-label=\"Pause reason\">\
+         <button type=\"submit\">{lbl}</button></form>\n",
+        val = toggle_action.0,
+        lbl = toggle_action.1
+    ));
+    html.push_str("</section>\n");
+
+    html.push_str("<section aria-labelledby=\"evo-props\">\n<h2 id=\"evo-props\">Learning Proposals (Owner Review Required)</h2>\n");
+    html.push_str("<table aria-label=\"Learning proposals\"><thead><tr><th>Proposal</th><th>Scope</th><th>Claim</th><th>Citations</th><th>Status</th><th>Actions</th></tr></thead><tbody>\n");
+    if proposals.is_empty() {
+        html.push_str("<tr><td colspan=\"6\">No learning proposals generated yet.</td></tr>\n");
+    } else {
+        for p in proposals {
+            let pill = match p.status.as_str() {
+                "approved" => "<span class=\"pill-ok\">approved</span>",
+                "rejected" | "invalidated" => "<span class=\"pill-err\">closed</span>",
+                _ => "<span class=\"pill-warn\">requires_review</span>",
+            };
+            let actions = if p.status == "requires_review" {
+                format!(
+                    "<form class=\"inline\" method=\"post\" action=\"/dashboard/evolution/proposals/decide\">\
+                     <input type=\"hidden\" name=\"proposal_id\" value=\"{id}\">\
+                     <input type=\"hidden\" name=\"expected_version\" value=\"{ver}\">\
+                     <input type=\"hidden\" name=\"choice\" value=\"approve\">\
+                     <button type=\"submit\">Approve</button></form>\
+                     <form class=\"inline\" method=\"post\" action=\"/dashboard/evolution/proposals/decide\">\
+                     <input type=\"hidden\" name=\"proposal_id\" value=\"{id}\">\
+                     <input type=\"hidden\" name=\"expected_version\" value=\"{ver}\">\
+                     <input type=\"hidden\" name=\"choice\" value=\"reject\">\
+                     <button type=\"submit\">Reject</button></form>",
+                    id = html_escape(&p.proposal_id),
+                    ver = p.version
+                )
+            } else {
+                html_escape(&p.status)
+            };
+            html.push_str(&format!(
+                "<tr><td><code>{id}</code> (v{ver})</td><td>{sc}</td><td>{cl}</td><td><code>{refs}</code></td><td>{pill}</td><td>{act}</td></tr>\n",
+                id = html_escape(&p.proposal_id),
+                ver = p.version,
+                sc = html_escape(&p.scope),
+                cl = html_escape(&p.claim),
+                refs = html_escape(&p.source_refs.join(", ")),
+                act = actions
+            ));
+        }
+    }
+    html.push_str("</tbody></table>\n</section>\n");
+
+    html.push_str("<section aria-labelledby=\"evo-dreams\">\n<h2 id=\"evo-dreams\">Dream Journal</h2>\n");
+    html.push_str("<table aria-label=\"Dream runs\"><thead><tr><th>Run ID</th><th>Kind</th><th>Scope</th><th>Status</th><th>Tokens</th><th>Summary</th></tr></thead><tbody>\n");
+    if dreams.is_empty() {
+        html.push_str("<tr><td colspan=\"6\">No dream cycles executed yet.</td></tr>\n");
+    } else {
+        for d in dreams {
+            html.push_str(&format!(
+                "<tr><td><code>{id}</code></td><td>{k}</td><td>{sc}</td><td>{st}</td><td>{tu}/{bt}</td><td>{sm}</td></tr>\n",
+                id = html_escape(&d.run_id),
+                k = html_escape(&d.kind),
+                sc = html_escape(&d.scope),
+                st = html_escape(&d.status),
+                tu = d.tokens_used,
+                bt = d.budget_tokens,
+                sm = html_escape(&d.summary)
+            ));
+        }
+    }
+    html.push_str("</tbody></table>\n</section>\n");
+
+    html.push_str(&format!(
+        "<section aria-labelledby=\"evo-eps\">\n<h2 id=\"evo-eps\">Experience Reservoir ({} Active)</h2>\n",
+        episodes.len()
+    ));
+    html.push_str("<table aria-label=\"Experience episodes\"><thead><tr><th>Episode</th><th>Scope</th><th>Outcome</th><th>Summary</th></tr></thead><tbody>\n");
+    if episodes.is_empty() {
+        html.push_str("<tr><td colspan=\"4\">No experience episodes captured yet.</td></tr>\n");
+    } else {
+        for e in episodes {
+            html.push_str(&format!(
+                "<tr><td><code>{id}</code></td><td>{sc}</td><td>{oc}</td><td>{sm}</td></tr>\n",
+                id = html_escape(&e.episode_id),
+                sc = html_escape(&e.scope),
+                oc = html_escape(&e.outcome_class),
+                sm = html_escape(&e.summary)
             ));
         }
     }

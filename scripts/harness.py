@@ -647,6 +647,8 @@ SUITE_COMMANDS: dict[str, list[list[str]]] = {
         ],
         ["python3", "evals/run_eval.py", "--verify"],
     ],
+    "dream": [["cargo", "test", "--offline", "--test", "evolution_dream_e1_e2"]],
+    "evolution": [["cargo", "test", "--offline", "--test", "evolution_dream_e1_e2"]],
     "all": [
         ["cargo", "test", "--workspace", "--offline"],
         ["python3", "evals/run_eval.py", "--verify"],

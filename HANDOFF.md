@@ -4,6 +4,21 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Dream Engine & Controlled Evolution (Phases E1–E2) — T-067..T-070 (2026-12-09)
+
+- **Acceptance ID / source requirement:** Phases E1–E2 (`EVO-T01/02/03/07/08/09/10/12/15/32/33`, §18.1 first vertical slice).
+- **Actual revision, branch, host and changed files:** `main` (based on `34e3b19`), Ubuntu 26.04.1 Workstation; added `migrations/0012_dream_and_evolution.sql`, `crates/memory/src/evolution.rs`, `configs/evolution.example.toml`, `tests/evolution_dream_e1_e2.rs`; updated `crates/memory/src/lib.rs`, `crates/dashboard/src/views.rs`, `crates/dashboard/src/lib.rs`, `crates/api/src/workspace_api.rs`, `crates/controller/src/lib.rs`, `justfile`, `scripts/harness.py`, `tests/next_level_ui_and_sse.rs`.
+- **Implementation:** Disabled-by-default (`evolution_paused = 1`) Experience Reservoir, bounded Micro Dream Processor, Evolution Governor (`/v1/evolution/*`), and accessible Evolution Center UI (`/dashboard/evolution`, strict CSP, zero `<script>`). Caught and fixed a real bug during test execution where `evolution_status()` queried a non-existent table name instead of reusing `self.global_pause_reason()?.is_some()`.
+- **Commands executed & results (synthetic fixture / development host):**
+  - `just inventory` -> exit `0` (`77` Axum routes, `34` `cogctl` subcommands, `12` SQL migrations, `31` integration test suites).
+  - `just test-dream` -> exit `0` (`tests/evolution_dream_e1_e2.rs` PASS).
+  - `just test-all` -> exit `0` (`cargo test --workspace --offline` **88 passed; 0 failed**, `evals/run_eval.py --verify` PASS).
+  - `just verify-release` -> exit `0` (**6/7 gates PASS, 1/7 OPEN**: `pi_24h_soak_and_recovery_drill` at **23 samples** toward `2026-12-10 03:10 CST`).
+- **Security, data scope, deletion & budget checks:** Verified disabled-by-default `403`, duplicate episode & dream idempotency (single token budget charge), out-of-scope decoy stripping (`private-career` never enters `fixture-project`), prompt-injection `403` refusal, atomic deletion invalidation (`403` on invalidated proposal), two-tab optimistic-lock race (`committed=false` for stale tab), `global_pause` override (`403`), and SQLite persistence across controller restart.
+- **Remaining limitations / next smallest executable acceptance case:** Phases E3–E7 (versioned skill/prompt replay, isolated source self-rewrite `E6`, and staged self-upgrade `E7`) remain unimplemented/disabled by design; next slice is Phase E3 (versioned prompt/skill replay vs baseline with independent held-out evaluation) or live rollout of schema v12 (`T-067..T-070`) to Pi 4B when owner approves.
+
+---
+
 ## Section 5–6 Inference Lab: Strata / Qwen4-35B-A3B Hardware Feasibility Audit — T-066 (2026-12-09)
 
 - **Workstation Envelope Measured:** AMD Ryzen 5 7535HS (6c/12t), **`14.0 GiB` usable RAM** (`9.9 GiB` avail, `<= 6.9 GiB` safe inference budget after `>= 3 GiB` OS/GNOME reserve), NVIDIA RTX 4050 Mobile (`6141 MiB` VRAM, driver `620.73.04`, CUDA UMD `13.5`, PCIe x8), `152 GiB` free NVMe.

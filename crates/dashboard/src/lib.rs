@@ -5,9 +5,9 @@
 
 pub mod views;
 pub use views::{
-    render_connectors_html, render_intelligence_html, render_models_html, render_observatory_html,
-    render_projects_html, render_search_html, render_workflows_html, render_workspace_html,
-    EvalRecordSummary, ModelLabEntry, SoakSampleSummary,
+    render_connectors_html, render_evolution_html, render_intelligence_html, render_models_html,
+    render_observatory_html, render_projects_html, render_search_html, render_workflows_html,
+    render_workspace_html, EvalRecordSummary, ModelLabEntry, SoakSampleSummary,
 };
 
 use cognitive_career::mock_ats::State as MockState;
