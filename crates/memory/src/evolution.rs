@@ -120,6 +120,16 @@ fn contains_prompt_injection(text: &str) -> bool {
 }
 
 impl DurableStore {
+    pub fn get_goal_scope(&self, goal_id: &str) -> Result<String, ContractError> {
+        self.conn
+            .query_row(
+                "SELECT scope FROM goals WHERE goal_id = ?1",
+                params![goal_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))
+    }
+
     pub fn evolution_status(&self) -> Result<EvolutionStatusView, ContractError> {
         let (paused, reason, budget, used): (i64, Option<String>, i64, i64) = self
             .conn
@@ -798,5 +808,62 @@ impl DurableStore {
             version: expected_version + 1,
             note: format!("decided:{new_status}"),
         })
+    }
+
+    /// Autonomous micro dream (`§3` / `DRM-01`): reads active `experience_episodes` directly from
+    /// SQLite for `scope` (requiring zero manual source refs or claims), detects recurring failure
+    /// or success patterns, and emits a reviewable `LearningProposalView`.
+    pub fn run_autonomous_micro_dream(
+        &mut self,
+        scope: &str,
+        idempotency_key: &str,
+        budget_tokens: i64,
+        now_ms: i64,
+    ) -> Result<(DreamRunView, LearningProposalView, bool), ContractError> {
+        let episodes = self.list_experience_episodes(Some(scope), 32)?;
+        if episodes.is_empty() {
+            return Err(ContractError::InvalidState(format!(
+                "no active experience episodes in scope '{scope}' to dream on"
+            )));
+        }
+        let mut success_cnt = 0usize;
+        let mut fail_cnt = 0usize;
+        let mut unknown_cnt = 0usize;
+        let mut refs = Vec::new();
+        for ep in &episodes {
+            match ep.outcome_class.as_str() {
+                "verified_success" => success_cnt += 1,
+                "failed" | "blocked" => fail_cnt += 1,
+                "unknown_outcome" => unknown_cnt += 1,
+                _ => {}
+            }
+            refs.push(ep.episode_id.clone());
+        }
+        let claim = if unknown_cnt > 0 {
+            format!(
+                "Detected {unknown_cnt} unknown_outcome episode(s) in '{scope}': reconcile independent receipts before retrying ({success_cnt} ok, {fail_cnt} failed)."
+            )
+        } else if fail_cnt >= 2 {
+            format!(
+                "Detected {fail_cnt} repeated failures in '{scope}': propose tightened structured-output prompt or bounded recovery runbook ({success_cnt} ok)."
+            )
+        } else {
+            format!(
+                "Consolidated {success_cnt} verified episode(s) in '{scope}' ({fail_cnt} failed): reinforce successful execution strategy."
+            )
+        };
+        let est_tokens = (episodes.len() as i64 * 16).clamp(16, budget_tokens);
+        self.run_micro_dream(
+            &MicroDreamRequest {
+                idempotency_key: idempotency_key.to_string(),
+                scope: scope.to_string(),
+                budget_tokens,
+                tokens_consumed: est_tokens,
+                target_record_id: Some(format!("scope:{scope}")),
+                proposed_claim: claim,
+                requested_source_refs: refs,
+            },
+            now_ms,
+        )
     }
 }

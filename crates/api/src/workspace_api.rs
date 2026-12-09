@@ -20,6 +20,7 @@ use cognitive_dashboard::{
     render_workflows_html, render_workspace_html, EvalRecordSummary, ModelLabEntry,
     SoakSampleSummary,
 };
+use cognitive_engineering::self_rewrite::FaultCluster;
 use cognitive_memory::automation::{WorkflowRunView, WorkflowVersionView};
 use cognitive_memory::compartments::{CompartmentKind, CompartmentView, ConnectorView};
 use cognitive_memory::evolution::{
@@ -314,6 +315,23 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
         scope: Option<&str>,
     ) -> Result<Vec<EvolutionCandidateView>, ContractError>;
     fn list_evolution_promotions(&self) -> Result<Vec<EvolutionPromotionView>, ContractError>;
+    fn run_autonomous_micro_dream(
+        &mut self,
+        scope: &str,
+        idempotency_key: &str,
+        budget_tokens: i64,
+        now_ms: i64,
+    ) -> Result<(DreamRunView, LearningProposalView, bool), ContractError>;
+    fn get_active_evolution_candidate(
+        &self,
+        kind: &str,
+        scope: &str,
+        name: &str,
+    ) -> Result<Option<(EvolutionCandidateView, String)>, ContractError>;
+    fn diagnose_runtime_faults(
+        &self,
+        scope: Option<&str>,
+    ) -> Result<Vec<FaultCluster>, ContractError>;
 }
 
 // --- Route builders ---
@@ -424,6 +442,15 @@ pub(crate) fn extended_v1_routes() -> Router<ApiServerState> {
             post(handle_v1_delete_episode),
         )
         .route("/v1/evolution/dreams/run", post(handle_v1_run_micro_dream))
+        .route(
+            "/v1/evolution/dreams/autonomous",
+            post(handle_v1_run_autonomous_dream),
+        )
+        .route("/v1/evolution/faults", get(handle_v1_diagnose_faults))
+        .route(
+            "/v1/evolution/active/{kind}/{scope}/{name}",
+            get(handle_v1_active_candidate),
+        )
         .route(
             "/v1/evolution/dreams/{id}/cancel",
             post(handle_v1_cancel_dream),
@@ -1995,11 +2022,19 @@ fn render_evolution_page(
     let props = ctl
         .list_learning_proposals(None)
         .map_err(map_error_response)?;
+    let candidates = ctl
+        .list_evolution_candidates(None)
+        .map_err(map_error_response)?;
+    let faults = ctl
+        .diagnose_runtime_faults(None)
+        .map_err(map_error_response)?;
     Ok(Html(render_evolution_html(
         &st,
         &eps,
         &dreams,
         &props,
+        &candidates,
+        &faults,
         announcement,
     )))
 }
@@ -2264,4 +2299,60 @@ async fn handle_v1_rollback_promotion(
     ctl.rollback_evolution_promotion(&id, now_ms)
         .map(Json)
         .map_err(map_error_response)
+}
+
+#[derive(Debug, Deserialize)]
+struct AutonomousDreamWire {
+    scope: String,
+    idempotency_key: String,
+    budget_tokens: i64,
+    now_ms: Option<i64>,
+}
+
+async fn handle_v1_run_autonomous_dream(
+    State(state): State<ApiServerState>,
+    Json(body): Json<AutonomousDreamWire>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(body.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let (run, proposal, created) = ctl
+        .run_autonomous_micro_dream(&body.scope, &body.idempotency_key, body.budget_tokens, now_ms)
+        .map_err(map_error_response)?;
+    Ok(Json(serde_json::json!({
+        "dream_run": run,
+        "proposal": proposal,
+        "created_new": created
+    })))
+}
+
+async fn handle_v1_diagnose_faults(
+    State(state): State<ApiServerState>,
+    Query(q): Query<ScopeQuery>,
+) -> Result<Json<Vec<FaultCluster>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.diagnose_runtime_faults(q.scope.as_deref())
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_active_candidate(
+    State(state): State<ApiServerState>,
+    AxumPath((kind, scope, name)): AxumPath<(String, String, String)>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    match ctl
+        .get_active_evolution_candidate(&kind, &scope, &name)
+        .map_err(map_error_response)?
+    {
+        Some((cand, content_json)) => Ok(Json(serde_json::json!({
+            "active": true,
+            "candidate": cand,
+            "content_json": content_json
+        }))),
+        None => Ok(Json(serde_json::json!({
+            "active": false,
+            "candidate": null,
+            "content_json": null
+        }))),
+    }
 }

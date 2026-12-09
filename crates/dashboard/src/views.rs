@@ -3,10 +3,12 @@
 //! and relies solely on progressive server-rendered HTML forms.
 
 use cognitive_contracts::ops::SystemHealthSnapshot;
+use cognitive_engineering::self_rewrite::FaultCluster;
 use cognitive_memory::automation::{WorkflowRunView, WorkflowVersionView};
 use cognitive_memory::evolution::{
     DreamRunView, EvolutionStatusView, ExperienceEpisodeView, LearningProposalView,
 };
+use cognitive_memory::evolution_e3::EvolutionCandidateView;
 use cognitive_memory::compartments::{CompartmentView, ConnectorView};
 use cognitive_memory::ingestion::UniversalSearchHit;
 use cognitive_memory::intelligence_d::DecisionJournalEntry;
@@ -921,6 +923,8 @@ pub fn render_evolution_html(
     episodes: &[ExperienceEpisodeView],
     dreams: &[DreamRunView],
     proposals: &[LearningProposalView],
+    candidates: &[EvolutionCandidateView],
+    faults: &[FaultCluster],
     announcement: Option<&str>,
 ) -> String {
     let mut html = page_head(
@@ -1049,6 +1053,50 @@ pub fn render_evolution_html(
                 sc = html_escape(&e.scope),
                 oc = html_escape(&e.outcome_class),
                 sm = html_escape(&e.summary)
+            ));
+        }
+    }
+    html.push_str("</tbody></table>\n</section>\n");
+
+    html.push_str(&format!(
+        "<section aria-labelledby=\"evo-cands\">\n<h2 id=\"evo-cands\">Prompt &amp; Skill Candidates ({})</h2>\n",
+        candidates.len()
+    ));
+    html.push_str("<table aria-label=\"Prompt and skill candidates\"><thead><tr><th>Candidate</th><th>Kind</th><th>Scope / Name</th><th>Version</th><th>Digest</th><th>Status</th></tr></thead><tbody>\n");
+    if candidates.is_empty() {
+        html.push_str("<tr><td colspan=\"6\">No versioned prompt or skill candidates registered yet.</td></tr>\n");
+    } else {
+        for c in candidates {
+            html.push_str(&format!(
+                "<tr><td><code>{id}</code></td><td>{k}</td><td>{sc} / {nm}</td><td>v{ver}</td><td><code>{dig}</code></td><td>{st}</td></tr>\n",
+                id = html_escape(&c.candidate_id),
+                k = html_escape(&c.kind),
+                sc = html_escape(&c.scope),
+                nm = html_escape(&c.name),
+                ver = c.version,
+                dig = html_escape(&c.artifact_digest_sha256[..16.min(c.artifact_digest_sha256.len())]),
+                st = html_escape(&c.status)
+            ));
+        }
+    }
+    html.push_str("</tbody></table>\n</section>\n");
+
+    html.push_str(&format!(
+        "<section aria-labelledby=\"evo-faults\">\n<h2 id=\"evo-faults\">Runtime Fault Clusters ({})</h2>\n",
+        faults.len()
+    ));
+    html.push_str("<table aria-label=\"Runtime fault clusters\"><thead><tr><th>Signature</th><th>Component</th><th>Error Class</th><th>Count</th><th>Recommended Action</th></tr></thead><tbody>\n");
+    if faults.is_empty() {
+        html.push_str("<tr><td colspan=\"5\">No runtime fault clusters observed.</td></tr>\n");
+    } else {
+        for f in faults {
+            html.push_str(&format!(
+                "<tr><td><code>{sig}</code></td><td>{comp}</td><td>{ec}</td><td>{cnt}</td><td><code>{act:?}</code></td></tr>\n",
+                sig = html_escape(&f.signature_id),
+                comp = html_escape(&f.component),
+                ec = html_escape(&f.error_class),
+                cnt = f.count,
+                act = f.recommended_action
             ));
         }
     }

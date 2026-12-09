@@ -282,6 +282,40 @@ impl ControllerService {
         }
     }
 
+    fn auto_capture_task_episode(
+        &mut self,
+        summary: &GoalSummary,
+        task_id: &str,
+        lease_generation: i64,
+        outcome_class: &str,
+        evidence_sha256: &str,
+        detail: &str,
+        now_ms: i64,
+    ) {
+        let Ok(st) = self.store.evolution_status() else {
+            return;
+        };
+        if st.evolution_paused || st.global_pause_active {
+            return;
+        }
+        let scope = self
+            .store
+            .get_goal_scope(&summary.goal_id)
+            .unwrap_or_else(|_| "personal".into());
+        let _ = self.store.record_experience_episode(
+            &cognitive_memory::evolution::ExperienceEpisodeInput {
+                source_event_key: format!("task:{task_id}:gen{lease_generation}:{outcome_class}"),
+                goal_id: Some(summary.goal_id.clone()),
+                task_id: Some(task_id.to_string()),
+                scope,
+                outcome_class: outcome_class.to_string(),
+                evidence_sha256: evidence_sha256.to_string(),
+                summary: detail.to_string(),
+            },
+            now_ms,
+        );
+    }
+
     pub fn complete_verified(
         &mut self,
         task_id: &str,
@@ -289,8 +323,19 @@ impl ControllerService {
         evidence: &VerifiedEffectEvidence,
         now_ms: i64,
     ) -> Result<GoalSummary, ContractError> {
-        self.store
-            .complete_task_verified(task_id, lease_generation, evidence, now_ms)
+        let summary = self
+            .store
+            .complete_task_verified(task_id, lease_generation, evidence, now_ms)?;
+        self.auto_capture_task_episode(
+            &summary,
+            task_id,
+            lease_generation,
+            "verified_success",
+            &evidence.artifact_sha256,
+            &format!("Verified task completion (artifact={})", evidence.artifact_path),
+            now_ms,
+        );
+        Ok(summary)
     }
 
     pub fn report_malformed_inference(
@@ -300,14 +345,24 @@ impl ControllerService {
         reason: &str,
         now_ms: i64,
     ) -> Result<GoalSummary, ContractError> {
-        self.store.transition_task_terminal_or_blocked(
+        let summary = self.store.transition_task_terminal_or_blocked(
             task_id,
             lease_generation,
             TaskStatus::Failed,
             reason,
             None,
             now_ms,
-        )
+        )?;
+        self.auto_capture_task_episode(
+            &summary,
+            task_id,
+            lease_generation,
+            "failed",
+            &cognitive_contracts::sha256_hex(reason.as_bytes()),
+            &format!("Task failed: {reason}"),
+            now_ms,
+        );
+        Ok(summary)
     }
 
     pub fn report_ambiguous_effect(
@@ -318,14 +373,24 @@ impl ControllerService {
         reason: &str,
         now_ms: i64,
     ) -> Result<GoalSummary, ContractError> {
-        self.store.transition_task_terminal_or_blocked(
+        let summary = self.store.transition_task_terminal_or_blocked(
             task_id,
             lease_generation,
             TaskStatus::UnknownOutcome,
             reason,
             Some(effect_key),
             now_ms,
-        )
+        )?;
+        self.auto_capture_task_episode(
+            &summary,
+            task_id,
+            lease_generation,
+            "unknown_outcome",
+            &cognitive_contracts::sha256_hex(effect_key.as_bytes()),
+            &format!("Ambiguous external effect ({effect_key}): {reason}"),
+            now_ms,
+        );
+        Ok(summary)
     }
 }
 
@@ -1188,5 +1253,62 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
         &self,
     ) -> Result<Vec<cognitive_memory::evolution_e3::EvolutionPromotionView>, ContractError> {
         self.store.list_evolution_promotions()
+    }
+
+    fn run_autonomous_micro_dream(
+        &mut self,
+        scope: &str,
+        idempotency_key: &str,
+        budget_tokens: i64,
+        now_ms: i64,
+    ) -> Result<
+        (
+            cognitive_memory::evolution::DreamRunView,
+            cognitive_memory::evolution::LearningProposalView,
+            bool,
+        ),
+        ContractError,
+    > {
+        self.store
+            .run_autonomous_micro_dream(scope, idempotency_key, budget_tokens, now_ms)
+    }
+
+    fn get_active_evolution_candidate(
+        &self,
+        kind: &str,
+        scope: &str,
+        name: &str,
+    ) -> Result<Option<(cognitive_memory::evolution_e3::EvolutionCandidateView, String)>, ContractError>
+    {
+        self.store
+            .get_active_evolution_candidate(kind, scope, name)
+    }
+
+    fn diagnose_runtime_faults(
+        &self,
+        scope: Option<&str>,
+    ) -> Result<Vec<cognitive_engineering::self_rewrite::FaultCluster>, ContractError> {
+        let eps = self.store.list_experience_episodes(scope, 200)?;
+        let obs: Vec<cognitive_engineering::self_rewrite::FaultObservation> = eps
+            .into_iter()
+            .filter(|e| matches!(e.outcome_class.as_str(), "failed" | "blocked" | "unknown_outcome"))
+            .map(|e| {
+                let err_cls = if e.outcome_class == "unknown_outcome" {
+                    "ambiguous_external_effect"
+                } else if e.summary.contains("malformed") || e.summary.contains("schema") {
+                    "pure_logic_defect"
+                } else {
+                    "transient_service_down"
+                };
+                cognitive_engineering::self_rewrite::FaultObservation {
+                    component: format!("scope:{}", e.scope),
+                    version: "v3".into(),
+                    error_class: err_cls.into(),
+                    state_transition: e.outcome_class.clone(),
+                    outcome_class: e.outcome_class,
+                }
+            })
+            .collect();
+        Ok(cognitive_engineering::self_rewrite::cluster_faults_and_diagnose(&obs))
     }
 }

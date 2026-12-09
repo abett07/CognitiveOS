@@ -12,6 +12,7 @@ path = "src/main.rs"
 cognitive-career.workspace = true
 cognitive-cognition.workspace = true
 cognitive-connectors.workspace = true
+cognitive-engineering.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 clap.workspace = true

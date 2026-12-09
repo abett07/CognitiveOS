@@ -11,6 +11,7 @@ cognitive-cognition.workspace = true
 cognitive-connectors.workspace = true
 cognitive-contracts.workspace = true
 cognitive-dashboard.workspace = true
+cognitive-engineering.workspace = true
 cognitive-memory.workspace = true
 reqwest.workspace = true
 serde.workspace = true

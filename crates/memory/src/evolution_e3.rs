@@ -588,4 +588,47 @@ impl DurableStore {
         }
         Ok(out)
     }
+
+    /// Returns the currently active promoted prompt or skill candidate for `(kind, scope, name)`
+    /// so runtime workflows actually consume promoted versions (`§5`).
+    pub fn get_active_evolution_candidate(
+        &self,
+        kind: &str,
+        scope: &str,
+        name: &str,
+    ) -> Result<Option<(EvolutionCandidateView, String)>, ContractError> {
+        self.conn
+            .query_row(
+                "SELECT candidate_id, parent_digest, kind, scope, name, version,
+                        artifact_digest_sha256, allowed_tools_json, status, created_at_ms,
+                        updated_at_ms, content_json
+                 FROM evolution_candidates
+                 WHERE kind = ?1 AND scope = ?2 AND name = ?3 AND status = 'active'
+                 ORDER BY version DESC LIMIT 1",
+                params![kind, scope, name],
+                |r| {
+                    let tools_json: String = r.get(7)?;
+                    let tools: Vec<String> = serde_json::from_str(&tools_json).unwrap_or_default();
+                    let content_json: String = r.get(11)?;
+                    Ok((
+                        EvolutionCandidateView {
+                            candidate_id: r.get(0)?,
+                            parent_digest: r.get(1)?,
+                            kind: r.get(2)?,
+                            scope: r.get(3)?,
+                            name: r.get(4)?,
+                            version: r.get(5)?,
+                            artifact_digest_sha256: r.get(6)?,
+                            allowed_tools: tools,
+                            status: r.get(8)?,
+                            created_at_ms: r.get(9)?,
+                            updated_at_ms: r.get(10)?,
+                        },
+                        content_json,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| ContractError::Storage(e.to_string()))
+    }
 }

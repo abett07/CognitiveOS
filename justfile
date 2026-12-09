@@ -74,6 +74,11 @@ test-evolution-security:
 test-evolution-faults:
     python3 scripts/harness.py suite evolution-faults
 
+# Phase E4 dream-overhead and real local-model dream smoke benchmark
+bench-dream:
+    cargo build --release --offline -p cognitive-controller
+    python3 scripts/bench-dream-overhead.py
+
 # Controlled performance benchmarks (inference table + real Chromium 158 UI benchmark)
 bench: bench-inference bench-ui
 

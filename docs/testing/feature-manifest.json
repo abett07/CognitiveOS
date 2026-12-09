@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "generated_at_utc": "2026-12-09T13:59:02Z",
-  "git_commit": "cf57fd8",
+  "generated_at_utc": "2026-12-09T14:08:39Z",
+  "git_commit": "22f1a9c",
   "counts": {
-    "api_routes": 77,
+    "api_routes": 78,
     "cli_subcommands": 34,
     "sql_migrations": 13,
-    "integration_test_files": 34,
+    "integration_test_files": 35,
     "connector_modules": 4,
     "subsystems_total": 12,
     "subsystems_verified": 9,
@@ -160,167 +160,171 @@
     },
     {
       "path": "/dashboard/search",
-      "source": "crates/api/src/workspace_api.rs:323"
-    },
-    {
-      "path": "/dashboard/workspace",
-      "source": "crates/api/src/workspace_api.rs:324"
-    },
-    {
-      "path": "/dashboard/threads",
-      "source": "crates/api/src/workspace_api.rs:325"
-    },
-    {
-      "path": "/dashboard/threads/message",
-      "source": "crates/api/src/workspace_api.rs:326"
-    },
-    {
-      "path": "/dashboard/artifacts",
-      "source": "crates/api/src/workspace_api.rs:327"
-    },
-    {
-      "path": "/dashboard/artifacts/verify",
-      "source": "crates/api/src/workspace_api.rs:328"
-    },
-    {
-      "path": "/dashboard/connectors",
-      "source": "crates/api/src/workspace_api.rs:329"
-    },
-    {
-      "path": "/dashboard/compartments",
-      "source": "crates/api/src/workspace_api.rs:330"
-    },
-    {
-      "path": "/dashboard/compartments/grant",
-      "source": "crates/api/src/workspace_api.rs:331"
-    },
-    {
-      "path": "/dashboard/connectors/install",
-      "source": "crates/api/src/workspace_api.rs:332"
-    },
-    {
-      "path": "/dashboard/connectors/action",
-      "source": "crates/api/src/workspace_api.rs:333"
-    },
-    {
-      "path": "/dashboard/connectors/sync",
-      "source": "crates/api/src/workspace_api.rs:334"
-    },
-    {
-      "path": "/dashboard/workflows",
-      "source": "crates/api/src/workspace_api.rs:335"
-    },
-    {
-      "path": "/dashboard/workflows/{id}/{ver}",
-      "source": "crates/api/src/workspace_api.rs:336"
-    },
-    {
-      "path": "/dashboard/workflows/action",
-      "source": "crates/api/src/workspace_api.rs:337"
-    },
-    {
-      "path": "/dashboard/projects",
-      "source": "crates/api/src/workspace_api.rs:338"
-    },
-    {
-      "path": "/dashboard/projects/items",
-      "source": "crates/api/src/workspace_api.rs:339"
-    },
-    {
-      "path": "/dashboard/projects/items/move",
-      "source": "crates/api/src/workspace_api.rs:340"
-    },
-    {
-      "path": "/dashboard/intelligence",
       "source": "crates/api/src/workspace_api.rs:341"
     },
     {
-      "path": "/dashboard/research",
+      "path": "/dashboard/workspace",
       "source": "crates/api/src/workspace_api.rs:342"
     },
     {
-      "path": "/dashboard/decisions",
+      "path": "/dashboard/threads",
       "source": "crates/api/src/workspace_api.rs:343"
     },
     {
-      "path": "/dashboard/models",
+      "path": "/dashboard/threads/message",
       "source": "crates/api/src/workspace_api.rs:344"
     },
     {
-      "path": "/dashboard/observatory",
+      "path": "/dashboard/artifacts",
       "source": "crates/api/src/workspace_api.rs:345"
     },
     {
-      "path": "/dashboard/evolution",
+      "path": "/dashboard/artifacts/verify",
       "source": "crates/api/src/workspace_api.rs:346"
     },
     {
-      "path": "/dashboard/evolution/pause",
+      "path": "/dashboard/connectors",
       "source": "crates/api/src/workspace_api.rs:347"
     },
     {
-      "path": "/v1/search",
+      "path": "/dashboard/compartments",
+      "source": "crates/api/src/workspace_api.rs:348"
+    },
+    {
+      "path": "/dashboard/compartments/grant",
+      "source": "crates/api/src/workspace_api.rs:349"
+    },
+    {
+      "path": "/dashboard/connectors/install",
+      "source": "crates/api/src/workspace_api.rs:350"
+    },
+    {
+      "path": "/dashboard/connectors/action",
+      "source": "crates/api/src/workspace_api.rs:351"
+    },
+    {
+      "path": "/dashboard/connectors/sync",
+      "source": "crates/api/src/workspace_api.rs:352"
+    },
+    {
+      "path": "/dashboard/workflows",
+      "source": "crates/api/src/workspace_api.rs:353"
+    },
+    {
+      "path": "/dashboard/workflows/{id}/{ver}",
+      "source": "crates/api/src/workspace_api.rs:354"
+    },
+    {
+      "path": "/dashboard/workflows/action",
+      "source": "crates/api/src/workspace_api.rs:355"
+    },
+    {
+      "path": "/dashboard/projects",
       "source": "crates/api/src/workspace_api.rs:356"
     },
     {
-      "path": "/v1/compartments/grant",
+      "path": "/dashboard/projects/items",
+      "source": "crates/api/src/workspace_api.rs:357"
+    },
+    {
+      "path": "/dashboard/projects/items/move",
+      "source": "crates/api/src/workspace_api.rs:358"
+    },
+    {
+      "path": "/dashboard/intelligence",
+      "source": "crates/api/src/workspace_api.rs:359"
+    },
+    {
+      "path": "/dashboard/research",
+      "source": "crates/api/src/workspace_api.rs:360"
+    },
+    {
+      "path": "/dashboard/decisions",
       "source": "crates/api/src/workspace_api.rs:361"
     },
     {
+      "path": "/dashboard/models",
+      "source": "crates/api/src/workspace_api.rs:362"
+    },
+    {
+      "path": "/dashboard/observatory",
+      "source": "crates/api/src/workspace_api.rs:363"
+    },
+    {
+      "path": "/dashboard/evolution",
+      "source": "crates/api/src/workspace_api.rs:364"
+    },
+    {
+      "path": "/dashboard/evolution/pause",
+      "source": "crates/api/src/workspace_api.rs:365"
+    },
+    {
+      "path": "/v1/search",
+      "source": "crates/api/src/workspace_api.rs:374"
+    },
+    {
+      "path": "/v1/compartments/grant",
+      "source": "crates/api/src/workspace_api.rs:379"
+    },
+    {
       "path": "/v1/connectors/{id}/enable",
-      "source": "crates/api/src/workspace_api.rs:366"
+      "source": "crates/api/src/workspace_api.rs:384"
     },
     {
       "path": "/v1/connectors/{id}/disable",
-      "source": "crates/api/src/workspace_api.rs:367"
+      "source": "crates/api/src/workspace_api.rs:385"
     },
     {
       "path": "/v1/connectors/{id}/revoke",
-      "source": "crates/api/src/workspace_api.rs:368"
+      "source": "crates/api/src/workspace_api.rs:386"
     },
     {
       "path": "/v1/connectors/{id}/sync",
-      "source": "crates/api/src/workspace_api.rs:369"
+      "source": "crates/api/src/workspace_api.rs:387"
     },
     {
       "path": "/v1/threads",
-      "source": "crates/api/src/workspace_api.rs:370"
+      "source": "crates/api/src/workspace_api.rs:388"
     },
     {
       "path": "/v1/workflows/{id}/trigger",
-      "source": "crates/api/src/workspace_api.rs:395"
-    },
-    {
-      "path": "/v1/projects/{id}/items",
-      "source": "crates/api/src/workspace_api.rs:400"
-    },
-    {
-      "path": "/v1/review/period",
       "source": "crates/api/src/workspace_api.rs:413"
     },
     {
+      "path": "/v1/projects/{id}/items",
+      "source": "crates/api/src/workspace_api.rs:418"
+    },
+    {
+      "path": "/v1/review/period",
+      "source": "crates/api/src/workspace_api.rs:431"
+    },
+    {
       "path": "/v1/webhooks/{source}",
-      "source": "crates/api/src/workspace_api.rs:414"
+      "source": "crates/api/src/workspace_api.rs:432"
     },
     {
       "path": "/v1/events/stream",
-      "source": "crates/api/src/workspace_api.rs:415"
+      "source": "crates/api/src/workspace_api.rs:433"
     },
     {
       "path": "/v1/evolution/status",
-      "source": "crates/api/src/workspace_api.rs:416"
+      "source": "crates/api/src/workspace_api.rs:434"
     },
     {
       "path": "/v1/evolution/pause",
-      "source": "crates/api/src/workspace_api.rs:417"
+      "source": "crates/api/src/workspace_api.rs:435"
     },
     {
       "path": "/v1/evolution/dreams/run",
-      "source": "crates/api/src/workspace_api.rs:426"
+      "source": "crates/api/src/workspace_api.rs:444"
+    },
+    {
+      "path": "/v1/evolution/faults",
+      "source": "crates/api/src/workspace_api.rs:449"
     },
     {
       "path": "/v1/evolution/proposals",
-      "source": "crates/api/src/workspace_api.rs:431"
+      "source": "crates/api/src/workspace_api.rs:458"
     }
   ],
   "cli_subcommands": [
@@ -385,6 +389,7 @@
     "degraded_health_and_upgrade.rs",
     "engineering_sandbox.rs",
     "evolution_dream_e1_e2.rs",
+    "evolution_integrated_runtime.rs",
     "evolution_learning_e3.rs",
     "evolution_self_rewrite_e5_e6.rs",
     "evolution_staged_upgrade_e7.rs",

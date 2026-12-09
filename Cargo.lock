@@ -260,6 +260,7 @@ dependencies = [
  "cognitive-connectors",
  "cognitive-contracts",
  "cognitive-dashboard",
+ "cognitive-engineering",
  "cognitive-memory",
  "reqwest",
  "serde",
@@ -343,6 +344,7 @@ dependencies = [
  "cognitive-cognition",
  "cognitive-connectors",
  "cognitive-contracts",
+ "cognitive-engineering",
  "cognitive-memory",
  "cognitive-policy",
  "serde_json",
@@ -358,6 +360,7 @@ dependencies = [
  "cognitive-career",
  "cognitive-cognition",
  "cognitive-contracts",
+ "cognitive-engineering",
  "cognitive-memory",
  "serde_json",
 ]

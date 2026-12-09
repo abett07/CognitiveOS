@@ -659,6 +659,10 @@ SUITE_COMMANDS: dict[str, list[list[str]]] = {
             "evolution_learning_e3",
             "--test",
             "evolution_self_rewrite_e5_e6",
+            "--test",
+            "evolution_staged_upgrade_e7",
+            "--test",
+            "evolution_integrated_runtime",
         ]
     ],
     "evolution-security": [
@@ -826,7 +830,7 @@ def cmd_verify_release() -> int:
 
     failed = [g for g in gates if g["status"] == "fail"]
     open_gates = [g for g in gates if g["status"] == "open"]
-    overall = "fail" if failed else ("blocked_by_open_hardware_gates" if open_gates else "pass")
+    overall = "fail" if failed else ("incomplete_open_hardware_gates" if open_gates else "pass")
     write_run_record(
         "verify-release",
         overall,
@@ -840,7 +844,11 @@ def cmd_verify_release() -> int:
             },
         },
     )
-    return 1 if failed else 0
+    if failed:
+        return 1
+    if open_gates:
+        return 2
+    return 0
 
 
 def main() -> int:

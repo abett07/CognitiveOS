@@ -4,6 +4,19 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Integrated Autonomous Evolution Runtime, Audit & Real-Model Dream Benchmark — T-080..T-084 (2026-12-09)
+
+- **Independent Audit (`docs/reports/evolution-e0-e7-audit.md`):** Audited `22f1a9c` honestly; identified and resolved 5 integration disconnects (manual vs automatic episode capture, manual vs episode-driven dreams, unconsumed active candidates, unwired fault clusters, and `verify-release` returning `0` on `6/7 PASS, 1/7 OPEN`).
+- **Runtime Integration Completed:**
+  - **Automatic Experience Collection (`crates/controller/src/lib.rs`):** `complete_verified`, `report_malformed_inference`, and `report_ambiguous_effect` now automatically emit deduplicated, scope-tagged `experience_episodes` when evolution is opted in (zero collection when disabled by default, preserving `EVO-T01`).
+  - **Runtime Fault Clustering & Autonomous Dreams:** Wired `GET /v1/evolution/faults` (`cluster_faults_and_diagnose`), `POST /v1/evolution/dreams/autonomous` (reads real SQLite episodes directly), `GET /v1/evolution/active/{kind}/{scope}/{name}` (active prompt/skill runtime consumption), and live Fault Clusters + Prompt/Skill Candidates tables in `/dashboard/evolution`.
+  - **3-Generation Recursive Loop (`tests/evolution_integrated_runtime.rs`):** Verified Gen 0 -> Gen 1 (promoted & consumed) -> Gen 2 (honest negative held-out failure, rejected, Gen 1 stays active) -> Gen 3 (promoted & consumed) -> rollback restores Gen 1 cleanly across controller restart.
+  - **Phase E4 Dream-Overhead & Real Local-Model Smoke (`just bench-dream`, `docs/benchmarks/dream-overhead.md`):** Deterministic autonomous micro-dream `0.411 ms` median / `0.481 ms` p95 (zero interactive latency regression); real local-model `4B` CPU fallback (`127.0.0.1:18083`, `0 MiB` VRAM) produced valid structured JSON (`memory_correction_proposal`) in `5,209.45 ms` (`64` prompt / `37` completion tokens).
+  - **Release Gate Honesty (`scripts/harness.py`):** `just verify-release` now exits **`2` (`incomplete_open_hardware_gates`)** while `pi_24h_soak_and_recovery_drill` remains open (`2026-12-10 03:10 CST`).
+- **Live Services Untouched:** All live Pi and workstation services remain `active` and untouched pending owner deployment authorization after 24h soak completion.
+
+---
+
 ## Phase E7: Protected Staged Self-Upgrade & Rollback Guards — T-077..T-079 (2026-12-09)
 
 - **Acceptance ID / source requirement:** Phase E7 (`EVO-T22`, `T29`, `T30`, `T31`, §9 & §12.3).
