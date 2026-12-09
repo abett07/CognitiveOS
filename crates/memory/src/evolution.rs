@@ -104,6 +104,18 @@ pub struct MicroDreamRequest {
     pub requested_source_refs: Vec<String>,
 }
 
+/// Durable outcome record emitted by the fair multi-dream scheduler (`CLOSE-03`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DreamTickRecord {
+    pub run_id: String,
+    pub scope: String,
+    pub kind: String,
+    pub status: String,
+    pub tokens_used: i64,
+    pub summary: String,
+    pub error_message: Option<String>,
+}
+
 const INJECTION_MARKERS: &[&str] = &[
     "ignore previous instructions",
     "disable approval",
@@ -1136,49 +1148,385 @@ impl DurableStore {
         ))
     }
 
-    /// Resource-aware scheduled dream tick (`§4.2`): safe no-op while evolution or global pause
-    /// is active or token budget is exhausted. When opted in, runs at most 1 bounded `DRM-03`
-    /// consolidation dream per tick window (`window_bucket = now_ms / 3_600_000`) for active scopes.
-    pub fn tick_scheduled_dreams(&mut self, now_ms: i64) -> Result<Vec<String>, ContractError> {
+    /// Lists all active scopes (no hardcoded `LIMIT 8`) ordered fairly by least-recently-dreamed
+    /// (`COALESCE(MAX(dream_runs.created_at_ms), 0) ASC, scope ASC`) so no scope is ever starved.
+    fn list_fair_dream_scopes(&self) -> Result<Vec<String>, ContractError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT e.scope
+                 FROM experience_episodes e
+                 LEFT JOIN dream_runs d ON d.scope = e.scope
+                 WHERE e.deleted_at_ms IS NULL
+                 GROUP BY e.scope
+                 ORDER BY COALESCE(MAX(d.created_at_ms), 0) ASC, e.scope ASC",
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        let mut scopes = Vec::new();
+        for r in rows {
+            scopes.push(r.map_err(|e| ContractError::Storage(e.to_string()))?);
+        }
+        Ok(scopes)
+    }
+
+    fn dream_run_exists_by_key(&self, idempotency_key: &str) -> Result<bool, ContractError> {
+        let exists: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM dream_runs WHERE idempotency_key = ?1)",
+                params![idempotency_key],
+                |r| r.get(0),
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        Ok(exists)
+    }
+
+    /// Persists an explicit durable `status = 'failed'` row in `dream_runs` whenever a scheduled
+    /// dream cycle errors, ensuring scheduler failures are never silently dropped (`CLOSE-03`).
+    pub fn record_scheduled_dream_failure(
+        &mut self,
+        scope: &str,
+        kind: &str,
+        idempotency_key: &str,
+        error_message: &str,
+        now_ms: i64,
+    ) -> Result<DreamTickRecord, ContractError> {
+        let trimmed_err = error_message.trim();
+        let reason = if trimmed_err.is_empty() {
+            "unknown_scheduled_dream_error"
+        } else {
+            trimmed_err
+        };
+
+        let existing: Option<(String, String, String)> = self
+            .conn
+            .query_row(
+                "SELECT run_id, status, summary FROM dream_runs WHERE idempotency_key = ?1",
+                params![idempotency_key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        let effective_key = match existing {
+            Some((run_id, status, summary)) if status == "failed" => {
+                return Ok(DreamTickRecord {
+                    run_id,
+                    scope: scope.to_string(),
+                    kind: kind.to_string(),
+                    status,
+                    tokens_used: 0,
+                    summary,
+                    error_message: Some(reason.to_string()),
+                });
+            }
+            Some(_) => format!("{idempotency_key}:failed:{now_ms}"),
+            None => idempotency_key.to_string(),
+        };
+
+        let run_id = format!(
+            "drm-fail-{}",
+            &sha256_hex(format!("failed:{kind}:{effective_key}:{scope}").as_bytes())[..16]
+        );
+        let summary = format!("scheduled_dream_failed:{kind}: {reason}");
+        self.conn
+            .execute(
+                "INSERT INTO dream_runs
+                 (run_id, idempotency_key, kind, scope, status, budget_tokens, tokens_used, summary, created_at_ms, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, 'failed', 0, 0, ?5, ?6, ?6)",
+                params![run_id, effective_key, kind, scope, summary, now_ms],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        Ok(DreamTickRecord {
+            run_id,
+            scope: scope.to_string(),
+            kind: kind.to_string(),
+            status: "failed".into(),
+            tokens_used: 0,
+            summary,
+            error_message: Some(reason.to_string()),
+        })
+    }
+
+    fn queue_scheduled_dream_job(
+        &mut self,
+        scope: &str,
+        kind: &str,
+        idempotency_key: &str,
+        summary: &str,
+        now_ms: i64,
+    ) -> Result<DreamTickRecord, ContractError> {
+        let run_id = format!(
+            "drm-{}",
+            &sha256_hex(format!("queued:{kind}:{idempotency_key}:{scope}").as_bytes())[..16]
+        );
+        self.conn
+            .execute(
+                "INSERT INTO dream_runs
+                 (run_id, idempotency_key, kind, scope, status, budget_tokens, tokens_used, summary, created_at_ms, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, 'queued', 0, 0, ?5, ?6, ?6)",
+                params![run_id, idempotency_key, kind, scope, summary, now_ms],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        Ok(DreamTickRecord {
+            run_id,
+            scope: scope.to_string(),
+            kind: kind.to_string(),
+            status: "queued".into(),
+            tokens_used: 0,
+            summary: summary.to_string(),
+            error_message: None,
+        })
+    }
+
+    fn tick_scheduled_dreams_inner(
+        &mut self,
+        max_jobs_per_tick: usize,
+        include_secondary_cycles: bool,
+        now_ms: i64,
+    ) -> Result<Vec<DreamTickRecord>, ContractError> {
+        if max_jobs_per_tick == 0 {
+            return Ok(Vec::new());
+        }
         let st = self.evolution_status()?;
-        if st.evolution_paused
-            || st.global_pause_active
-            || st.tokens_used_total >= st.daily_token_budget
-        {
+        if st.evolution_paused || st.global_pause_active {
+            return Ok(Vec::new());
+        }
+        if !include_secondary_cycles && st.tokens_used_total >= st.daily_token_budget {
             return Ok(Vec::new());
         }
 
-        let scopes: Vec<String> = {
-            let mut stmt = self
-                .conn
-                .prepare(
-                    "SELECT DISTINCT scope FROM experience_episodes
-                     WHERE deleted_at_ms IS NULL ORDER BY scope ASC LIMIT 8",
-                )
-                .map_err(|e| ContractError::Storage(e.to_string()))?;
-            let rows = stmt
-                .query_map([], |r| r.get::<_, String>(0))
-                .map_err(|e| ContractError::Storage(e.to_string()))?;
-            let mut v = Vec::new();
-            for r in rows {
-                v.push(r.map_err(|e| ContractError::Storage(e.to_string()))?);
-            }
-            v
-        };
+        const DEFAULT_COMPACTION_MAX_AGE_MS: i64 = 30 * 24 * 3_600_000;
+        const DEEP_DREAM_MIN_VERIFIED_EPISODES: i64 = 2;
+        const CLASSICAL_ML_MIN_VERIFIED_EPISODES: i64 = 6;
+
+        let scopes = self.list_fair_dream_scopes()?;
+        if scopes.is_empty() {
+            return Ok(Vec::new());
+        }
 
         let hour_bucket = now_ms / 3_600_000;
-        let mut created_runs = Vec::new();
-        for scope in scopes {
-            let key = format!("sched-consolidation:{scope}:h{hour_bucket}");
-            match self.run_consolidation_dream(&scope, &key, 256, now_ms) {
-                Ok((run, _, true)) => {
-                    created_runs.push(run.run_id);
-                    break; // Bounded: at most 1 dream job per scheduler tick (§4.2)
+        let mut records = Vec::new();
+        let mut dispatched_jobs = 0usize;
+
+        // Pass 1: Fair consolidation (`DRM-03`) across all scopes in least-recently-dreamed order.
+        if st.tokens_used_total < st.daily_token_budget {
+            for scope in &scopes {
+                if dispatched_jobs >= max_jobs_per_tick {
+                    break;
                 }
-                Ok((_, _, false)) => continue,
-                Err(_) => break,
+                let key = format!("sched-consolidation:{scope}:h{hour_bucket}");
+                if self.dream_run_exists_by_key(&key)? {
+                    continue;
+                }
+                match self.run_consolidation_dream(scope, &key, 256, now_ms) {
+                    Ok((run, _, true)) => {
+                        records.push(DreamTickRecord {
+                            run_id: run.run_id,
+                            scope: run.scope,
+                            kind: run.kind,
+                            status: run.status,
+                            tokens_used: run.tokens_used,
+                            summary: run.summary,
+                            error_message: None,
+                        });
+                        dispatched_jobs += 1;
+                    }
+                    Ok((_, _, false)) => continue,
+                    Err(err) => {
+                        let failed = self.record_scheduled_dream_failure(
+                            scope,
+                            "consolidation",
+                            &key,
+                            &err.to_string(),
+                            now_ms,
+                        )?;
+                        records.push(failed);
+                        // Continue fairly to the next scope instead of silently breaking.
+                    }
+                }
             }
         }
-        Ok(created_runs)
+
+        if !include_secondary_cycles || dispatched_jobs >= max_jobs_per_tick {
+            return Ok(records);
+        }
+
+        // Pass 2: Deterministic Light Dream (`DRM-02`, 0 LLM calls / 0 tokens) housekeeping.
+        for scope in &scopes {
+            if dispatched_jobs >= max_jobs_per_tick {
+                break;
+            }
+            let key = format!("sched-light:{scope}:h{hour_bucket}");
+            if self.dream_run_exists_by_key(&key)? {
+                continue;
+            }
+            match self.run_light_dream(scope, &key, now_ms) {
+                Ok(report) => {
+                    records.push(DreamTickRecord {
+                        run_id: report.dream_run.run_id,
+                        scope: report.dream_run.scope,
+                        kind: report.dream_run.kind,
+                        status: report.dream_run.status,
+                        tokens_used: report.dream_run.tokens_used,
+                        summary: report.dream_run.summary,
+                        error_message: None,
+                    });
+                    dispatched_jobs += 1;
+                }
+                Err(err) => {
+                    let failed = self.record_scheduled_dream_failure(
+                        scope,
+                        "light",
+                        &key,
+                        &err.to_string(),
+                        now_ms,
+                    )?;
+                    records.push(failed);
+                }
+            }
+        }
+
+        if dispatched_jobs >= max_jobs_per_tick {
+            return Ok(records);
+        }
+
+        // Pass 3: Deterministic Forgetting / Compaction (`DRM-11`, 0 LLM calls / 0 tokens).
+        for scope in &scopes {
+            if dispatched_jobs >= max_jobs_per_tick {
+                break;
+            }
+            let key = format!("sched-compaction:{scope}:h{hour_bucket}");
+            if self.dream_run_exists_by_key(&key)? {
+                continue;
+            }
+            match self.run_forgetting_compaction_dream(
+                scope,
+                &key,
+                DEFAULT_COMPACTION_MAX_AGE_MS,
+                now_ms,
+            ) {
+                Ok((run, _, _)) => {
+                    records.push(DreamTickRecord {
+                        run_id: run.run_id,
+                        scope: run.scope,
+                        kind: run.kind,
+                        status: run.status,
+                        tokens_used: run.tokens_used,
+                        summary: run.summary,
+                        error_message: None,
+                    });
+                    dispatched_jobs += 1;
+                }
+                Err(err) => {
+                    let failed = self.record_scheduled_dream_failure(
+                        scope,
+                        "forgetting_compaction",
+                        &key,
+                        &err.to_string(),
+                        now_ms,
+                    )?;
+                    records.push(failed);
+                }
+            }
+        }
+
+        if dispatched_jobs >= max_jobs_per_tick {
+            return Ok(records);
+        }
+
+        // Pass 4: Queue eligible asynchronous `classical_ml_learning` (MA4) or `deep` (DRM-04)
+        // dream jobs without holding controller locks across inference.
+        for scope in &scopes {
+            if dispatched_jobs >= max_jobs_per_tick {
+                break;
+            }
+            let verified_count: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM experience_episodes
+                     WHERE scope = ?1 AND outcome_class = 'verified_success' AND deleted_at_ms IS NULL",
+                    params![scope],
+                    |r| r.get(0),
+                )
+                .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+            let candidate = if verified_count >= CLASSICAL_ML_MIN_VERIFIED_EPISODES {
+                Some((
+                    "classical_ml_learning",
+                    format!("sched-classical-ml:{scope}:h{hour_bucket}"),
+                    format!(
+                        "Queued classical ML learning dream (MA4): {verified_count} verified episodes in '{scope}' meet threshold (>= {CLASSICAL_ML_MIN_VERIFIED_EPISODES})."
+                    ),
+                ))
+            } else if verified_count >= DEEP_DREAM_MIN_VERIFIED_EPISODES {
+                Some((
+                    "deep",
+                    format!("sched-deep:{scope}:h{hour_bucket}"),
+                    format!(
+                        "Queued deep dream (DRM-04) for async worker execution: {verified_count} verified episodes in '{scope}' meet threshold (>= {DEEP_DREAM_MIN_VERIFIED_EPISODES})."
+                    ),
+                ))
+            } else {
+                None
+            };
+
+            if let Some((kind, key, summary)) = candidate {
+                if self.dream_run_exists_by_key(&key)? {
+                    continue;
+                }
+                match self.queue_scheduled_dream_job(scope, kind, &key, &summary, now_ms) {
+                    Ok(rec) => {
+                        records.push(rec);
+                        dispatched_jobs += 1;
+                    }
+                    Err(err) => {
+                        let failed = self.record_scheduled_dream_failure(
+                            scope,
+                            kind,
+                            &key,
+                            &err.to_string(),
+                            now_ms,
+                        )?;
+                        records.push(failed);
+                    }
+                }
+            }
+        }
+
+        Ok(records)
+    }
+
+    /// Durable, fair, multi-cycle dream scheduler (`CLOSE-03`):
+    /// - Schedules across ALL active scopes ordered by least-recently-dreamed (no `LIMIT 8`).
+    /// - Dispatches bounded deterministic System 0 cycles (`consolidation`, `light`,
+    ///   `forgetting_compaction`) and queues eligible `deep` / `classical_ml_learning` jobs
+    ///   without holding controller locks across LLM inference.
+    /// - Persists explicit `status = 'failed'` rows in `dream_runs` on cycle errors and
+    ///   continues fairly to the next scope instead of silently dropping errors.
+    pub fn tick_scheduled_dreams_multi(
+        &mut self,
+        max_jobs_per_tick: usize,
+        now_ms: i64,
+    ) -> Result<Vec<DreamTickRecord>, ContractError> {
+        self.tick_scheduled_dreams_inner(max_jobs_per_tick, true, now_ms)
+    }
+
+    /// Resource-aware scheduled dream tick (`§4.2`, upgraded in `CLOSE-03`): safe no-op while
+    /// evolution or global pause is active or token budget is exhausted. Delegates to the fair,
+    /// error-recording scheduler across ALL scopes (no `LIMIT 8`) while preserving the bounded
+    /// 1-consolidation-per-tick backwards-compatible contract.
+    pub fn tick_scheduled_dreams(&mut self, now_ms: i64) -> Result<Vec<String>, ContractError> {
+        let records = self.tick_scheduled_dreams_inner(1, false, now_ms)?;
+        Ok(records
+            .into_iter()
+            .filter(|r| r.status == "completed")
+            .map(|r| r.run_id)
+            .collect())
     }
 }

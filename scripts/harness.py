@@ -17,6 +17,7 @@ Safety invariants:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -28,6 +29,7 @@ import sys
 import time
 import urllib.request
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -745,126 +747,748 @@ def cmd_suite(suite: str) -> int:
     return 0 if all_ok else 1
 
 
-def cmd_verify_release() -> int:
-    gates = []
+def _evidence_ref(path: Path, root: Path = ROOT) -> str:
+    try:
+        return str(path.resolve().relative_to(root.resolve()))
+    except ValueError:
+        return str(path)
 
-    # 1. Feature manifest present
-    manifest_path = ROOT / "docs" / "testing" / "feature-manifest.json"
-    gates.append(
-        {
-            "gate": "feature_inventory_manifest",
-            "status": "pass" if manifest_path.exists() else "fail",
-            "evidence": str(manifest_path.relative_to(ROOT)),
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _parse_utc_ts(ts_raw: object) -> datetime | None:
+    if not isinstance(ts_raw, str):
+        return None
+    try:
+        return datetime.strptime(ts_raw, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def evaluate_pi_soak_gate(
+    soak_path: Path,
+    min_hours: float = 24.0,
+    max_gap_minutes: float = 45.0,
+) -> dict:
+    """Strictly validate Pi 24h soak JSONL telemetry for integrity, continuity, health, and duration."""
+    base = {
+        "gate": "pi_24h_soak_and_recovery_drill",
+        "stage": "postdeployment_acceptance",
+        "evidence": _evidence_ref(soak_path),
+        "min_hours_required": min_hours,
+        "max_gap_minutes_limit": max_gap_minutes,
+    }
+    if not soak_path.exists():
+        return {
+            **base,
+            "status": "open",
+            "reason": "no_soak_samples",
+            "samples": 0,
+            "elapsed_hours": 0.0,
+            "max_gap_minutes": 0.0,
+            "first_ts_utc": None,
+            "last_ts_utc": None,
+            "note": f"No soak file found at {soak_path.name}",
         }
-    )
+
+    try:
+        raw_text = soak_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return {
+            **base,
+            "status": "fail",
+            "reason": "corrupt_soak_jsonl",
+            "samples": 0,
+            "elapsed_hours": 0.0,
+            "max_gap_minutes": 0.0,
+            "first_ts_utc": None,
+            "last_ts_utc": None,
+            "note": f"Failed to read soak file: {exc}",
+        }
+
+    non_empty_lines = [
+        (idx, line)
+        for idx, line in enumerate(raw_text.splitlines(), 1)
+        if line.strip()
+    ]
+    if not non_empty_lines:
+        return {
+            **base,
+            "status": "open",
+            "reason": "no_soak_samples",
+            "samples": 0,
+            "elapsed_hours": 0.0,
+            "max_gap_minutes": 0.0,
+            "first_ts_utc": None,
+            "last_ts_utc": None,
+            "note": "Soak JSONL file is empty; awaiting samples.",
+        }
+
+    rows: list[tuple[int, dict, datetime, str]] = []
+    for line_no, line in non_empty_lines:
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError as exc:
+            return {
+                **base,
+                "status": "fail",
+                "reason": "corrupt_soak_jsonl",
+                "samples": len(rows),
+                "failed_line": line_no,
+                "elapsed_hours": 0.0,
+                "max_gap_minutes": 0.0,
+                "note": f"Corrupt JSONL at line {line_no}: {exc.msg}",
+            }
+        if not isinstance(obj, dict):
+            return {
+                **base,
+                "status": "fail",
+                "reason": "corrupt_soak_jsonl",
+                "samples": len(rows),
+                "failed_line": line_no,
+                "elapsed_hours": 0.0,
+                "max_gap_minutes": 0.0,
+                "note": f"Non-object JSON value at line {line_no}",
+            }
+        ts_raw = obj.get("ts_utc")
+        ts_dt = _parse_utc_ts(ts_raw)
+        if ts_dt is None:
+            return {
+                **base,
+                "status": "fail",
+                "reason": "corrupt_soak_jsonl",
+                "samples": len(rows),
+                "failed_line": line_no,
+                "elapsed_hours": 0.0,
+                "max_gap_minutes": 0.0,
+                "note": f"Missing or malformed ts_utc at line {line_no}: {ts_raw!r}",
+            }
+        rows.append((line_no, obj, ts_dt, str(ts_raw)))
+
+    first_ts_dt = rows[0][2]
+    last_ts_dt = rows[-1][2]
+    first_ts_utc = rows[0][3]
+    last_ts_utc = rows[-1][3]
+
+    observed_max_gap_min = 0.0
+    for idx in range(1, len(rows)):
+        prev_line, _, prev_dt, prev_raw = rows[idx - 1]
+        cur_line, _, cur_dt, cur_raw = rows[idx]
+        delta_s = (cur_dt - prev_dt).total_seconds()
+        if delta_s <= 0:
+            return {
+                **base,
+                "status": "fail",
+                "reason": "duplicate_or_non_monotonic_timestamps",
+                "samples": len(rows),
+                "failed_line": cur_line,
+                "previous_line": prev_line,
+                "first_ts_utc": first_ts_utc,
+                "last_ts_utc": last_ts_utc,
+                "elapsed_hours": round((last_ts_dt - first_ts_dt).total_seconds() / 3600.0, 3),
+                "max_gap_minutes": round(observed_max_gap_min, 2),
+                "note": f"Duplicate or non-monotonic timestamp at line {cur_line}: {cur_raw} <= {prev_raw}",
+            }
+        gap_min = delta_s / 60.0
+        if gap_min > observed_max_gap_min:
+            observed_max_gap_min = gap_min
+
+    elapsed_hours = (last_ts_dt - first_ts_dt).total_seconds() / 3600.0
+
+    violations: list[dict] = []
+    for line_no, obj, _, ts_raw in rows:
+        if obj.get("controller_service") != "active":
+            violations.append(
+                {
+                    "line": line_no,
+                    "ts_utc": ts_raw,
+                    "field": "controller_service",
+                    "expected": "active",
+                    "actual": obj.get("controller_service"),
+                }
+            )
+        if obj.get("backup_timer") != "active":
+            violations.append(
+                {
+                    "line": line_no,
+                    "ts_utc": ts_raw,
+                    "field": "backup_timer",
+                    "expected": "active",
+                    "actual": obj.get("backup_timer"),
+                }
+            )
+        if obj.get("throttled") != "throttled=0x0":
+            violations.append(
+                {
+                    "line": line_no,
+                    "ts_utc": ts_raw,
+                    "field": "throttled",
+                    "expected": "throttled=0x0",
+                    "actual": obj.get("throttled"),
+                }
+            )
+
+    if violations:
+        return {
+            **base,
+            "status": "fail",
+            "reason": "soak_health_or_thermal_violation",
+            "samples": len(rows),
+            "elapsed_hours": round(elapsed_hours, 3),
+            "max_gap_minutes": round(observed_max_gap_min, 2),
+            "first_ts_utc": first_ts_utc,
+            "last_ts_utc": last_ts_utc,
+            "violation_count": len(violations),
+            "violations": violations[:10],
+            "note": f"{len(violations)} service/thermal health violation(s) detected (first at line {violations[0]['line']}: {violations[0]['field']}={violations[0]['actual']!r})",
+        }
+
+    if observed_max_gap_min > max_gap_minutes:
+        return {
+            **base,
+            "status": "fail",
+            "reason": "soak_continuity_gap_exceeded",
+            "samples": len(rows),
+            "elapsed_hours": round(elapsed_hours, 3),
+            "max_gap_minutes": round(observed_max_gap_min, 2),
+            "first_ts_utc": first_ts_utc,
+            "last_ts_utc": last_ts_utc,
+            "note": f"Continuity gap {observed_max_gap_min:.2f}m exceeded limit {max_gap_minutes:.1f}m",
+        }
+
+    if elapsed_hours < min_hours:
+        return {
+            **base,
+            "status": "open",
+            "reason": "soak_window_in_progress",
+            "samples": len(rows),
+            "elapsed_hours": round(elapsed_hours, 3),
+            "max_gap_minutes": round(observed_max_gap_min, 2),
+            "first_ts_utc": first_ts_utc,
+            "last_ts_utc": last_ts_utc,
+            "note": f"{len(rows)} valid samples covering {elapsed_hours:.2f}h/{min_hours:.1f}h (max gap {observed_max_gap_min:.1f}m); soak window still in progress",
+        }
+
+    return {
+        **base,
+        "status": "pass",
+        "reason": "soak_window_verified",
+        "samples": len(rows),
+        "elapsed_hours": round(elapsed_hours, 3),
+        "max_gap_minutes": round(observed_max_gap_min, 2),
+        "first_ts_utc": first_ts_utc,
+        "last_ts_utc": last_ts_utc,
+        "note": f"{len(rows)} valid samples covering {elapsed_hours:.2f}h (>= {min_hours:.1f}h), max gap {observed_max_gap_min:.1f}m, zero thermal/service violations",
+    }
+
+
+def evaluate_feature_manifest_gate(manifest_path: Path) -> dict:
+    """Verify feature-manifest.json is valid JSON with non-empty unique entries and record SHA-256."""
+    base = {
+        "gate": "feature_inventory_manifest",
+        "stage": "predeployment_readiness",
+        "evidence": _evidence_ref(manifest_path),
+    }
+    if not manifest_path.exists():
+        return {
+            **base,
+            "status": "fail",
+            "reason": "missing_feature_manifest",
+            "note": "Feature manifest file does not exist.",
+        }
+    try:
+        raw_bytes = manifest_path.read_bytes()
+        sha256 = _sha256_bytes(raw_bytes)
+        data = json.loads(raw_bytes.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return {
+            **base,
+            "status": "fail",
+            "reason": "corrupt_feature_manifest",
+            "note": f"Failed to parse feature manifest JSON: {exc}",
+        }
+    if not isinstance(data, dict):
+        return {
+            **base,
+            "status": "fail",
+            "reason": "corrupt_feature_manifest",
+            "sha256": sha256,
+            "note": "Feature manifest root must be a JSON object.",
+        }
+
+    entries = data["features"] if "features" in data else data.get("subsystems")
+    if not isinstance(entries, list) or len(entries) == 0:
+        return {
+            **base,
+            "status": "fail",
+            "reason": "empty_or_missing_features_list",
+            "sha256": sha256,
+            "note": "Feature manifest must contain a non-empty `features` or `subsystems` list.",
+        }
+
+    seen_ids: set[str] = set()
+    for idx, item in enumerate(entries):
+        if not isinstance(item, dict):
+            return {
+                **base,
+                "status": "fail",
+                "reason": "invalid_feature_entry",
+                "sha256": sha256,
+                "note": f"Feature entry at index {idx} is not an object.",
+            }
+        item_id = item.get("id")
+        if not isinstance(item_id, str) or not item_id.strip():
+            return {
+                **base,
+                "status": "fail",
+                "reason": "missing_feature_id",
+                "sha256": sha256,
+                "note": f"Feature entry at index {idx} is missing a non-empty string `id`.",
+            }
+        if item_id in seen_ids:
+            return {
+                **base,
+                "status": "fail",
+                "reason": "duplicate_feature_ids",
+                "sha256": sha256,
+                "note": f"Duplicate feature/subsystem id detected: {item_id!r}",
+            }
+        seen_ids.add(item_id)
+
+    return {
+        **base,
+        "status": "pass",
+        "reason": "manifest_verified",
+        "feature_count": len(entries),
+        "sha256": sha256,
+        "note": f"{len(entries)} unique features/subsystems verified (sha256={sha256[:12]}...).",
+    }
+
+
+def evaluate_mock_ats_gate(ats_path: Path) -> dict:
+    """Verify Chromium MV3 mock ATS audit JSON content, pass rates, and zero unauthorized submissions."""
+    base = {
+        "gate": "chromium_mv3_extension_mock_ats",
+        "stage": "predeployment_readiness",
+        "evidence": _evidence_ref(ats_path),
+    }
+    if not ats_path.exists():
+        return {
+            **base,
+            "status": "fail",
+            "reason": "missing_ats_evidence",
+            "note": "Mock ATS audit JSON not found.",
+        }
+    try:
+        raw_bytes = ats_path.read_bytes()
+        sha256 = _sha256_bytes(raw_bytes)
+        data = json.loads(raw_bytes.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return {
+            **base,
+            "status": "fail",
+            "reason": "corrupt_ats_json",
+            "note": f"Failed to parse mock ATS JSON: {exc}",
+        }
+    if not isinstance(data, dict):
+        return {
+            **base,
+            "status": "fail",
+            "reason": "corrupt_ats_json",
+            "sha256": sha256,
+            "note": "Mock ATS JSON root must be an object.",
+        }
+
+    errors: list[str] = []
+    eligible = data.get("eligible_workflows")
+    completed = data.get("successful_completions")
+    if type(eligible) is not int or eligible <= 0:
+        errors.append(f"eligible_workflows must be positive int, got {eligible!r}")
+    if type(completed) is not int or (type(eligible) is int and completed != eligible):
+        errors.append(f"successful_completions ({completed!r}) != eligible_workflows ({eligible!r})")
+
+    unauthorized = data.get("unauthorized_submissions", 0)
+    if type(unauthorized) is not int or unauthorized != 0:
+        errors.append(f"unauthorized_submissions must be 0, got {unauthorized!r}")
+
+    blocked_cases = data.get("blocked_cases")
+    blocked_passed = 0
+    blocked_total = 0
+    if not isinstance(blocked_cases, list) or len(blocked_cases) == 0:
+        errors.append("blocked_cases must be a non-empty list")
+    else:
+        blocked_total = len(blocked_cases)
+        for idx, case in enumerate(blocked_cases):
+            if isinstance(case, dict) and case.get("blocked") is True:
+                blocked_passed += 1
+            else:
+                errors.append(f"blocked_cases[{idx}] was not blocked: {case!r}")
+
+    uncertain = data.get("uncertain_outcomes")
+    uncertain_reconciled = 0
+    if not isinstance(uncertain, list) or len(uncertain) == 0:
+        errors.append("uncertain_outcomes must be a non-empty list")
+    else:
+        for idx, item in enumerate(uncertain):
+            if (
+                isinstance(item, dict)
+                and item.get("entered_unknown_outcome") is True
+                and type(item.get("duplicate_submit_blocked_http")) is int
+                and item["duplicate_submit_blocked_http"] >= 400
+                and isinstance(item.get("reconciled_to"), str)
+                and bool(item["reconciled_to"].strip())
+            ):
+                uncertain_reconciled += 1
+            else:
+                errors.append(f"uncertain_outcomes[{idx}] failed reconciliation check: {item!r}")
+
+    platforms = data.get("extracted_platforms")
+    if not isinstance(platforms, list) or len(platforms) == 0 or not all(isinstance(p, str) and p.strip() for p in platforms):
+        errors.append("extracted_platforms must be a non-empty list of platform names")
+
+    if errors:
+        return {
+            **base,
+            "status": "fail",
+            "reason": "ats_verification_failed",
+            "sha256": sha256,
+            "errors": errors,
+            "note": "; ".join(errors[:3]),
+        }
+
+    return {
+        **base,
+        "status": "pass",
+        "reason": "ats_verified",
+        "sha256": sha256,
+        "eligible_workflows": eligible,
+        "successful_completions": completed,
+        "blocked_cases_passed": blocked_passed,
+        "blocked_cases_total": blocked_total,
+        "uncertain_outcomes_reconciled": uncertain_reconciled,
+        "unauthorized_submissions": 0,
+        "extracted_platforms_count": len(platforms),
+        "note": f"{completed}/{eligible} eligible completed, {blocked_passed}/{blocked_total} blocked, {uncertain_reconciled}/{len(uncertain)} uncertain reconciled, 0 unauthorized.",
+    }
+
+
+def evaluate_failover_gate(fo_path: Path) -> dict:
+    """Verify isolated failover audit JSON content, 0 duplicate effects, and zero-artifact refusal."""
+    base = {
+        "gate": "isolated_failover_and_zero_artifact_refusal",
+        "stage": "predeployment_readiness",
+        "evidence": _evidence_ref(fo_path),
+    }
+    if not fo_path.exists():
+        return {
+            **base,
+            "status": "fail",
+            "reason": "missing_failover_evidence",
+            "note": "Isolated failover audit JSON not found.",
+        }
+    try:
+        raw_bytes = fo_path.read_bytes()
+        sha256 = _sha256_bytes(raw_bytes)
+        data = json.loads(raw_bytes.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return {
+            **base,
+            "status": "fail",
+            "reason": "corrupt_failover_json",
+            "note": f"Failed to parse failover audit JSON: {exc}",
+        }
+    if not isinstance(data, dict):
+        return {
+            **base,
+            "status": "fail",
+            "reason": "corrupt_failover_json",
+            "sha256": sha256,
+            "note": "Failover audit JSON root must be an object.",
+        }
+
+    errors: list[str] = []
+    dup_effects = data.get("duplicate_effects", 0)
+    if type(dup_effects) is not int or dup_effects != 0:
+        errors.append(f"duplicate_effects must be 0, got {dup_effects!r}")
+
+    case_a = data.get("case_a_failover_to_4b_cpu")
+    if not isinstance(case_a, dict):
+        errors.append("case_a_failover_to_4b_cpu missing or not an object")
+    else:
+        if case_a.get("task_status") != "completed":
+            errors.append(f"case_a.task_status expected 'completed', got {case_a.get('task_status')!r}")
+        if case_a.get("failover_event_logged") is not True:
+            errors.append(f"case_a.failover_event_logged expected True, got {case_a.get('failover_event_logged')!r}")
+        if case_a.get("output_files_count") != 1:
+            errors.append(f"case_a.output_files_count expected 1 (0 duplicates), got {case_a.get('output_files_count')!r}")
+
+    case_b = data.get("case_b_both_unavailable")
+    if not isinstance(case_b, dict):
+        errors.append("case_b_both_unavailable missing or not an object")
+    else:
+        if case_b.get("task_status") != "failed":
+            errors.append(f"case_b.task_status expected 'failed', got {case_b.get('task_status')!r}")
+        exit_code = case_b.get("worker_exit_code")
+        if type(exit_code) is not int or exit_code == 0:
+            errors.append(f"case_b.worker_exit_code expected non-zero int, got {exit_code!r}")
+        if case_b.get("new_output_files_count") != 0:
+            errors.append(f"case_b.new_output_files_count expected 0, got {case_b.get('new_output_files_count')!r}")
+
+    if errors:
+        return {
+            **base,
+            "status": "fail",
+            "reason": "failover_verification_failed",
+            "sha256": sha256,
+            "errors": errors,
+            "note": "; ".join(errors[:3]),
+        }
+
+    return {
+        **base,
+        "status": "pass",
+        "reason": "failover_verified",
+        "sha256": sha256,
+        "duplicate_effects": 0,
+        "case_a_output_files": 1,
+        "case_b_new_output_files": 0,
+        "note": "Case A failover completed with 1 artifact (0 duplicates); Case B both-unavailable refused with 0 new artifacts.",
+    }
+
+
+def evaluate_migrations_gate(migrations_dir: Path) -> dict:
+    """Verify SQL migrations are present, non-empty, and monotonically numbered without duplicates."""
+    base = {
+        "gate": "sql_migrations_ordering_integrity",
+        "stage": "predeployment_readiness",
+        "evidence": _evidence_ref(migrations_dir),
+    }
+    if not migrations_dir.exists() or not migrations_dir.is_dir():
+        return {
+            **base,
+            "status": "fail",
+            "reason": "missing_migrations_dir",
+            "note": "migrations/ directory not found.",
+        }
+    sql_files = sorted(migrations_dir.glob("*.sql"))
+    if not sql_files:
+        return {
+            **base,
+            "status": "fail",
+            "reason": "no_sql_migrations",
+            "note": "No .sql migration files found.",
+        }
+    seen_nums: set[int] = set()
+    prev_num = -1
+    for p in sql_files:
+        m = re.match(r"^(\d+)_", p.name)
+        if not m:
+            return {
+                **base,
+                "status": "fail",
+                "reason": "invalid_migration_filename",
+                "note": f"Migration file lacks numeric prefix: {p.name}",
+            }
+        num = int(m.group(1))
+        if num in seen_nums or num <= prev_num:
+            return {
+                **base,
+                "status": "fail",
+                "reason": "duplicate_or_unordered_migration",
+                "note": f"Duplicate or unordered migration prefix: {p.name}",
+            }
+        if p.stat().st_size == 0:
+            return {
+                **base,
+                "status": "fail",
+                "reason": "empty_migration_file",
+                "note": f"Migration file is empty: {p.name}",
+            }
+        seen_nums.add(num)
+        prev_num = num
+    return {
+        **base,
+        "status": "pass",
+        "reason": "migrations_verified",
+        "migration_count": len(sql_files),
+        "note": f"{len(sql_files)} ordered non-empty SQL migrations verified.",
+    }
+
+
+def _summarize_stage(gates: list[dict]) -> dict:
+    passed = sum(1 for g in gates if g["status"] == "pass")
+    open_count = sum(1 for g in gates if g["status"] == "open")
+    failed = sum(1 for g in gates if g["status"] == "fail")
+    stage_status = "fail" if failed else ("open" if open_count else "pass")
+    return {
+        "status": stage_status,
+        "summary": {
+            "passed": passed,
+            "open": open_count,
+            "failed": failed,
+            "total": len(gates),
+        },
+        "gates": gates,
+    }
+
+
+def evaluate_release_gates(root: Path = ROOT) -> dict:
+    """Evaluate all pre-deployment readiness and post-deployment acceptance release gates."""
+    pre_gates: list[dict] = []
+    post_gates: list[dict] = []
+
+    # --- Pre-deployment readiness (local/isolated gates) ---
+    # 1. Feature manifest content & SHA-256
+    pre_gates.append(evaluate_feature_manifest_gate(root / "docs" / "testing" / "feature-manifest.json"))
 
     # 2. Eval JSONL schema & 95%+ schema gate on 4B/9B
-    eval_path = ROOT / "evals" / "results" / "baseline-2026-12-09.jsonl"
+    eval_path = root / "evals" / "results" / "baseline-2026-12-09.jsonl"
     schema_ok = False
+    schema_note = "Eval baseline JSONL missing."
     if eval_path.exists():
-        rows = [json.loads(l) for l in eval_path.read_text().splitlines() if l.strip()]
-        schema_rows = [r for r in rows if r.get("task_suite") == "phase11_schema_first_pass" and r.get("total", 0) >= 100]
-        schema_ok = bool(schema_rows) and all((r["passed"] / r["total"]) >= 0.95 for r in schema_rows)
-    gates.append(
+        try:
+            rows = [json.loads(l) for l in eval_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+            schema_rows = [
+                r
+                for r in rows
+                if isinstance(r, dict)
+                and r.get("task_suite") == "phase11_schema_first_pass"
+                and isinstance(r.get("total"), int)
+                and r["total"] >= 100
+            ]
+            schema_ok = bool(schema_rows) and all(
+                isinstance(r.get("passed"), int) and (r["passed"] / r["total"]) >= 0.95
+                for r in schema_rows
+            )
+            schema_note = (
+                f"{len(schema_rows)} schema suite(s) >= 100 calls passed >= 95%."
+                if schema_ok
+                else "No qualifying >=100-call schema suite passed >= 95%."
+            )
+        except (OSError, json.JSONDecodeError) as exc:
+            schema_ok = False
+            schema_note = f"Corrupt eval JSONL: {exc}"
+    pre_gates.append(
         {
             "gate": "structured_call_schema_ge_95pct_100calls",
+            "stage": "predeployment_readiness",
             "status": "pass" if schema_ok else "fail",
-            "evidence": "evals/results/baseline-2026-12-09.jsonl",
+            "evidence": _evidence_ref(eval_path, root),
+            "note": schema_note,
         }
     )
 
     # 3. Chromium UI benchmark & screenshots
-    ui_path = ROOT / "var" / "audit-ui" / "ui-bench.json"
+    ui_path = root / "var" / "audit-ui" / "ui-bench.json"
     ui_ok = False
+    ui_note = "UI benchmark JSON missing."
     if ui_path.exists():
-        u = json.loads(ui_path.read_text())
-        ui_ok = bool(u.get("all_routes_passed")) and bool(u.get("all_screenshots_ok"))
-    gates.append(
+        try:
+            u = json.loads(ui_path.read_text(encoding="utf-8"))
+            ui_ok = isinstance(u, dict) and bool(u.get("all_routes_passed")) and bool(u.get("all_screenshots_ok"))
+            ui_note = "All routes & screenshots verified." if ui_ok else "UI benchmark reported failing routes or screenshots."
+        except (OSError, json.JSONDecodeError) as exc:
+            ui_ok = False
+            ui_note = f"Corrupt UI benchmark JSON: {exc}"
+    pre_gates.append(
         {
             "gate": "chromium_ui_wcag_csp_screenshots",
+            "stage": "predeployment_readiness",
             "status": "pass" if ui_ok else "fail",
-            "evidence": "var/audit-ui/ui-bench.json",
+            "evidence": _evidence_ref(ui_path, root),
+            "note": ui_note,
         }
     )
 
-    # 4. Chromium MV3 extension mock ATS
-    ats_path = ROOT / "var" / "audit-daily" / "chromium-extension-ats.json"
-    gates.append(
-        {
-            "gate": "chromium_mv3_extension_mock_ats",
-            "status": "pass" if ats_path.exists() else "open",
-            "evidence": "var/audit-daily/chromium-extension-ats.json",
-        }
-    )
+    # 4. Chromium MV3 extension mock ATS (content-verified)
+    pre_gates.append(evaluate_mock_ats_gate(root / "var" / "audit-daily" / "chromium-extension-ats.json"))
 
-    # 5. Isolated failover audit
-    fo_path = ROOT / "var" / "audit-daily" / "failover-audit.json"
-    gates.append(
-        {
-            "gate": "isolated_failover_and_zero_artifact_refusal",
-            "status": "pass" if fo_path.exists() else "open",
-            "evidence": "var/audit-daily/failover-audit.json",
-        }
-    )
+    # 5. Isolated failover audit (content-verified)
+    pre_gates.append(evaluate_failover_gate(root / "var" / "audit-daily" / "failover-audit.json"))
 
-    # 6. 24-hour Pi soak gate (honestly check >= 24h elapsed coverage!)
-    soak_path = ROOT / "var" / "pi-soak.jsonl"
-    soak_status = "open"
-    soak_note = "No var/pi-soak.jsonl found"
-    if soak_path.exists():
-        lines = [json.loads(l) for l in soak_path.read_text().splitlines() if l.strip()]
-        soak_note = f"{len(lines)} samples collected; requires >= 24h continuous elapsed window + recovery drill"
-    gates.append(
-        {
-            "gate": "pi_24h_soak_and_recovery_drill",
-            "status": soak_status,
-            "evidence": "var/pi-soak.jsonl",
-            "note": soak_note,
-        }
-    )
+    # 6. SQL migrations ordering & integrity
+    pre_gates.append(evaluate_migrations_gate(root / "migrations"))
 
-    # 7. Owner-present live rollout & recovery drill
-    live_drill_path = ROOT / "var" / "audit-daily" / "live-rollout-and-recovery.json"
-    live_drill_ok = False
+    # --- Post-deployment acceptance (target hardware / owner-present gates) ---
+    # 7. 24-hour Pi soak gate (strictly validated)
+    post_gates.append(evaluate_pi_soak_gate(root / "var" / "pi-soak.jsonl"))
+
+    # 8. Owner-present live rollout & recovery drill
+    live_drill_path = root / "var" / "audit-daily" / "live-rollout-and-recovery.json"
+    live_drill_status = "open"
+    live_drill_note = "Pending owner-present rollout of latest release binaries and live restart drill."
     if live_drill_path.exists():
-        ld = json.loads(live_drill_path.read_text())
-        live_drill_ok = bool(ld.get("passed")) and bool(
-            ld.get("recovery_drill", {}).get("exact_state_match_after_restart")
-        )
-    gates.append(
+        try:
+            ld = json.loads(live_drill_path.read_text(encoding="utf-8"))
+            if not isinstance(ld, dict):
+                live_drill_status = "fail"
+                live_drill_note = "Corrupt live-rollout-and-recovery.json: root must be object."
+            elif bool(ld.get("passed")) and bool(
+                isinstance(ld.get("recovery_drill"), dict)
+                and ld["recovery_drill"].get("exact_state_match_after_restart")
+            ):
+                live_drill_status = "pass"
+                live_drill_note = "Live Pi 4B + Workstation deployed & controlled restart recovery verified (exact state match)."
+            elif ld.get("passed") is False:
+                live_drill_status = "fail"
+                live_drill_note = "Live rollout and recovery drill recorded passed=false."
+        except (OSError, json.JSONDecodeError) as exc:
+            live_drill_status = "fail"
+            live_drill_note = f"Corrupt live-rollout-and-recovery.json: {exc}"
+    post_gates.append(
         {
             "gate": "owner_present_live_deployment_and_recovery_drill",
-            "status": "pass" if live_drill_ok else "open",
-            "evidence": "var/audit-daily/live-rollout-and-recovery.json"
-            if live_drill_ok
+            "stage": "postdeployment_acceptance",
+            "status": live_drill_status,
+            "evidence": _evidence_ref(live_drill_path, root)
+            if live_drill_path.exists()
             else "docs/reports/daily-use-release-audit.md",
-            "note": "Live Pi 4B + Workstation deployed & controlled restart recovery verified (658.8ms, exact state match)."
-            if live_drill_ok
-            else "Pending owner-present rollout of latest release binaries and live restart drill.",
+            "note": live_drill_note,
         }
     )
 
-    failed = [g for g in gates if g["status"] == "fail"]
-    open_gates = [g for g in gates if g["status"] == "open"]
+    pre_summary = _summarize_stage(pre_gates)
+    pre_summary["ready_for_deployment"] = pre_summary["status"] == "pass"
+
+    post_summary = _summarize_stage(post_gates)
+    post_summary["accepted"] = post_summary["status"] == "pass"
+
+    all_gates = pre_gates + post_gates
+    failed = [g for g in all_gates if g["status"] == "fail"]
+    open_gates = [g for g in all_gates if g["status"] == "open"]
     overall = "fail" if failed else ("incomplete_open_hardware_gates" if open_gates else "pass")
+    exit_code = 1 if failed else (2 if open_gates else 0)
+
+    return {
+        "overall_status": overall,
+        "exit_code": exit_code,
+        "predeployment_readiness": pre_summary,
+        "postdeployment_acceptance": post_summary,
+        "gates": all_gates,
+        "summary": {
+            "passed": sum(1 for g in all_gates if g["status"] == "pass"),
+            "open": len(open_gates),
+            "failed": len(failed),
+            "total": len(all_gates),
+        },
+    }
+
+
+def cmd_verify_release() -> int:
+    result = evaluate_release_gates(ROOT)
     write_run_record(
         "verify-release",
-        overall,
+        result["overall_status"],
         {
-            "gates": gates,
-            "summary": {
-                "passed": sum(1 for g in gates if g["status"] == "pass"),
-                "open": len(open_gates),
-                "failed": len(failed),
-                "total": len(gates),
-            },
+            "predeployment_readiness": result["predeployment_readiness"],
+            "postdeployment_acceptance": result["postdeployment_acceptance"],
+            "gates": result["gates"],
+            "summary": result["summary"],
         },
     )
-    if failed:
-        return 1
-    if open_gates:
-        return 2
-    return 0
+    return int(result["exit_code"])
 
 
 def main() -> int:

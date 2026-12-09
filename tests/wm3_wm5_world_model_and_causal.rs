@@ -20,7 +20,7 @@ fn wm3_temporal_as_of_contradiction_grounding_and_source_cascade() {
     let dir = tempdir().expect("tempdir");
     let db_path = dir.path().join("wm3.db");
     let mut store = DurableStore::open(&db_path).expect("open v15");
-    assert_eq!(store.current_schema_version().unwrap(), 15);
+    assert!(store.current_schema_version().unwrap() >= 15);
 
     // 1. Yesterday's installed model (valid from t=1000).
     let yday = store

@@ -3,12 +3,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
 use clap::Parser;
+use cognitive_api::workspace_api::WorkerCapabilitiesResponse;
 use cognitive_api::RemoteControllerClient;
+use cognitive_cognition::classical_ml::NaiveBayesTextClassifier;
+use cognitive_cognition::metacognition::{CognitiveBudget, CognitiveSelfModel};
+use cognitive_cognition::skill_acquisition::SkillAcquisitionRegistry;
 use cognitive_contracts::ops::{WorkerRegistration, ACTIVE_PROTOCOL_VERSION};
 use cognitive_controller::ControllerService;
 use cognitive_inference::{
     FailoverInferenceBackend, InferenceBackend, LabeledFixtureClassifierBackend,
-    LocalHttpLlamaBackend,
+    LocalHttpLlamaBackend, NoLlmInferenceBackend,
 };
 use cognitive_policy::PolicyConfig;
 use cognitive_worker::{WorkerConfig, WorkerRuntime};
@@ -59,6 +63,11 @@ struct Args {
     /// Explicitly enable the labeled synthetic fixture backend for offline test verification.
     #[arg(long)]
     allow_labeled_test_fake: bool,
+
+    /// Explicitly enable LLM-free operational mode (`NoLlmInferenceBackend`, zero LLM calls).
+    /// Also enabled when `COGOS_NO_LLM=1`.
+    #[arg(long)]
+    no_llm: bool,
 }
 
 fn now_unix_ms() -> i64 {
@@ -66,6 +75,151 @@ fn now_unix_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+fn env_flag_enabled(var: &str) -> bool {
+    std::env::var(var)
+        .ok()
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn load_classical_classifier_from_env() -> Result<Option<NaiveBayesTextClassifier>> {
+    let raw_cfg = match std::env::var("COGOS_CLASSICAL_CLASSIFIER_JSON") {
+        Ok(v) if !v.trim().is_empty() => v,
+        _ => return Ok(None),
+    };
+    let trimmed = raw_cfg.trim();
+    let json_text = if trimmed.starts_with('{') {
+        trimmed.to_string()
+    } else {
+        std::fs::read_to_string(trimmed).map_err(|e| {
+            anyhow!(
+                "failed to read COGOS_CLASSICAL_CLASSIFIER_JSON path '{}': {e}",
+                trimmed
+            )
+        })?
+    };
+    let clf: NaiveBayesTextClassifier = serde_json::from_str(&json_text).map_err(|e| {
+        anyhow!("failed to parse COGOS_CLASSICAL_CLASSIFIER_JSON as NaiveBayesTextClassifier: {e}")
+    })?;
+    Ok(Some(clf))
+}
+
+/// Fetches controller-authoritative capability and control-plane state over authenticated HTTP
+/// (`GET <controller_url>/v1/worker/capabilities`).
+///
+/// If an older controller (e.g. live Pi v13) returns `404 Not Found`, returns `Ok(None)` so
+/// backward compatibility is preserved with an empty ASDA registry. Auth failures (`401`/`403`)
+/// and malformed payloads fail closed with an error.
+fn fetch_worker_capabilities(
+    controller_url: &str,
+    bearer_token: &str,
+    timeout: Duration,
+) -> Result<Option<WorkerCapabilitiesResponse>> {
+    let base = controller_url.trim_end_matches('/');
+    let url = format!("{base}/v1/worker/capabilities");
+    let client = reqwest::blocking::Client::builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|e| anyhow!("init capabilities http client: {e}"))?;
+    let resp = client
+        .get(&url)
+        .bearer_auth(bearer_token)
+        .send()
+        .map_err(|e| anyhow!("fetch worker capabilities ({url}): {e}"))?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        let body = resp.text().unwrap_or_default();
+        return Err(anyhow!(
+            "fetch worker capabilities failed with HTTP {status}: {body}"
+        ));
+    }
+    let caps: WorkerCapabilitiesResponse = resp
+        .json()
+        .map_err(|e| anyhow!("decode worker capabilities JSON: {e}"))?;
+    Ok(Some(caps))
+}
+
+fn build_inference_backend(args: &Args, no_llm_enabled: bool) -> Result<Box<dyn InferenceBackend>> {
+    if no_llm_enabled {
+        return Ok(Box::new(NoLlmInferenceBackend));
+    }
+    if args.allow_labeled_test_fake {
+        return Ok(Box::new(LabeledFixtureClassifierBackend::new_deterministic()));
+    }
+    let timeout = Duration::from_secs(args.inference_timeout_seconds.max(5));
+    let primary: Box<dyn InferenceBackend> = Box::new(LocalHttpLlamaBackend::new_loopback(
+        args.inference_endpoint.clone(),
+        args.model_id.clone(),
+        128,
+        timeout,
+    )?);
+    if let Some(fb_endpoint) = args
+        .fallback_inference_endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let fallback: Box<dyn InferenceBackend> = Box::new(LocalHttpLlamaBackend::new_loopback(
+            fb_endpoint.to_string(),
+            args.fallback_model_id.clone(),
+            128,
+            timeout,
+        )?);
+        Ok(Box::new(FailoverInferenceBackend::new(primary, fallback)))
+    } else {
+        Ok(primary)
+    }
+}
+
+/// Constructs the production daemon `WorkerRuntime` with metacognitive control,
+/// controller-authorized ASDA registry (never reading remote SQLite directly),
+/// and optional promoted classical classifier (`CLOSE-01` & `CLOSE-02`).
+fn build_daemon_worker_runtime<'a>(
+    worker_id: String,
+    sandbox_root: PathBuf,
+    backend: &'a dyn InferenceBackend,
+    capabilities: Option<&WorkerCapabilitiesResponse>,
+    classical_classifier: Option<NaiveBayesTextClassifier>,
+) -> Result<WorkerRuntime<'a>> {
+    let asda_registry = match capabilities {
+        Some(caps) => SkillAcquisitionRegistry::from_checkpoint_json(&caps.asda_checkpoint_json)
+            .map_err(|e| anyhow!("invalid controller asda_checkpoint_json: {e}"))?,
+        None => SkillAcquisitionRegistry::default(),
+    };
+
+    let permission_epoch = capabilities.map(|c| c.asda_registry_revision).unwrap_or(0);
+    let mut self_model = CognitiveSelfModel::new(
+        env!("CARGO_PKG_VERSION"),
+        backend.backend_id(),
+        permission_epoch,
+    );
+    self_model.workstation_available = backend.health_check().is_ok();
+    self_model.global_pause_active = capabilities.is_some_and(|c| c.global_paused);
+    self_model.authorized_tools.insert("classify_note".to_string());
+    if let Some(caps) = capabilities {
+        for skill in &caps.active_asda_skills {
+            self_model
+                .authorized_tools
+                .insert(skill.capability_name.clone());
+        }
+    }
+
+    Ok(
+        WorkerRuntime::new(WorkerConfig::new(worker_id, sandbox_root), backend)
+            .with_metacognitive_control(self_model, CognitiveBudget::default())
+            .with_asda_registry(asda_registry)
+            .with_classical_classifier(classical_classifier),
+    )
 }
 
 fn build_registration(
@@ -76,19 +230,25 @@ fn build_registration(
 ) -> WorkerRegistration {
     let model_ready = backend.health_check().is_ok();
     let ttl_ms = ((poll_seconds.max(5) * 4).max(30) * 1_000) as i64;
+    let mut capabilities = vec!["classify_note".to_string()];
+    if backend.backend_id() == "no_llm_mode" {
+        capabilities.push("inference.no_llm".to_string());
+    } else {
+        capabilities.push("inference.local_http".to_string());
+    }
+    let suspended_reason = if model_ready {
+        None
+    } else if backend.backend_id() == "no_llm_mode" {
+        Some("no_llm_mode_active".to_string())
+    } else {
+        Some("local_inference_unreachable".to_string())
+    };
     WorkerRegistration {
         worker_id: worker_id.to_string(),
         protocol_version: ACTIVE_PROTOCOL_VERSION,
-        capabilities: vec![
-            "classify_note".to_string(),
-            "inference.local_http".to_string(),
-        ],
+        capabilities,
         model_ready,
-        suspended_reason: if model_ready {
-            None
-        } else {
-            Some("local_inference_unreachable".to_string())
-        },
+        suspended_reason,
         free_storage_bytes: 1024 * 1024 * 1024,
         sampled_at_ms: now_ms,
         heartbeat_ttl_ms: ttl_ms,
@@ -103,38 +263,9 @@ fn main() -> Result<()> {
     let args = Args::parse();
     std::fs::create_dir_all(&args.sandbox_root)?;
 
-    let backend: Box<dyn InferenceBackend> = if args.allow_labeled_test_fake {
-        Box::new(LabeledFixtureClassifierBackend::new_deterministic())
-    } else {
-        let timeout = Duration::from_secs(args.inference_timeout_seconds.max(5));
-        let primary: Box<dyn InferenceBackend> = Box::new(LocalHttpLlamaBackend::new_loopback(
-            args.inference_endpoint.clone(),
-            args.model_id.clone(),
-            128,
-            timeout,
-        )?);
-        if let Some(fb_endpoint) = args
-            .fallback_inference_endpoint
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let fallback: Box<dyn InferenceBackend> = Box::new(LocalHttpLlamaBackend::new_loopback(
-                fb_endpoint.to_string(),
-                args.fallback_model_id.clone(),
-                128,
-                timeout,
-            )?);
-            Box::new(FailoverInferenceBackend::new(primary, fallback))
-        } else {
-            primary
-        }
-    };
-
-    let worker = WorkerRuntime::new(
-        WorkerConfig::new(args.worker_id.clone(), args.sandbox_root.clone()),
-        backend.as_ref(),
-    );
+    let no_llm_enabled = args.no_llm || env_flag_enabled("COGOS_NO_LLM");
+    let backend = build_inference_backend(&args, no_llm_enabled)?;
+    let classical_classifier = load_classical_classifier_from_env()?;
 
     if let Some(url) = args.controller_url {
         let token = std::env::var(&args.auth_token_env).map_err(|_| {
@@ -143,7 +274,8 @@ fn main() -> Result<()> {
                 args.auth_token_env
             )
         })?;
-        let mut remote = RemoteControllerClient::new(url, token, Duration::from_secs(15))?;
+        let http_timeout = Duration::from_secs(15);
+        let mut remote = RemoteControllerClient::new(url.clone(), token.clone(), http_timeout)?;
 
         if args.poll_seconds == 0 {
             let now = now_unix_ms();
@@ -151,6 +283,24 @@ fn main() -> Result<()> {
                 build_registration(&args.worker_id, backend.as_ref(), 0, now),
                 now,
             );
+            let caps = fetch_worker_capabilities(&url, &token, http_timeout)?;
+            if caps.as_ref().is_some_and(|c| c.global_paused) {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "status": "paused",
+                        "reason": "controller_global_paused"
+                    })
+                );
+                return Ok(());
+            }
+            let worker = build_daemon_worker_runtime(
+                args.worker_id.clone(),
+                args.sandbox_root.clone(),
+                backend.as_ref(),
+                caps.as_ref(),
+                classical_classifier,
+            )?;
             let outcome = worker.process_next_task(&mut remote, now_unix_ms())?;
             println!("{}", serde_json::to_string_pretty(&outcome)?);
             return Ok(());
@@ -164,6 +314,8 @@ fn main() -> Result<()> {
                 "worker_id": args.worker_id,
                 "poll_seconds": args.poll_seconds,
                 "backend_id": backend.backend_id(),
+                "no_llm": no_llm_enabled,
+                "classical_classifier_loaded": classical_classifier.is_some(),
             })
         );
         let sleep_dur = Duration::from_secs(args.poll_seconds);
@@ -182,6 +334,56 @@ fn main() -> Result<()> {
                 std::thread::sleep(sleep_dur);
                 continue;
             }
+
+            let caps = match fetch_worker_capabilities(&url, &token, http_timeout) {
+                Ok(c) => c,
+                Err(err) => {
+                    eprintln!(
+                        "{}",
+                        serde_json::json!({
+                            "service": "cognitive-worker",
+                            "event": "capabilities_sync_error",
+                            "error": err.to_string(),
+                        })
+                    );
+                    std::thread::sleep(sleep_dur);
+                    continue;
+                }
+            };
+
+            if caps.as_ref().is_some_and(|c| c.global_paused) {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "service": "cognitive-worker",
+                        "event": "global_paused",
+                    })
+                );
+                std::thread::sleep(sleep_dur);
+                continue;
+            }
+
+            let worker = match build_daemon_worker_runtime(
+                args.worker_id.clone(),
+                args.sandbox_root.clone(),
+                backend.as_ref(),
+                caps.as_ref(),
+                classical_classifier.clone(),
+            ) {
+                Ok(w) => w,
+                Err(err) => {
+                    eprintln!(
+                        "{}",
+                        serde_json::json!({
+                            "service": "cognitive-worker",
+                            "event": "runtime_build_error",
+                            "error": err.to_string(),
+                        })
+                    );
+                    std::thread::sleep(sleep_dur);
+                    continue;
+                }
+            };
 
             loop {
                 match worker.process_next_task(&mut remote, now_unix_ms()) {
@@ -205,11 +407,66 @@ fn main() -> Result<()> {
             std::thread::sleep(sleep_dur);
         }
     } else {
-        let policy =
-            PolicyConfig::strict_local_slice(args.sandbox_root, args.allow_labeled_test_fake);
+        let policy = PolicyConfig::strict_local_slice(
+            args.sandbox_root.clone(),
+            args.allow_labeled_test_fake,
+        );
         let mut controller = ControllerService::open(&args.database, policy)?;
+        let global_paused = controller.store().global_pause_reason()?.is_some();
+        if global_paused {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "status": "paused",
+                    "reason": "controller_global_paused"
+                })
+            );
+            return Ok(());
+        }
+        let (rev, registry) = controller.store().load_asda_registry_with_revision()?;
+        let checkpoint_json = registry.to_checkpoint_json()?;
+        let local_caps = WorkerCapabilitiesResponse {
+            schema_version: 16,
+            global_paused,
+            evolution_paused: controller.store().evolution_status()?.evolution_paused,
+            active_asda_skills: Vec::new(),
+            asda_registry_revision: rev,
+            asda_checkpoint_json: checkpoint_json,
+        };
+        let worker = build_daemon_worker_runtime(
+            args.worker_id.clone(),
+            args.sandbox_root.clone(),
+            backend.as_ref(),
+            Some(&local_caps),
+            classical_classifier,
+        )?;
         let outcome = worker.process_next_task(&mut controller, now_unix_ms())?;
         println!("{}", serde_json::to_string_pretty(&outcome)?);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn daemon_builder_wires_metacog_no_llm_and_empty_capabilities() {
+        let backend = NoLlmInferenceBackend;
+        let runtime = build_daemon_worker_runtime(
+            "test-worker".to_string(),
+            PathBuf::from("./var/test-worker"),
+            &backend,
+            None,
+            None,
+        )
+        .expect("build daemon runtime");
+
+        let perms = BTreeSet::new();
+        let err = runtime
+            .execute_acquired_offline_skill("table_to_xlsx_extractor", "t1", "a,b\n1,2", &perms)
+            .expect_err("empty registry must fail closed");
+        assert!(err.to_string().contains("asda_skill_not_active"));
     }
 }

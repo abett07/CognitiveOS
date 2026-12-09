@@ -4,6 +4,18 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Full-System Closure `CLOSE-01`..`CLOSE-09` & `F0`/`F1` Oracle Repair — T-161..T-169 (2026-12-09)
+
+- **`CLOSE-01` & `CLOSE-02` (Real Daemon Wiring & Controller Capability Sync):** Mounted authenticated `GET /v1/worker/capabilities` (`crates/api/src/workspace_api.rs`, `crates/controller/src/lib.rs`) and wired `crates/worker/src/main.rs` (`--no-llm`/`COGOS_NO_LLM`, `.with_metacognitive_control(...)`, HTTP-synced `.with_asda_registry(...)`, `.with_classical_classifier(...)`, `global_paused` enforcement, zero remote SQLite access). Verified in `tests/close01_close02_daemon_wiring.rs` (`2/2`).
+- **`CLOSE-03` (Fair Multi-Dream Scheduler & Durable Error Recording):** Replaced `LIMIT 8` scope cap in `crates/memory/src/evolution.rs` with fair least-recently-dreamed ordering across all scopes, multi-cycle System 0 dispatch (`consolidation`, `light`, `forgetting_compaction`, durable queued `classical_ml_learning` & `deep`), and durable `dream_runs` `status='failed'` error recording. Verified in `tests/close03_durable_multi_dream_scheduler.rs` (`3/3`).
+- **`CLOSE-04` (Explicit Schema v16 Migration, CAS & Immutable Gap Identity):** Added `migrations/0016_asda_durable_state.sql` (`schema_version = 16`, migrating fresh, v15-no-ASDA, and v15-legacy-snapshots cleanly), `save_asda_registry_cas` rejecting stale writers, and immutable `(gap_id, originating_task_id, scope)` binding. Verified in `tests/close04_asda_v16_migration_and_cas.rs` (`5/5`).
+- **`CLOSE-05` & `CLOSE-06` (Repaired Release Oracle):** Hardened `scripts/harness.py::verify_release` with strict 24h elapsed/continuity/thermal/corrupt-JSONL soak validation, content-verified ATS/failover/manifest gates, and `predeployment_readiness` (`6/6 PASS`) vs `postdeployment_acceptance` (`1/2 OPEN` at `60` soak samples / `14.82h`) separation. Verified in `tests/test_harness_oracle.py` (`15/15`).
+- **`CLOSE-07` & `CLOSE-08` (HTTPS & Chromium Containment):** Cleared curl env + `--disable` + `--noproxy '*'` + observed peer IP verification + streaming byte cap, and fail-closed public Chromium containment + strict non-zero exit rejection in `crates/tools/src/public_research.rs`. Verified in `tests/close07_close08_network_hardening.rs` (`5/5`).
+- **`CLOSE-09` & `F0` (Machine-Checked Closure Matrix):** Generated `docs/testing/closure-matrix.json` (`44` rows: `34` required, `10` optional, `40` implemented, `34` runtime-integrated, `38` independently verified, `20` real-hardware verified, `25` production-enabled, `2` open/blocked), `docs/testing/closure-report.md`, refreshed `docs/testing/defect-register.md` (`DEF-001..010` + `CLOSE-01..09`) and `docs/testing/feature-coverage.md`. Verified in `tests/test_closure_matrix.py` (`6/6`).
+- **Verification:** `21/21` Python tests + `just check` + `just test-all` PASS (`0` failures); all 4 live workstation services `active`.
+
+---
+
 ## Genuine Public-Internet HTTPS Research, Isolated Chromium, Durable SQLite ASDA & Adaptive `9B` Compiler-Guided Repair — T-156..T-160 (2026-12-09)
 
 - **1. Honest Audit (`docs/reports/asda-runtime-integration-audit.md`):** Reevaluated `ASDA0`–`ASDA11` at `1f0ab43`, separating standalone/mock tests from live public HTTPS, durable SQLite, and `WorkerRuntime` integration.

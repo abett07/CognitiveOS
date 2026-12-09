@@ -1397,4 +1397,10 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
     ) -> Result<cognitive_memory::world_model_wm3::WorldModelDashboardSummary, ContractError> {
         self.store.world_model_dashboard_summary()
     }
+
+    fn load_asda_registry_with_revision(
+        &self,
+    ) -> Result<(u64, cognitive_cognition::skill_acquisition::SkillAcquisitionRegistry), ContractError> {
+        self.store.load_asda_registry_with_revision()
+    }
 }

@@ -358,6 +358,9 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
     fn world_model_dashboard_summary(
         &self,
     ) -> Result<cognitive_memory::world_model_wm3::WorldModelDashboardSummary, ContractError>;
+    fn load_asda_registry_with_revision(
+        &self,
+    ) -> Result<(u64, cognitive_cognition::skill_acquisition::SkillAcquisitionRegistry), ContractError>;
 }
 
 // --- Route builders ---
@@ -531,6 +534,7 @@ pub(crate) fn extended_v1_routes() -> Router<ApiServerState> {
             "/v1/evolution/promotions/{id}/rollback",
             post(handle_v1_rollback_promotion),
         )
+        .route("/v1/worker/capabilities", get(handle_v1_worker_capabilities))
 }
 
 // --- Wire & query types ---
@@ -2555,4 +2559,64 @@ async fn handle_v1_world_model_summary(
         .world_model_dashboard_summary()
         .map_err(map_error_response)?;
     Ok(Json(serde_json::json!(summary)))
+}
+
+/// Controller-authoritative capability and control-plane snapshot returned by
+/// `GET /v1/worker/capabilities` (`CLOSE-02`).
+///
+/// Workers consume this read-only endpoint over authenticated HTTP so they never
+/// open the authoritative remote SQLite database directly.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerCapabilitiesResponse {
+    pub schema_version: u32,
+    pub global_paused: bool,
+    pub evolution_paused: bool,
+    pub active_asda_skills: Vec<cognitive_cognition::skill_acquisition::CandidateAssessment>,
+    pub asda_registry_revision: u64,
+    pub asda_checkpoint_json: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct AsdaCheckpointExtract {
+    #[serde(default)]
+    candidates: BTreeMap<String, cognitive_cognition::skill_acquisition::CandidateAssessment>,
+    #[serde(default)]
+    active_by_capability: BTreeMap<String, String>,
+}
+
+async fn handle_v1_worker_capabilities(
+    State(state): State<ApiServerState>,
+) -> Result<Json<WorkerCapabilitiesResponse>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let ctl = state.controller.lock().expect("controller mutex");
+    let health = ctl.health_snapshot(now_ms).map_err(map_error_response)?;
+    let evo = ctl.evolution_status().map_err(map_error_response)?;
+    let (asda_registry_revision, registry) = ctl
+        .load_asda_registry_with_revision()
+        .map_err(map_error_response)?;
+    let asda_checkpoint_json = registry.to_checkpoint_json().map_err(map_error_response)?;
+
+    let extracted: AsdaCheckpointExtract = serde_json::from_str(&asda_checkpoint_json)
+        .map_err(|e| map_error_response(ContractError::Serialization(e.to_string())))?;
+    let active_asda_skills = extracted
+        .active_by_capability
+        .values()
+        .filter_map(|cand_id| extracted.candidates.get(cand_id))
+        .filter(|cand| {
+            cand.state
+                == cognitive_cognition::skill_acquisition::SkillLifecycleState::Active
+        })
+        .cloned()
+        .collect();
+
+    let schema_version = u32::try_from(health.schema_version).unwrap_or(0);
+
+    Ok(Json(WorkerCapabilitiesResponse {
+        schema_version,
+        global_paused: health.global_pause_active,
+        evolution_paused: evo.evolution_paused,
+        active_asda_skills,
+        asda_registry_revision,
+        asda_checkpoint_json,
+    }))
 }

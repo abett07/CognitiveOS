@@ -14,10 +14,10 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -260,10 +260,108 @@ pub struct PublicResearchDocument {
     pub untrusted_content: bool,
 }
 
+/// Verifies that the actual observed peer IP reported by curl (`%{remote_ip}`) parses as a valid
+/// `IpAddr`, is NOT in any forbidden private/loopback/link-local/CGNAT range, and matches the
+/// pre-validated pinned `expected_ip` (CLOSE-07).
+pub fn verify_observed_peer_ip(
+    observed_ip_str: &str,
+    expected_ip: IpAddr,
+) -> Result<IpAddr, ContractError> {
+    let trimmed = observed_ip_str.trim();
+    let normalized = if trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.contains(':')
+    {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+
+    let observed_ip: IpAddr = normalized.parse().map_err(|_| ContractError::PolicyDenied {
+        reason: "observed_peer_ip_mismatch".into(),
+    })?;
+
+    if is_forbidden_ip(observed_ip) || observed_ip != expected_ip {
+        return Err(ContractError::PolicyDenied {
+            reason: "observed_peer_ip_mismatch".into(),
+        });
+    }
+
+    Ok(observed_ip)
+}
+
+/// Reads up to `max_bytes` from a spawned child process's piped `stdout` using streaming
+/// `Read::take((max_bytes + 1) as u64)` (CLOSE-07 / CLOSE-08).
+///
+/// Security invariants:
+/// - If stdout exceeds `max_bytes`, the child is immediately killed and reaped (`kill()` + `wait()`),
+///   and `ContractError::PolicyDenied` is returned without buffering unbounded memory.
+/// - If the child exits with ANY non-zero exit status, `ContractError::InvalidState` is returned
+///   EVEN IF stdout was non-empty.
+pub fn read_bounded_child_stdout(
+    child: &mut Child,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ContractError> {
+    let (stdout, status, stderr_snippet) = read_bounded_child_stdout_raw(child, max_bytes)?;
+    if !status.success() {
+        return Err(ContractError::InvalidState(format!(
+            "subprocess exited with non-zero status (exit={:?}): {stderr_snippet}",
+            status.code()
+        )));
+    }
+    Ok(stdout)
+}
+
+fn read_bounded_child_stdout_raw(
+    child: &mut Child,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, ExitStatus, String), ContractError> {
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| ContractError::InvalidState("subprocess stdout is not piped".into()))?;
+
+    let limit = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::new();
+    let read_res = {
+        let mut limited = stdout_pipe.take(limit);
+        limited.read_to_end(&mut buf)
+    };
+    if let Err(e) = read_res {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(ContractError::Storage(format!(
+            "read bounded child stdout: {e}"
+        )));
+    }
+
+    if buf.len() > max_bytes {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(ContractError::PolicyDenied {
+            reason: format!("subprocess_stdout_exceeds_max_bytes:{max_bytes}"),
+        });
+    }
+
+    let stderr_snippet = if let Some(stderr_pipe) = child.stderr.take() {
+        let mut err_buf = Vec::new();
+        let _ = stderr_pipe.take(4096).read_to_end(&mut err_buf);
+        String::from_utf8_lossy(&err_buf).trim().to_string()
+    } else {
+        String::new()
+    };
+
+    let status = child
+        .wait()
+        .map_err(|e| ContractError::Storage(format!("wait for child process: {e}")))?;
+
+    Ok((buf, status, stderr_snippet))
+}
+
 /// Fetches a public HTTPS document using `/usr/bin/curl` with `--connect-to` pinned to the
 /// validated resolved IP (defeating DNS rebinding while preserving OpenSSL TLS verification
-/// for the original hostname). Sends ZERO cookies, ZERO netrc, ZERO Authorization headers,
-/// follows ZERO redirects, and enforces hard `max_bytes` and `timeout_secs` bounds.
+/// for the original hostname). Clears the subprocess environment, disables `~/.curlrc` via
+/// `--disable` and proxies via `--noproxy '*'`, streams stdout with a hard cap (killing/reaping
+/// on overflow), verifies the observed peer IP matches the pinned IP, requires HTTP 2xx, and
+/// enforces hard `max_bytes` and `timeout_secs` bounds (CLOSE-07).
 pub fn fetch_public_https_pinned(
     url: &str,
     allowed_hosts: &BTreeSet<String>,
@@ -294,7 +392,13 @@ pub fn fetch_public_https_pinned(
         ),
     };
 
-    let output = Command::new("/usr/bin/curl")
+    let mut child = Command::new("/usr/bin/curl")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("LC_ALL", "C")
+        .arg("--disable")
+        .arg("--noproxy")
+        .arg("*")
         .arg("--silent")
         .arg("--show-error")
         .arg("--proto")
@@ -310,40 +414,55 @@ pub fn fetch_public_https_pinned(
         .arg("--user-agent")
         .arg("CognitiveOS-ASDA-Research/1.0")
         .arg("-w")
-        .arg("\n%{http_code}")
+        .arg("\n%{remote_ip}\t%{http_code}")
         .arg("--")
         .arg(&target.url)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| ContractError::Storage(format!("spawn /usr/bin/curl: {e}")))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        if output.status.code() == Some(63) {
+    let stream_cap = max_bytes.saturating_add(512);
+    let (stdout, status, stderr) = read_bounded_child_stdout_raw(&mut child, stream_cap)?;
+
+    if !status.success() {
+        if status.code() == Some(63) {
             return Err(ContractError::PolicyDenied {
                 reason: format!("public_https_max_filesize_exceeded:{max_bytes}"),
             });
         }
         return Err(ContractError::Storage(format!(
             "curl public https fetch failed (exit={:?}): {stderr}",
-            output.status.code()
+            status.code()
         )));
     }
 
-    let stdout = output.stdout;
     let split_pos = stdout
         .iter()
         .rposition(|&b| b == b'\n')
         .ok_or_else(|| {
-            ContractError::InvalidState("curl output missing status code delimiter".into())
+            ContractError::InvalidState("curl output missing metadata delimiter".into())
         })?;
 
     let body_bytes = &stdout[..split_pos];
-    let status_str = std::str::from_utf8(&stdout[split_pos + 1..])
-        .map_err(|_| ContractError::InvalidState("curl status code not valid UTF-8".into()))?
+    let meta_line = std::str::from_utf8(&stdout[split_pos + 1..])
+        .map_err(|_| ContractError::InvalidState("curl metadata not valid UTF-8".into()))?
         .trim();
-    let status_code: u16 = status_str.parse().map_err(|_| {
+    let (remote_ip_str, status_str) = meta_line.split_once('\t').ok_or_else(|| {
+        ContractError::InvalidState(format!("invalid curl metadata line '{meta_line}'"))
+    })?;
+
+    let observed_ip = verify_observed_peer_ip(remote_ip_str, target.resolved_ip)?;
+
+    let status_code: u16 = status_str.trim().parse().map_err(|_| {
         ContractError::InvalidState(format!("invalid curl http_code '{status_str}'"))
     })?;
+    if !(200..300).contains(&status_code) {
+        return Err(ContractError::PolicyDenied {
+            reason: format!("public_https_non_2xx_status:{status_code}"),
+        });
+    }
 
     if body_bytes.len() > max_bytes {
         return Err(ContractError::PolicyDenied {
@@ -361,7 +480,7 @@ pub fn fetch_public_https_pinned(
     Ok(PublicResearchDocument {
         url: target.url,
         host: target.host,
-        resolved_ip: pinned_ip_str,
+        resolved_ip: observed_ip.to_string(),
         status_code,
         body,
         body_sha256,
@@ -387,15 +506,64 @@ pub struct IsolatedBrowserSnapshot {
     pub untrusted_content: bool,
 }
 
-/// Validates `url` via `resolve_and_validate_public_https`, launches headless Chromium with a
-/// brand-new ephemeral `--user-data-dir` (completely isolated from personal browser sessions,
-/// cookies, extensions, and sync; deleted automatically on drop), bounds execution with
-/// `/usr/bin/timeout`, and caps the captured DOM at `max_bytes`.
+/// Network egress containment policy for headless Chromium DOM extraction (CLOSE-08).
+///
+/// Headless Chromium can issue subresource, redirect, iframe, and WebSocket requests directly
+/// without honoring the initial URL allowlist check. Public browser execution therefore fails
+/// closed (`Unavailable`) unless an independent per-request egress proxy is configured or an
+/// explicit lab-only override is provided.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChromiumNetworkContainment {
+    /// Fail closed: independent per-request egress containment is not available.
+    Unavailable,
+    /// Independent per-request egress proxy enforced via `--proxy-server=<proxy_server>`.
+    IndependentEgressProxy { proxy_server: String },
+    /// Explicit audited lab-only override allowing direct Chromium execution (never default).
+    AuditedDirectLabOverride,
+}
+
+/// Fail-closed isolated headless Chromium DOM snapshot (CLOSE-08).
+///
+/// By default, returns `Err(ContractError::PolicyDenied { reason: "chromium_independent_network_egress_containment_unavailable" })`
+/// because headless Chromium can issue subresource/redirect/WebSocket/iframe requests outside
+/// the initial URL check. To enable execution, configure an independent per-request egress proxy
+/// via `COGOS_CHROMIUM_EGRESS_PROXY` (or call `fetch_isolated_chromium_dom_strict` directly), or
+/// explicitly opt in for audited lab runs via `COGOS_ALLOW_UNCONTAINED_CHROMIUM_LAB=1`.
 pub fn fetch_isolated_chromium_dom(
     url: &str,
     allowed_hosts: &BTreeSet<String>,
     timeout_secs: u64,
     max_bytes: usize,
+) -> Result<IsolatedBrowserSnapshot, ContractError> {
+    let containment = if let Ok(proxy) = std::env::var("COGOS_CHROMIUM_EGRESS_PROXY") {
+        let trimmed = proxy.trim();
+        if !trimmed.is_empty() {
+            ChromiumNetworkContainment::IndependentEgressProxy {
+                proxy_server: trimmed.to_string(),
+            }
+        } else {
+            ChromiumNetworkContainment::Unavailable
+        }
+    } else if std::env::var("COGOS_ALLOW_UNCONTAINED_CHROMIUM_LAB").as_deref() == Ok("1") {
+        ChromiumNetworkContainment::AuditedDirectLabOverride
+    } else {
+        ChromiumNetworkContainment::Unavailable
+    };
+
+    fetch_isolated_chromium_dom_strict(url, allowed_hosts, timeout_secs, max_bytes, containment)
+}
+
+/// Validates `containment` and `url`, launches headless Chromium with a cleared minimal
+/// environment and brand-new ephemeral `--user-data-dir` (deleted automatically on drop), bounds
+/// execution with `/usr/bin/timeout`, streams stdout with a hard `max_bytes` cap (killing and
+/// reaping on overflow), and strictly rejects ANY non-zero exit code even if stdout is non-empty
+/// (CLOSE-08).
+pub fn fetch_isolated_chromium_dom_strict(
+    url: &str,
+    allowed_hosts: &BTreeSet<String>,
+    timeout_secs: u64,
+    max_bytes: usize,
+    containment: ChromiumNetworkContainment,
 ) -> Result<IsolatedBrowserSnapshot, ContractError> {
     if max_bytes == 0 {
         return Err(ContractError::InvalidState(
@@ -408,12 +576,40 @@ pub fn fetch_isolated_chromium_dom(
         ));
     }
 
+    let proxy_arg: Option<String> = match containment {
+        ChromiumNetworkContainment::Unavailable => {
+            return Err(ContractError::PolicyDenied {
+                reason: "chromium_independent_network_egress_containment_unavailable".into(),
+            });
+        }
+        ChromiumNetworkContainment::IndependentEgressProxy { proxy_server } => {
+            let trimmed = proxy_server.trim();
+            if trimmed.is_empty()
+                || trimmed
+                    .chars()
+                    .any(|c| c.is_control() || c.is_whitespace())
+            {
+                return Err(ContractError::PolicyDenied {
+                    reason: "chromium_invalid_egress_proxy_spec".into(),
+                });
+            }
+            Some(format!("--proxy-server={trimmed}"))
+        }
+        ChromiumNetworkContainment::AuditedDirectLabOverride => None,
+    };
+
     let target = resolve_and_validate_public_https(url, allowed_hosts)?;
     let chromium_bin = locate_chromium_binary()?;
     let isolated_profile = ScopedTempDir::new("cognitiveos-asda-chromium")?;
     let user_data_arg = format!("--user-data-dir={}", isolated_profile.path().display());
 
-    let output = Command::new("/usr/bin/timeout")
+    let mut cmd = Command::new("/usr/bin/timeout");
+    cmd.env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("LC_ALL", "C")
+        .env("HOME", isolated_profile.path())
+        .env("XDG_CONFIG_HOME", isolated_profile.path())
+        .env("XDG_CACHE_HOME", isolated_profile.path())
         .arg(format!("{timeout_secs}s"))
         .arg(chromium_bin)
         .arg("--headless=new")
@@ -422,26 +618,23 @@ pub fn fetch_isolated_chromium_dom(
         .arg("--disable-extensions")
         .arg("--disable-sync")
         .arg("--dump-dom")
-        .arg(&user_data_arg)
+        .arg(&user_data_arg);
+
+    if let Some(ref proxy) = proxy_arg {
+        cmd.arg(proxy);
+    }
+
+    let mut child = cmd
         .arg(&target.url)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| ContractError::Storage(format!("spawn isolated chromium: {e}")))?;
 
-    if output.status.code() == Some(124) {
-        return Err(ContractError::Storage(format!(
-            "isolated chromium dom dump timed out after {timeout_secs}s"
-        )));
-    }
-    if !output.status.success() && output.stdout.is_empty() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(ContractError::Storage(format!(
-            "isolated chromium failed (exit={:?}): {stderr}",
-            output.status.code()
-        )));
-    }
+    let stdout = read_bounded_child_stdout(&mut child, max_bytes)?;
 
-    let cap = output.stdout.len().min(max_bytes);
-    let dom_html = String::from_utf8_lossy(&output.stdout[..cap]).into_owned();
+    let dom_html = String::from_utf8_lossy(&stdout).into_owned();
     let bytes_read = dom_html.len();
     let dom_sha256 = sha256_hex(dom_html.as_bytes());
 
