@@ -5,8 +5,9 @@
 
 pub mod views;
 pub use views::{
-    render_connectors_html, render_intelligence_html, render_projects_html, render_search_html,
-    render_workflows_html, render_workspace_html,
+    render_connectors_html, render_intelligence_html, render_models_html, render_observatory_html,
+    render_projects_html, render_search_html, render_workflows_html, render_workspace_html,
+    EvalRecordSummary, ModelLabEntry, SoakSampleSummary,
 };
 
 use cognitive_career::mock_ats::State as MockState;
@@ -50,6 +51,7 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
     html.push_str("<style>\n");
     html.push_str(views::BASE_DASHBOARD_CSS);
     html.push_str("</style>\n</head>\n<body>\n");
+    html.push_str("<a class=\"skip-link\" href=\"#main-content\">Skip to main content</a>\n");
 
     // Live accessible status region (§16.3: announce changed status in text)
     html.push_str("<header role=\"banner\">\n");
@@ -77,7 +79,7 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
             .map(|msg| format!("— {}", html_escape(msg)))
             .unwrap_or_default()
     ));
-    html.push_str("</p>\n</header>\n<main>\n");
+    html.push_str("</p>\n</header>\n<main id=\"main-content\">\n");
 
     // 1. Today View & Daily Briefing (§16.2)
     html.push_str("<section aria-labelledby=\"heading-today\">\n");
@@ -451,18 +453,26 @@ pub fn render_mobile_companion_html(model: &DashboardModel<'_>) -> String {
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-         <title>CognitiveOS Mobile Companion</title>\n</head>\n<body>\n\
-         <main aria-label=\"Mobile Companion\">\n\
-         <h1>CognitiveOS Mobile Companion</h1>\n\
-         <p role=\"status\">Approvals and sensitive side effects require live online controller revalidation.</p>\n\
-         <p>Today commitments: {} | Needs Review: {} | Inbox: {}</p>\n\
-         <form method=\"post\" action=\"/dashboard/inbox/capture\">\n\
+         <title>CognitiveOS Mobile Companion</title>\n<style>\n{css}</style>\n</head>\n<body>\n\
+         <a class=\"skip-link\" href=\"#main-content\">Skip to main content</a>\n\
+         <header role=\"banner\">\n<h1>CognitiveOS Mobile Companion</h1>\n{nav}</header>\n\
+         <main id=\"main-content\" aria-label=\"Mobile Companion\">\n\
+         <section aria-labelledby=\"mobile-status\">\n<h2 id=\"mobile-status\">Quick Capture &amp; Status</h2>\n\
+         <p role=\"status\" class=\"pill-info\">Approvals and sensitive side effects require live online controller revalidation.</p>\n\
+         <div class=\"kpi-grid\">\
+         <div class=\"kpi-card\"><div class=\"kpi-label\">Today</div><div class=\"kpi-val\">{today}</div></div>\
+         <div class=\"kpi-card\"><div class=\"kpi-label\">Needs Review</div><div class=\"kpi-val\">{rev}</div></div>\
+         <div class=\"kpi-card\"><div class=\"kpi-label\">Inbox</div><div class=\"kpi-val\">{inb}</div></div>\
+         </div>\n\
+         <form class=\"stack\" method=\"post\" action=\"/dashboard/inbox/capture\">\n\
          <label for=\"mobile-inbox\">Quick Capture</label>\n\
          <input id=\"mobile-inbox\" name=\"raw_text\" type=\"text\" required />\n\
          <button type=\"submit\">Capture to Inbox</button>\n\
-         </form>\n</main>\n</body>\n</html>\n",
-        model.today.scheduled_items.len() + model.today.undated_items.len(),
-        model.review.items.len(),
-        model.inbox.len()
+         </form>\n</section>\n</main>\n</body>\n</html>\n",
+        css = views::BASE_DASHBOARD_CSS,
+        nav = views::render_nav("/dashboard/mobile"),
+        today = model.today.scheduled_items.len() + model.today.undated_items.len(),
+        rev = model.review.items.len(),
+        inb = model.inbox.len()
     )
 }

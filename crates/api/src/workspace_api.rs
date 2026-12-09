@@ -5,17 +5,19 @@
 
 use std::collections::BTreeMap;
 
+use axum::body::Body;
 use axum::extract::{Form, Path as AxumPath, Query, State};
-use axum::http::StatusCode;
-use axum::response::Html;
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use cognitive_cognition::{WorkflowDefinition, WorkflowDryRunReport};
 use cognitive_contracts::ops::CaptureInboxRequest;
 use cognitive_contracts::ContractError;
 use cognitive_dashboard::{
-    render_connectors_html, render_intelligence_html, render_projects_html, render_search_html,
-    render_workflow_graph_html, render_workflows_html, render_workspace_html,
+    render_connectors_html, render_intelligence_html, render_models_html, render_observatory_html,
+    render_projects_html, render_search_html, render_workflow_graph_html, render_workflows_html,
+    render_workspace_html, EvalRecordSummary, ModelLabEntry, SoakSampleSummary,
 };
 use cognitive_memory::automation::{WorkflowRunView, WorkflowVersionView};
 use cognitive_memory::compartments::{CompartmentKind, CompartmentView, ConnectorView};
@@ -255,6 +257,8 @@ pub(crate) fn extended_dashboard_routes() -> Router<ApiServerState> {
         .route("/dashboard/intelligence", get(handle_dash_intelligence))
         .route("/dashboard/research", post(handle_dash_ingest_research))
         .route("/dashboard/decisions", post(handle_dash_record_decision))
+        .route("/dashboard/models", get(handle_dash_models))
+        .route("/dashboard/observatory", get(handle_dash_observatory))
 }
 
 pub(crate) fn extended_v1_routes() -> Router<ApiServerState> {
@@ -318,6 +322,7 @@ pub(crate) fn extended_v1_routes() -> Router<ApiServerState> {
         )
         .route("/v1/review/period", get(handle_v1_period_review))
         .route("/v1/webhooks/{source}", post(handle_v1_webhook_ingress))
+        .route("/v1/events/stream", get(handle_v1_events_stream))
 }
 
 // --- Wire & query types ---
@@ -1581,4 +1586,226 @@ async fn handle_v1_webhook_ingress(
         "workflow_run": workflow_result,
         "inbox_id": inbox_id
     })))
+}
+
+fn parse_models_lock_file(path: &std::path::Path) -> Vec<ModelLabEntry> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    let mut cur: Option<BTreeMap<String, String>> = None;
+    let flush = |cur: Option<BTreeMap<String, String>>, out: &mut Vec<ModelLabEntry>| {
+        if let Some(map) = cur {
+            if let Some(id) = map.get("id") {
+                let size_bytes: u64 = map
+                    .get("size_bytes")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let ctx: u64 = map
+                    .get("default_context_tokens")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                out.push(ModelLabEntry {
+                    id: id.clone(),
+                    tier: map.get("tier").cloned().unwrap_or_else(|| "-".into()),
+                    target_node: map
+                        .get("target_node")
+                        .cloned()
+                        .unwrap_or_else(|| "-".into()),
+                    format: map.get("format").cloned().unwrap_or_else(|| "-".into()),
+                    size_mib: size_bytes / (1024 * 1024),
+                    default_context_tokens: ctx,
+                    status: map.get("status").cloned().unwrap_or_else(|| "-".into()),
+                });
+            }
+        }
+    };
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if t == "[[models]]" {
+            flush(cur.take(), &mut entries);
+            cur = Some(BTreeMap::new());
+            continue;
+        }
+        if let Some(map) = cur.as_mut() {
+            if let Some((k, v)) = t.split_once('=') {
+                let key = k.trim().to_string();
+                let val = v.trim().trim_matches('"').to_string();
+                map.insert(key, val);
+            }
+        }
+    }
+    flush(cur, &mut entries);
+    entries
+}
+
+fn load_eval_summaries(path: &std::path::Path) -> Vec<EvalRecordSummary> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(t) else {
+            continue;
+        };
+        out.push(EvalRecordSummary {
+            run_id: v["run_id"].as_str().unwrap_or("-").to_string(),
+            model_id: v["model_id"].as_str().unwrap_or("-").to_string(),
+            runtime: v["runtime"].as_str().unwrap_or("-").to_string(),
+            task_suite: v["task_suite"].as_str().unwrap_or("-").to_string(),
+            passed: v["passed"].as_u64().unwrap_or(0),
+            total: v["total"].as_u64().unwrap_or(0),
+            decode_tok_s: v["decode_tok_s"].as_f64(),
+            peak_vram_mib: v["peak_vram_mib"].as_f64(),
+            oom_events: v["oom_events"].as_u64().unwrap_or(0),
+        });
+    }
+    out
+}
+
+fn load_soak_tail(path: &std::path::Path, max_rows: usize) -> Vec<SoakSampleSummary> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(t) else {
+            continue;
+        };
+        let ts = v["timestamp_utc"]
+            .as_str()
+            .or_else(|| v["ts_utc"].as_str())
+            .unwrap_or("-")
+            .to_string();
+        let ctl = v["controller_active"]
+            .as_str()
+            .or_else(|| v["service_active"].as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        let mem = v["mem_available_mib"]
+            .as_f64()
+            .map(|n| format!("{n:.0}"))
+            .or_else(|| v["mem_avail_mib"].as_i64().map(|n| n.to_string()))
+            .unwrap_or_else(|| "n/a".into());
+        let thr = v["throttled"]
+            .as_str()
+            .unwrap_or("n/a")
+            .to_string();
+        let tmp = v["temp_c"]
+            .as_f64()
+            .map(|n| format!("{n:.1}"))
+            .or_else(|| v["temp_c"].as_str().map(|s| s.to_string()))
+            .unwrap_or_else(|| "n/a".into());
+        rows.push(SoakSampleSummary {
+            timestamp_utc: ts,
+            controller_active: ctl,
+            mem_avail_mib: mem,
+            throttled: thr,
+            temp_c: tmp,
+        });
+    }
+    if rows.len() > max_rows {
+        rows.split_off(rows.len() - max_rows)
+    } else {
+        rows
+    }
+}
+
+async fn handle_dash_models() -> Html<String> {
+    let models = parse_models_lock_file(std::path::Path::new("models.lock"));
+    let evals = load_eval_summaries(std::path::Path::new(
+        "evals/results/baseline-2026-12-09.jsonl",
+    ));
+    Html(render_models_html(&models, &evals, None))
+}
+
+async fn handle_dash_observatory(
+    State(state): State<ApiServerState>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let (health, review_count) = {
+        let ctl = state.controller.lock().expect("controller mutex");
+        let health = ctl.health_snapshot(now_ms).map_err(map_error_response)?;
+        let review_count = ctl
+            .build_needs_review_view(now_ms)
+            .map_err(map_error_response)?
+            .items
+            .len();
+        (health, review_count)
+    };
+    let soak = load_soak_tail(std::path::Path::new("var/pi-soak.jsonl"), 12);
+    Ok(Html(render_observatory_html(
+        &health,
+        review_count,
+        &soak,
+        None,
+    )))
+}
+
+/// Authenticated Server-Sent Events endpoint (`GET /v1/events/stream`).
+/// Honors `Last-Event-ID` and emits a live controller posture + review queue snapshot event.
+async fn handle_v1_events_stream(
+    State(state): State<ApiServerState>,
+    headers: HeaderMap,
+) -> Response {
+    let now_ms = clock_or_system_ms(None);
+    let last_event_id = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    let snapshot_result = {
+        let ctl = state.controller.lock().expect("controller mutex");
+        ctl.health_snapshot(now_ms).and_then(|health| {
+            let review_count = ctl.build_needs_review_view(now_ms)?.items.len();
+            Ok((health, review_count))
+        })
+    };
+
+    let (health, review_count) = match snapshot_result {
+        Ok(pair) => pair,
+        Err(err) => return map_error_response(err).into_response(),
+    };
+
+    let data = serde_json::json!({
+        "cursor_ms": now_ms,
+        "resumed_from_event_id": last_event_id,
+        "global_pause_active": health.global_pause_active,
+        "schema_version": health.schema_version,
+        "controller_protocol_version": health.controller_protocol_version,
+        "nodes_count": health.nodes.len(),
+        "review_count": review_count,
+    });
+    let sse_body = format!(
+        "retry: 5000\nid: {now_ms}\nevent: status\ndata: {}\n\n",
+        data
+    );
+
+    let mut resp = Response::new(Body::from(sse_body));
+    *resp.status_mut() = StatusCode::OK;
+    let hdrs = resp.headers_mut();
+    hdrs.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream; charset=utf-8"),
+    );
+    hdrs.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache"),
+    );
+    hdrs.insert(
+        header::HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    resp
 }

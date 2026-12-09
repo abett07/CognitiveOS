@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "project": "CognitiveOS v3",
+  "hardware_profiles": {
+    "rtx4050_mobile_6gb": {
+      "cpu": "AMD Ryzen 5 7535HS",
+      "ram_gib": 16,
+      "gpu": "NVIDIA GeForce RTX 4050 Mobile",
+      "vram_mib": 6141,
+      "os": "Ubuntu 26.04.1 LTS",
+      "nvml_power_note": "Laptop NVML power.draw reports bogus 590.01W; always record power_watts as null"
+    },
+    "pi4b_8gb_arm64": {
+      "cpu": "Broadcom BCM2711 Cortex-A72 (4c)",
+      "ram_gib": 8,
+      "os": "Debian 13.6 trixie arm64",
+      "role": "persistent_controller_only"
+    }
+  },
+  "suites": [
+    {
+      "id": "phase11_golden_and_schema",
+      "fixture": "fixtures/phase11_golden_tasks.json",
+      "runner": "scripts/run-phase11-eval.py",
+      "description": "Structured JSON schema adherence, golden dev/held-out classification, and prompt-injection resistance"
+    },
+    {
+      "id": "isolated_failover_audit",
+      "runner": "scripts/run-isolated-failover-audit.py",
+      "description": "Bounded primary-down failover to 0 MiB VRAM 4B CPU fallback and both-down zero-artifact refusal"
+    },
+    {
+      "id": "chromium_extension_mock_ats",
+      "runner": "scripts/run-chromium-extension-mock-ats.py",
+      "description": "Real headless Chromium 158 + MV3 extension end-to-end mock ATS workflow"
+    },
+    {
+      "id": "ui_chromium_budget",
+      "runner": "scripts/bench-ui-chromium.py",
+      "description": "Real Chromium 158 UI payload, p95 render latency, WCAG 2.2 AA structural checks, and desktop/mobile screenshots"
+    }
+  ],
+  "jsonl_required_fields": [
+    "run_id",
+    "timestamp_utc",
+    "hardware_profile",
+    "model_id",
+    "quantization",
+    "runtime",
+    "context_len",
+    "occupied_input_tokens",
+    "task_suite",
+    "passed",
+    "total",
+    "pass_rate",
+    "ttft_ms",
+    "prefill_tok_s",
+    "decode_tok_s",
+    "median_latency_ms",
+    "p95_latency_ms",
+    "peak_vram_mib",
+    "peak_ram_mib",
+    "oom_events",
+    "power_watts",
+    "evidence_type",
+    "source_artifact",
+    "notes"
+  ]
+}

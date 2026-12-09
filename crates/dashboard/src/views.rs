@@ -2,6 +2,7 @@
 //! Every template uses strict `html_escape`, contains zero `<script>` tags (strict CSP compliance),
 //! and relies solely on progressive server-rendered HTML forms.
 
+use cognitive_contracts::ops::SystemHealthSnapshot;
 use cognitive_memory::automation::{WorkflowRunView, WorkflowVersionView};
 use cognitive_memory::compartments::{CompartmentView, ConnectorView};
 use cognitive_memory::ingestion::UniversalSearchHit;
@@ -17,26 +18,47 @@ use cognitive_memory::workspace_ui::{
 use crate::html_escape;
 
 pub(crate) const BASE_DASHBOARD_CSS: &str =
-    "body{font-family:system-ui,sans-serif;max-width:1160px;margin:1.5rem auto;padding:0 1rem;line-height:1.45;color:#111;background:#fafafa}\
-     header,section{background:#fff;border:1px solid #d4d4d8;border-radius:8px;padding:1rem 1.25rem;margin-bottom:1rem}\
+    ":root{--bg:#f8fafc;--surface:#ffffff;--surface-alt:#f1f5f9;--text:#0f172a;--muted:#475569;--border:#cbd5e1;--border-soft:#e2e8f0;--accent:#1d4ed8;--accent-fg:#ffffff;--focus:#2563eb;--ok-bg:#dcfce7;--ok-fg:#166534;--warn-bg:#fef3c7;--warn-fg:#92400e;--err-bg:#fee2e2;--err-fg:#991b1b;--info-bg:#e0f2fe;--info-fg:#075985}\
+     @media(prefers-color-scheme:dark){:root{--bg:#0b1120;--surface:#111827;--surface-alt:#1e293b;--text:#f1f5f9;--muted:#94a3b8;--border:#334155;--border-soft:#1e293b;--accent:#60a5fa;--accent-fg:#0b1120;--focus:#93c5fd;--ok-bg:#052e16;--ok-fg:#86efac;--warn-bg:#451a03;--warn-fg:#fde68a;--err-bg:#450a0a;--err-fg:#fca5a5;--info-bg:#082f49;--info-fg:#7dd3fc}}\
+     @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}\
+     *{box-sizing:border-box}\
+     body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:1180px;margin:1.25rem auto;padding:0 1rem;line-height:1.5;color:var(--text);background:var(--bg)}\
+     .skip-link{position:absolute;left:-9999px;top:0;background:var(--accent);color:var(--accent-fg);padding:.5rem .85rem;border-radius:6px;font-weight:600;text-decoration:none;z-index:100}\
+     .skip-link:focus{left:1rem;top:.75rem}\
+     a{color:var(--accent)}a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--focus);outline-offset:2px}\
+     header,section{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:1rem 1.25rem;margin-bottom:1rem}\
      nav.tabs{display:flex;flex-wrap:wrap;gap:.45rem;margin:.5rem 0 .75rem 0}\
-     nav.tabs a{text-decoration:none;padding:.3rem .65rem;border:1px solid #d4d4d8;border-radius:6px;color:#111;background:#f4f4f5;font-weight:500}\
-     nav.tabs a.active{background:#18181b;color:#fff;border-color:#18181b}\
-     h1,h2,h3{margin-top:0}table{width:100%;border-collapse:collapse;margin-top:.5rem}\
-     th,td{text-align:left;padding:.45rem .5rem;border-bottom:1px solid #e4e4e7;vertical-align:top}\
-     .badge-warn{background:#fef3c7;color:#92400e;padding:.15rem .45rem;border-radius:4px;font-weight:600}\
-     .badge-ok{background:#dcfce7;color:#166534;padding:.15rem .45rem;border-radius:4px;font-weight:600}\
+     nav.tabs a{text-decoration:none;padding:.35rem .7rem;border:1px solid var(--border);border-radius:6px;color:var(--text);background:var(--surface-alt);font-weight:500;font-size:.92rem}\
+     nav.tabs a.active{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}\
+     h1,h2,h3{margin-top:0;letter-spacing:-.01em}h1{font-size:1.45rem}h2{font-size:1.15rem}\
+     .muted{color:var(--muted);font-size:.9rem}\
+     table{width:100%;border-collapse:collapse;margin-top:.5rem;font-size:.92rem}\
+     th,td{text-align:left;padding:.45rem .55rem;border-bottom:1px solid var(--border-soft);vertical-align:top}\
+     th{font-weight:600;color:var(--muted);font-size:.82rem;text-transform:uppercase;letter-spacing:.03em}\
+     .badge-warn,.pill-warn{background:var(--warn-bg);color:var(--warn-fg);padding:.15rem .5rem;border-radius:999px;font-weight:600;font-size:.82rem;display:inline-block}\
+     .badge-ok,.pill-ok{background:var(--ok-bg);color:var(--ok-fg);padding:.15rem .5rem;border-radius:999px;font-weight:600;font-size:.82rem;display:inline-block}\
+     .pill-err{background:var(--err-bg);color:var(--err-fg);padding:.15rem .5rem;border-radius:999px;font-weight:600;font-size:.82rem;display:inline-block}\
+     .pill-info{background:var(--info-bg);color:var(--info-fg);padding:.15rem .5rem;border-radius:999px;font-weight:600;font-size:.82rem;display:inline-block}\
+     .kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:.75rem;margin:.5rem 0 .85rem 0}\
+     .kpi-card{background:var(--surface-alt);border:1px solid var(--border-soft);border-radius:8px;padding:.75rem .9rem}\
+     .kpi-label{font-size:.78rem;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}\
+     .kpi-val{font-size:1.3rem;font-weight:700;margin-top:.15rem;font-variant-numeric:tabular-nums}\
      .grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem}\
-     .lane{border:1px solid #e4e4e7;border-radius:6px;padding:.75rem;background:#fafafa}\
-     form.inline{display:inline;margin-right:.35rem}form.stack{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;margin-bottom:.75rem}\
-     input,select,textarea{padding:.3rem .45rem;border:1px solid #d4d4d8;border-radius:4px}\
-     textarea{width:100%;min-height:4.5rem;font-family:monospace}\
-     button{padding:.35rem .65rem;margin-right:.35rem;cursor:pointer}\
-     pre.mono{background:#f4f4f5;padding:.5rem;border-radius:4px;overflow-x:auto;white-space:pre-wrap}\n";
+     @media(max-width:720px){.grid-3{grid-template-columns:1fr}table{display:block;overflow-x:auto}}\
+     .lane{border:1px solid var(--border-soft);border-radius:6px;padding:.75rem;background:var(--surface-alt)}\
+     form.inline{display:inline;margin-right:.35rem}form.stack{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center;margin-bottom:.75rem}\
+     input,select,textarea{padding:.35rem .5rem;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text)}\
+     textarea{width:100%;min-height:4.5rem;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}\
+     button{padding:.38rem .7rem;margin-right:.35rem;cursor:pointer;border:1px solid var(--border);border-radius:6px;background:var(--surface-alt);color:var(--text);font-weight:500}\
+     button[type=submit]{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}\
+     pre.mono,code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}\
+     pre.mono{background:var(--surface-alt);padding:.6rem;border-radius:6px;overflow-x:auto;white-space:pre-wrap}\n";
 
 pub(crate) fn render_nav(active_path: &str) -> String {
     let links = [
         ("/dashboard", "Overview"),
+        ("/dashboard/models", "Model Lab"),
+        ("/dashboard/observatory", "Observatory"),
         ("/dashboard/mobile", "Mobile"),
         ("/dashboard/search", "Search"),
         ("/dashboard/workspace", "Threads & Artifacts"),
@@ -68,18 +90,20 @@ fn page_head(title: &str, active_path: &str, heading: &str, announcement: Option
     html.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
     html.push_str(&format!("<title>{}</title>\n<style>\n", html_escape(title)));
     html.push_str(BASE_DASHBOARD_CSS);
-    html.push_str("</style>\n</head>\n<body>\n<header role=\"banner\">\n");
+    html.push_str("</style>\n</head>\n<body>\n");
+    html.push_str("<a class=\"skip-link\" href=\"#main-content\">Skip to main content</a>\n");
+    html.push_str("<header role=\"banner\">\n");
     html.push_str(&format!("<h1>{}</h1>\n", html_escape(heading)));
     html.push_str(&render_nav(active_path));
     if let Some(msg) = announcement {
         html.push_str(&format!(
-            "<p role=\"status\" aria-live=\"polite\" class=\"badge-ok\">{}</p>\n",
+            "<p role=\"status\" aria-live=\"polite\" class=\"pill-ok\">{}</p>\n",
             html_escape(msg)
         ));
     } else {
-        html.push_str("<p role=\"status\" aria-live=\"polite\">Ready</p>\n");
+        html.push_str("<p role=\"status\" aria-live=\"polite\" class=\"muted\">Ready</p>\n");
     }
-    html.push_str("</header>\n<main>\n");
+    html.push_str("</header>\n<main id=\"main-content\">\n");
     html
 }
 
@@ -650,6 +674,237 @@ pub fn render_intelligence_html(
         oc = period_review.open_commitment_ids.len(),
     ));
     html.push_str("</section>\n");
+    html.push_str(page_tail());
+    html
+}
+
+/// Summary row for a locked model entry in `models.lock` displayed in Model Lab.
+#[derive(Debug, Clone)]
+pub struct ModelLabEntry {
+    pub id: String,
+    pub tier: String,
+    pub target_node: String,
+    pub format: String,
+    pub size_mib: u64,
+    pub default_context_tokens: u64,
+    pub status: String,
+}
+
+/// Summary row for a standardized benchmark JSONL record (`evals/results/*.jsonl`).
+#[derive(Debug, Clone)]
+pub struct EvalRecordSummary {
+    pub run_id: String,
+    pub model_id: String,
+    pub runtime: String,
+    pub task_suite: String,
+    pub passed: u64,
+    pub total: u64,
+    pub decode_tok_s: Option<f64>,
+    pub peak_vram_mib: Option<f64>,
+    pub oom_events: u64,
+}
+
+/// Summary row for a Raspberry Pi soak telemetry sample (`var/pi-soak.jsonl`).
+#[derive(Debug, Clone)]
+pub struct SoakSampleSummary {
+    pub timestamp_utc: String,
+    pub controller_active: String,
+    pub mem_avail_mib: String,
+    pub throttled: String,
+    pub temp_c: String,
+}
+
+/// Renders the Model Lab view (`/dashboard/models`): locked inventory from `models.lock`
+/// plus measured benchmark runs from `evals/results/baseline-2026-12-09.jsonl`.
+pub fn render_models_html(
+    models: &[ModelLabEntry],
+    evals: &[EvalRecordSummary],
+    announcement: Option<&str>,
+) -> String {
+    let mut html = page_head(
+        "CognitiveOS v3 — Model Lab",
+        "/dashboard/models",
+        "Model Lab & Inference Benchmarks",
+        announcement,
+    );
+
+    html.push_str("<section aria-labelledby=\"ml-summary\">\n<h2 id=\"ml-summary\">Hardware-Measured Summary (RTX 4050 6 GiB)</h2>\n");
+    html.push_str("<div class=\"kpi-grid\">\n");
+    html.push_str(&format!(
+        "<div class=\"kpi-card\"><div class=\"kpi-label\">Locked Models</div><div class=\"kpi-val\">{}</div></div>\n",
+        models.len()
+    ));
+    html.push_str(&format!(
+        "<div class=\"kpi-card\"><div class=\"kpi-label\">Recorded Eval Runs</div><div class=\"kpi-val\">{}</div></div>\n",
+        evals.len()
+    ));
+    html.push_str("<div class=\"kpi-card\"><div class=\"kpi-label\">Recommended Unattended Default</div><div class=\"kpi-val\">9B PTQ1_0 (Vulkan1)</div></div>\n");
+    html.push_str("<div class=\"kpi-card\"><div class=\"kpi-label\">Always-On Fallback</div><div class=\"kpi-val\">4B CPU (0 MiB VRAM)</div></div>\n");
+    html.push_str("</div>\n");
+    html.push_str("<p class=\"muted\">Unmeasured metrics are rendered as <code>n/a</code> (stored as <code>null</code> in JSONL). Switching live inference servers remains an explicit owner-approved operation.</p>\n");
+    html.push_str("</section>\n");
+
+    html.push_str("<section aria-labelledby=\"ml-evals\">\n<h2 id=\"ml-evals\">Benchmark Runs (evals/results)</h2>\n");
+    html.push_str("<table aria-label=\"Benchmark runs\"><thead><tr><th>Run ID</th><th>Model</th><th>Runtime</th><th>Suite</th><th>Pass</th><th>Decode tok/s</th><th>Peak VRAM</th><th>OOM</th></tr></thead><tbody>\n");
+    if evals.is_empty() {
+        html.push_str("<tr><td colspan=\"8\">No benchmark JSONL records loaded yet. Run <code>just eval</code> to populate <code>evals/results/baseline-2026-12-09.jsonl</code>.</td></tr>\n");
+    } else {
+        for e in evals {
+            let tok = e
+                .decode_tok_s
+                .map(|v| format!("{v:.2}"))
+                .unwrap_or_else(|| "n/a".into());
+            let vram = e
+                .peak_vram_mib
+                .map(|v| format!("{v:.0} MiB"))
+                .unwrap_or_else(|| "n/a".into());
+            let oom_pill = if e.oom_events == 0 {
+                "<span class=\"pill-ok\">0</span>".to_string()
+            } else {
+                format!("<span class=\"pill-err\">{}</span>", e.oom_events)
+            };
+            html.push_str(&format!(
+                "<tr><td><code>{rid}</code></td><td>{m}</td><td>{rt}</td><td>{su}</td><td>{p}/{t}</td><td>{tok}</td><td>{vram}</td><td>{oom}</td></tr>\n",
+                rid = html_escape(&e.run_id),
+                m = html_escape(&e.model_id),
+                rt = html_escape(&e.runtime),
+                su = html_escape(&e.task_suite),
+                p = e.passed,
+                t = e.total,
+                tok = html_escape(&tok),
+                vram = html_escape(&vram),
+                oom = oom_pill,
+            ));
+        }
+    }
+    html.push_str("</tbody></table>\n</section>\n");
+
+    html.push_str("<section aria-labelledby=\"ml-lock\">\n<h2 id=\"ml-lock\">Locked Model Inventory (models.lock)</h2>\n");
+    html.push_str("<table aria-label=\"Locked models\"><thead><tr><th>ID</th><th>Tier</th><th>Target Node</th><th>Format</th><th>Size (MiB)</th><th>Ctx</th><th>Status</th></tr></thead><tbody>\n");
+    if models.is_empty() {
+        html.push_str("<tr><td colspan=\"7\">No <code>models.lock</code> entries found in working directory.</td></tr>\n");
+    } else {
+        for m in models {
+            let pill_cls = if m.status.contains("primary") || m.status.contains("verified") {
+                "pill-ok"
+            } else if m.status.contains("untested") {
+                "pill-warn"
+            } else {
+                "pill-info"
+            };
+            html.push_str(&format!(
+                "<tr><td><code>{id}</code></td><td>{ti}</td><td>{no}</td><td>{fm}</td><td>{sz}</td><td>{cx}</td><td><span class=\"{pc}\">{st}</span></td></tr>\n",
+                id = html_escape(&m.id),
+                ti = html_escape(&m.tier),
+                no = html_escape(&m.target_node),
+                fm = html_escape(&m.format),
+                sz = m.size_mib,
+                cx = m.default_context_tokens,
+                pc = pill_cls,
+                st = html_escape(&m.status),
+            ));
+        }
+    }
+    html.push_str("</tbody></table>\n</section>\n");
+    html.push_str(page_tail());
+    html
+}
+
+/// Renders the System Observatory view (`/dashboard/observatory`): live node health,
+/// backup/restore posture, SSE endpoint metadata, and Raspberry Pi soak telemetry tail.
+pub fn render_observatory_html(
+    health: &SystemHealthSnapshot,
+    review_count: usize,
+    soak_samples: &[SoakSampleSummary],
+    announcement: Option<&str>,
+) -> String {
+    let mut html = page_head(
+        "CognitiveOS v3 — System Observatory",
+        "/dashboard/observatory",
+        "System Observatory & Live Telemetry",
+        announcement,
+    );
+
+    let posture = if health.global_pause_active {
+        "<span class=\"pill-warn\">GLOBAL PAUSE</span>"
+    } else {
+        "<span class=\"pill-ok\">ACTIVE</span>"
+    };
+
+    html.push_str("<section aria-labelledby=\"obs-kpi\">\n<h2 id=\"obs-kpi\">Controller Posture</h2>\n");
+    html.push_str("<div class=\"kpi-grid\">\n");
+    html.push_str(&format!(
+        "<div class=\"kpi-card\"><div class=\"kpi-label\">Execution Policy</div><div class=\"kpi-val\">{}</div></div>\n",
+        posture
+    ));
+    html.push_str(&format!(
+        "<div class=\"kpi-card\"><div class=\"kpi-label\">Schema / Protocol</div><div class=\"kpi-val\">v{} / v{}</div></div>\n",
+        health.schema_version, health.controller_protocol_version
+    ));
+    html.push_str(&format!(
+        "<div class=\"kpi-card\"><div class=\"kpi-label\">Needs Review</div><div class=\"kpi-val\">{}</div></div>\n",
+        review_count
+    ));
+    html.push_str(&format!(
+        "<div class=\"kpi-card\"><div class=\"kpi-label\">Soak Samples Loaded</div><div class=\"kpi-val\">{}</div></div>\n",
+        soak_samples.len()
+    ));
+    html.push_str("</div>\n");
+    html.push_str("<p class=\"muted\">Authenticated Server-Sent Events stream: <code>GET /v1/events/stream</code> (supports <code>Last-Event-ID</code>).</p>\n");
+    html.push_str("</section>\n");
+
+    html.push_str("<section aria-labelledby=\"obs-nodes\">\n<h2 id=\"obs-nodes\">Cluster Nodes</h2>\n");
+    html.push_str("<table aria-label=\"Cluster node health\"><thead><tr><th>Node</th><th>Role</th><th>Reachable</th><th>Protocol</th><th>Free Storage (B)</th><th>Sampled At</th><th>Status</th></tr></thead><tbody>\n");
+    if health.nodes.is_empty() {
+        html.push_str("<tr><td colspan=\"7\">No nodes registered yet.</td></tr>\n");
+    } else {
+        for n in &health.nodes {
+            let reach_pill = if n.reachable {
+                "<span class=\"pill-ok\">online</span>"
+            } else {
+                "<span class=\"pill-err\">offline</span>"
+            };
+            let note = n
+                .compatibility_reason
+                .as_deref()
+                .or(n.suspended_reason.as_deref())
+                .unwrap_or("healthy");
+            html.push_str(&format!(
+                "<tr><td><code>{id}</code></td><td>{role}</td><td>{reach}</td><td>v{proto}</td><td>{free}</td><td>{samp}</td><td>{note}</td></tr>\n",
+                id = html_escape(&n.node_id),
+                role = html_escape(&n.role),
+                reach = reach_pill,
+                proto = n.active_protocol_version,
+                free = n.free_storage_bytes,
+                samp = n.sampled_at_ms,
+                note = html_escape(note),
+            ));
+        }
+    }
+    html.push_str("</tbody></table>\n</section>\n");
+
+    html.push_str("<section aria-labelledby=\"obs-soak\">\n<h2 id=\"obs-soak\">Raspberry Pi 24-Hour Soak Tail (var/pi-soak.jsonl)</h2>\n");
+    html.push_str("<table aria-label=\"Recent Pi soak samples\"><thead><tr><th>Timestamp (UTC)</th><th>Controller</th><th>Avail RAM (MiB)</th><th>Throttled</th><th>Temp (C)</th></tr></thead><tbody>\n");
+    if soak_samples.is_empty() {
+        html.push_str("<tr><td colspan=\"5\">No local <code>var/pi-soak.jsonl</code> samples present in this deployment directory.</td></tr>\n");
+    } else {
+        for s in soak_samples {
+            let ctl_pill = if s.controller_active == "active" {
+                "<span class=\"pill-ok\">active</span>".to_string()
+            } else {
+                format!("<span class=\"pill-err\">{}</span>", html_escape(&s.controller_active))
+            };
+            html.push_str(&format!(
+                "<tr><td><code>{ts}</code></td><td>{ctl}</td><td>{mem}</td><td><code>{thr}</code></td><td>{tmp}</td></tr>\n",
+                ts = html_escape(&s.timestamp_utc),
+                ctl = ctl_pill,
+                mem = html_escape(&s.mem_avail_mib),
+                thr = html_escape(&s.throttled),
+                tmp = html_escape(&s.temp_c),
+            ));
+        }
+    }
+    html.push_str("</tbody></table>\n</section>\n");
     html.push_str(page_tail());
     html
 }

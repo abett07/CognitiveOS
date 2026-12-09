@@ -4,6 +4,24 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Next-Level Product Engineering, UI & Eval Harness — T-055..T-058 (2026-12-09)
+
+- **`T-055` Architecture, Product & Inference Research Docs:**
+  - Published [`docs/product/feature-matrix.md`](docs/product/feature-matrix.md), [`docs/adr/0001-frontend-stack.md`](docs/adr/0001-frontend-stack.md) (Rust SSR + CSS tokens + authenticated SSE; zero Node/npm in production), [`docs/product/ui-ux.md`](docs/product/ui-ux.md), [`docs/research/inference-candidates.md`](docs/research/inference-candidates.md), and [`docs/benchmarks/baseline.md`](docs/benchmarks/baseline.md).
+- **`T-056` Design System, Model Lab, System Observatory & SSE:**
+  - Upgraded `crates/dashboard/src/views.rs` & `crates/dashboard/src/lib.rs` with WCAG 2.2 AA CSS custom-property tokens (`:root` light, `@media(prefers-color-scheme:dark)`, `@media(prefers-reduced-motion:reduce)`, `.skip-link`, `:focus-visible`, `<main id="main-content">`, semantic status pills).
+  - Mounted `GET /dashboard/models` (Model Lab reading `models.lock` + `evals/results/baseline-2026-12-09.jsonl`), `GET /dashboard/observatory` (System Observatory reading live `health_snapshot` + `var/pi-soak.jsonl` tail), and authenticated `GET /v1/events/stream` (SSE with `Last-Event-ID`, `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: no-cache`, fail-closed `401` without Bearer/session auth) in `crates/api/src/workspace_api.rs` with **zero new external crates**.
+- **`T-057` Standardized `evals/` Harness & Executable `justfile`:**
+  - Added `evals/manifest.json`, `evals/run_eval.py`, and generated verified Section-9 artifacts `evals/results/baseline-2026-12-09.jsonl` + `.csv` (`7` hardware-measured records, `null` for unmeasured fields and bogus NVML power).
+  - Added executable `justfile` (`just test`, `just test-e2e`, `just eval`, `just bench-inference`, `just bench-ui`, `just security-check`).
+- **`T-058` Real Chromium 158 UI Benchmark, Tests & Security Verification:**
+  - `just test` (`cargo test --workspace --offline`): **81 passed; 0 failed**, zero warnings (includes `tests/next_level_ui_and_sse.rs` `2/2` pass).
+  - `just security-check`: **0 leaked private Tailscale IPs**, SEC-04 & high-risk policy denial tests pass.
+  - `just bench-ui` (`scripts/bench-ui-chromium.py`, isolated release binary, real Chromium `158.0.8127.88`): all 5 routes pass `7/7` WCAG/CSP/zero-script checks (`2.2–3.3 KB` gzip, `0.44–3.14 ms` p95), and all 4 desktop/mobile screenshots (`var/audit-ui/{dashboard-desktop,models-desktop,observatory-desktop,mobile}.png`) captured cleanly.
+  - **Live Services Untouched:** All 6 live services (`bonsai-llama-8080`, `bonsai-llama-fallback-18083`, `cognitive-worker`, `cognitive-pi-soak.timer`, Pi `cognitive-controller`, Pi `cognitive-backup.timer`) remained untouched; 24-hour Pi soak gate remains **OPEN / PENDING**.
+
+---
+
 ## Daily-use release audit — T-051 / T-052
 
 Working checkout: `main` based on `11c1375`. Continued the existing audit edits. The release matrix in `docs/task-board.md` and the base-spec/136-feature ledger in `docs/reports/daily-use-coverage.md` supersede earlier blanket completion claims.

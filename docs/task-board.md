@@ -96,3 +96,15 @@
 - Controlled restart and replacement-controller recovery, validation of pending work and reconciliation against independent receipts.
 - Deploy the corrected controller/worker, verify permission revocation and a synthetic approval over the live private route, and optionally switch the primary GPU model.
 - Real authenticated development-agent quota handoff. External provider tests require a separate owner decision and appropriate credentials.
+
+---
+
+### Next-Level Product Engineering, UI & Eval Harness (`T-055`–`T-058`, 2026-12-09)
+
+| Task | Status | Scope | Evidence |
+| --- | --- | --- | --- |
+| `T-055` | **DONE** | Product feature matrix, Frontend Stack ADR (`0001`), UI/UX design-token spec, inference research candidates matrix, baseline report | `docs/product/feature-matrix.md`, `docs/adr/0001-frontend-stack.md`, `docs/product/ui-ux.md`, `docs/research/inference-candidates.md`, `docs/benchmarks/baseline.md` |
+| `T-056` | **DONE** | WCAG 2.2 AA CSS design tokens (light/dark/reduced-motion/skip-link), Model Lab (`/dashboard/models`), System Observatory (`/dashboard/observatory`), authenticated SSE (`GET /v1/events/stream` with `Last-Event-ID`) | `crates/dashboard/src/views.rs`, `crates/dashboard/src/lib.rs`, `crates/api/src/workspace_api.rs` |
+| `T-057` | **DONE** | Standardized Section-9 JSONL/CSV evaluation harness (`evals/manifest.json`, `evals/run_eval.py`, `evals/results/baseline-2026-12-09.{jsonl,csv}`) and executable `justfile` | `evals/manifest.json`, `evals/run_eval.py`, `evals/results/baseline-2026-12-09.jsonl`, `justfile` |
+| `T-058` | **DONE** | Real headless Chromium 158 UI benchmark + desktop/mobile screenshots (`just bench-ui`), `tests/next_level_ui_and_sse.rs`, `just test` (**81 passed; 0 failed**), `just security-check` | `scripts/bench-ui-chromium.py`, `tests/next_level_ui_and_sse.rs`, `var/audit-ui/ui-bench.json`, `var/audit-ui/*.png` |
+
