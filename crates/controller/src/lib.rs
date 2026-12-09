@@ -1311,4 +1311,37 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
             .collect();
         Ok(cognitive_engineering::self_rewrite::cluster_faults_and_diagnose(&obs))
     }
+
+    fn run_consolidation_dream(
+        &mut self,
+        scope: &str,
+        idempotency_key: &str,
+        budget_tokens: i64,
+        now_ms: i64,
+    ) -> Result<
+        (
+            cognitive_memory::evolution::DreamRunView,
+            cognitive_memory::evolution::LearningProposalView,
+            bool,
+        ),
+        ContractError,
+    > {
+        self.store
+            .run_consolidation_dream(scope, idempotency_key, budget_tokens, now_ms)
+    }
+
+    fn run_forgetting_compaction_dream(
+        &mut self,
+        scope: &str,
+        idempotency_key: &str,
+        max_age_ms: i64,
+        now_ms: i64,
+    ) -> Result<(cognitive_memory::evolution::DreamRunView, usize, usize), ContractError> {
+        self.store
+            .run_forgetting_compaction_dream(scope, idempotency_key, max_age_ms, now_ms)
+    }
+
+    fn tick_scheduled_dreams(&mut self, now_ms: i64) -> Result<Vec<String>, ContractError> {
+        self.store.tick_scheduled_dreams(now_ms)
+    }
 }

@@ -4,6 +4,19 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Deepened Dream Engine (`DRM-03`, `DRM-11`, Scheduled Tick & Chromium UI) — T-085..T-088 (2026-12-09)
+
+- **New Dream Cycles (`crates/memory/src/evolution.rs`):**
+  - `run_consolidation_dream` (`DRM-03`): batches in-scope episodes, checks disputed memory topics without overwriting owner-confirmed facts, and emits a reviewable `memory_consolidation_proposal`.
+  - `run_forgetting_compaction_dream` (`DRM-11`): deterministic retention expiry (`0` LLM tokens) that expires aged episodes (`created_at_ms < now - max_age_ms`), preserves fresh episodes, and atomically invalidates pending proposals citing expired episodes.
+  - `tick_scheduled_dreams`: wired directly into `cognitive-controller`'s `run_standing_scheduler` (`crates/controller/src/main.rs`), strictly zero-op while `evolution_paused` or `global_pause_active` or budget exhausted; runs at most 1 bounded consolidation per tick with hourly idempotency.
+- **API, Dashboard & Chromium 158 Verification:**
+  - Mounted `POST /v1/evolution/dreams/{consolidate,compact,tick}` and `/dashboard/evolution/dreams/{consolidate,compact}`.
+  - Added `/dashboard/evolution` to `scripts/bench-ui-chromium.py` (`just bench-ui`): **`2,918 B` gzip**, **`0.354 ms` median / `0.473 ms` p95**, **7/7 WCAG/CSP/zero-script checks**, real Chromium 158 screenshot `var/audit-ui/evolution-desktop.png` (`88,678 B`).
+  - `just test-dream` & `just test-all`: **PASS** (**94 passed; 0 failed** offline across the workspace, `79` Axum routes, `36` integration test suites).
+
+---
+
 ## Integrated Autonomous Evolution Runtime, Audit & Real-Model Dream Benchmark — T-080..T-084 (2026-12-09)
 
 - **Independent Audit (`docs/reports/evolution-e0-e7-audit.md`):** Audited `22f1a9c` honestly; identified and resolved 5 integration disconnects (manual vs automatic episode capture, manual vs episode-driven dreams, unconsumed active candidates, unwired fault clusters, and `verify-release` returning `0` on `6/7 PASS, 1/7 OPEN`).

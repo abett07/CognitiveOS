@@ -38,6 +38,7 @@ ROUTES = [
     "/dashboard",
     "/dashboard/models",
     "/dashboard/observatory",
+    "/dashboard/evolution",
     "/dashboard/projects",
     "/dashboard/mobile",
 ]
@@ -204,6 +205,7 @@ def main() -> int:
                     capture_screenshot(chromium, f"{proxy_url}/dashboard", OUT_DIR / "dashboard-desktop.png", 1440, 900),
                     capture_screenshot(chromium, f"{proxy_url}/dashboard/models", OUT_DIR / "models-desktop.png", 1440, 900),
                     capture_screenshot(chromium, f"{proxy_url}/dashboard/observatory", OUT_DIR / "observatory-desktop.png", 1440, 900),
+                    capture_screenshot(chromium, f"{proxy_url}/dashboard/evolution", OUT_DIR / "evolution-desktop.png", 1440, 900),
                     capture_screenshot(chromium, f"{proxy_url}/dashboard/mobile", OUT_DIR / "mobile.png", 390, 844),
                 ]
             finally:

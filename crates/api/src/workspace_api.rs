@@ -332,6 +332,21 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
         &self,
         scope: Option<&str>,
     ) -> Result<Vec<FaultCluster>, ContractError>;
+    fn run_consolidation_dream(
+        &mut self,
+        scope: &str,
+        idempotency_key: &str,
+        budget_tokens: i64,
+        now_ms: i64,
+    ) -> Result<(DreamRunView, LearningProposalView, bool), ContractError>;
+    fn run_forgetting_compaction_dream(
+        &mut self,
+        scope: &str,
+        idempotency_key: &str,
+        max_age_ms: i64,
+        now_ms: i64,
+    ) -> Result<(DreamRunView, usize, usize), ContractError>;
+    fn tick_scheduled_dreams(&mut self, now_ms: i64) -> Result<Vec<String>, ContractError>;
 }
 
 // --- Route builders ---
@@ -366,6 +381,14 @@ pub(crate) fn extended_dashboard_routes() -> Router<ApiServerState> {
         .route(
             "/dashboard/evolution/proposals/decide",
             post(handle_dash_evolution_proposal_decide),
+        )
+        .route(
+            "/dashboard/evolution/dreams/consolidate",
+            post(handle_dash_consolidation_dream),
+        )
+        .route(
+            "/dashboard/evolution/dreams/compact",
+            post(handle_dash_compaction_dream),
         )
 }
 
@@ -446,6 +469,15 @@ pub(crate) fn extended_v1_routes() -> Router<ApiServerState> {
             "/v1/evolution/dreams/autonomous",
             post(handle_v1_run_autonomous_dream),
         )
+        .route(
+            "/v1/evolution/dreams/consolidate",
+            post(handle_v1_run_consolidation_dream),
+        )
+        .route(
+            "/v1/evolution/dreams/compact",
+            post(handle_v1_run_compaction_dream),
+        )
+        .route("/v1/evolution/dreams/tick", post(handle_v1_tick_dreams))
         .route("/v1/evolution/faults", get(handle_v1_diagnose_faults))
         .route(
             "/v1/evolution/active/{kind}/{scope}/{name}",
@@ -2355,4 +2387,102 @@ async fn handle_v1_active_candidate(
             "content_json": null
         }))),
     }
+}
+
+#[derive(Debug, Deserialize)]
+struct DashConsolidateForm {
+    scope: String,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashCompactForm {
+    scope: String,
+    max_age_ms: i64,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CompactionDreamWire {
+    scope: String,
+    idempotency_key: String,
+    max_age_ms: i64,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TickDreamsWire {
+    now_ms: Option<i64>,
+}
+
+async fn handle_dash_consolidation_dream(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashConsolidateForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let key = format!("dash-consolidation:{}:{now_ms}", form.scope);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let (run, _, _) = ctl
+        .run_consolidation_dream(&form.scope, &key, 256, now_ms)
+        .map_err(map_error_response)?;
+    render_evolution_page(ctl.as_ref(), Some(&run.summary))
+}
+
+async fn handle_dash_compaction_dream(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashCompactForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let key = format!("dash-compaction:{}:{now_ms}", form.scope);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let (run, _, _) = ctl
+        .run_forgetting_compaction_dream(&form.scope, &key, form.max_age_ms, now_ms)
+        .map_err(map_error_response)?;
+    render_evolution_page(ctl.as_ref(), Some(&run.summary))
+}
+
+async fn handle_v1_run_consolidation_dream(
+    State(state): State<ApiServerState>,
+    Json(body): Json<AutonomousDreamWire>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(body.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let (run, proposal, created) = ctl
+        .run_consolidation_dream(&body.scope, &body.idempotency_key, body.budget_tokens, now_ms)
+        .map_err(map_error_response)?;
+    Ok(Json(serde_json::json!({
+        "dream_run": run,
+        "proposal": proposal,
+        "created_new": created
+    })))
+}
+
+async fn handle_v1_run_compaction_dream(
+    State(state): State<ApiServerState>,
+    Json(body): Json<CompactionDreamWire>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(body.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let (run, expired, invalidated) = ctl
+        .run_forgetting_compaction_dream(&body.scope, &body.idempotency_key, body.max_age_ms, now_ms)
+        .map_err(map_error_response)?;
+    Ok(Json(serde_json::json!({
+        "dream_run": run,
+        "expired_episodes": expired,
+        "invalidated_proposals": invalidated
+    })))
+}
+
+async fn handle_v1_tick_dreams(
+    State(state): State<ApiServerState>,
+    Json(body): Json<TickDreamsWire>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(body.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let runs = ctl
+        .tick_scheduled_dreams(now_ms)
+        .map_err(map_error_response)?;
+    Ok(Json(serde_json::json!({
+        "created_dream_runs": runs
+    })))
 }

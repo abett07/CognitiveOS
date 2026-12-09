@@ -65,6 +65,14 @@ async fn run_standing_scheduler(state: ApiServerState, seconds: u64) -> Result<(
         if let Err(error) = result {
             tracing::warn!(%error, "standing note tick failed");
         }
+        let dream_result = state
+            .controller
+            .lock()
+            .map_err(|_| anyhow!("controller lock poisoned"))?
+            .tick_scheduled_dreams(now_unix_ms());
+        if let Err(error) = dream_result {
+            tracing::warn!(%error, "scheduled dream tick failed");
+        }
     }
 }
 

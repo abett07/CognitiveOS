@@ -647,7 +647,17 @@ SUITE_COMMANDS: dict[str, list[list[str]]] = {
         ],
         ["python3", "evals/run_eval.py", "--verify"],
     ],
-    "dream": [["cargo", "test", "--offline", "--test", "evolution_dream_e1_e2"]],
+    "dream": [
+        [
+            "cargo",
+            "test",
+            "--offline",
+            "--test",
+            "evolution_dream_e1_e2",
+            "--test",
+            "evolution_dream_cycles",
+        ]
+    ],
     "evolution": [
         [
             "cargo",
@@ -655,6 +665,8 @@ SUITE_COMMANDS: dict[str, list[list[str]]] = {
             "--offline",
             "--test",
             "evolution_dream_e1_e2",
+            "--test",
+            "evolution_dream_cycles",
             "--test",
             "evolution_learning_e3",
             "--test",

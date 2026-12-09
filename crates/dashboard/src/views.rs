@@ -1019,6 +1019,15 @@ pub fn render_evolution_html(
     html.push_str("</tbody></table>\n</section>\n");
 
     html.push_str("<section aria-labelledby=\"evo-dreams\">\n<h2 id=\"evo-dreams\">Dream Journal</h2>\n");
+    html.push_str(
+        "<form class=\"stack\" method=\"post\" action=\"/dashboard/evolution/dreams/consolidate\" aria-label=\"Run consolidation dream\">\
+         <input type=\"text\" name=\"scope\" value=\"personal\" aria-label=\"Consolidation scope\" required>\
+         <button type=\"submit\">Run Consolidation (DRM-03)</button></form>\n\
+         <form class=\"stack\" method=\"post\" action=\"/dashboard/evolution/dreams/compact\" aria-label=\"Run forgetting compaction dream\">\
+         <input type=\"text\" name=\"scope\" value=\"personal\" aria-label=\"Compaction scope\" required>\
+         <input type=\"number\" name=\"max_age_ms\" value=\"604800000\" aria-label=\"Max age ms\" required>\
+         <button type=\"submit\">Run Compaction (DRM-11)</button></form>\n",
+    );
     html.push_str("<table aria-label=\"Dream runs\"><thead><tr><th>Run ID</th><th>Kind</th><th>Scope</th><th>Status</th><th>Tokens</th><th>Summary</th></tr></thead><tbody>\n");
     if dreams.is_empty() {
         html.push_str("<tr><td colspan=\"6\">No dream cycles executed yet.</td></tr>\n");

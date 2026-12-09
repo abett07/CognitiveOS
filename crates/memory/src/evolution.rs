@@ -866,4 +866,319 @@ impl DurableStore {
             now_ms,
         )
     }
+
+    /// Consolidation dream (`DRM-03`): batches active in-scope `experience_episodes` and
+    /// checks for contradictory or recurring patterns without ever silently overwriting
+    /// owner-confirmed facts. Emits a reviewable `memory_consolidation_proposal`.
+    pub fn run_consolidation_dream(
+        &mut self,
+        scope: &str,
+        idempotency_key: &str,
+        budget_tokens: i64,
+        now_ms: i64,
+    ) -> Result<(DreamRunView, LearningProposalView, bool), ContractError> {
+        let st = self.evolution_status()?;
+        if st.global_pause_active {
+            return Err(ContractError::PolicyDenied {
+                reason: "global_pause_active_dream_denied".into(),
+            });
+        }
+        if st.evolution_paused {
+            return Err(ContractError::PolicyDenied {
+                reason: "evolution_paused_consolidation_denied".into(),
+            });
+        }
+
+        // Idempotency check
+        if let Some(existing) = self
+            .list_dream_runs(Some(scope))?
+            .into_iter()
+            .find(|r| r.idempotency_key == idempotency_key)
+        {
+            let prop = self
+                .list_learning_proposals(Some(scope))?
+                .into_iter()
+                .find(|p| p.dream_run_id == existing.run_id)
+                .ok_or_else(|| {
+                    ContractError::Storage("missing proposal for consolidation dream".into())
+                })?;
+            return Ok((existing, prop, false));
+        }
+
+        let episodes = self.list_experience_episodes(Some(scope), 64)?;
+        if episodes.is_empty() {
+            return Err(ContractError::InvalidState(format!(
+                "no active episodes in scope '{scope}' for consolidation"
+            )));
+        }
+
+        let mut verified = 0usize;
+        let mut failed = 0usize;
+        let mut unknown = 0usize;
+        let mut refs = Vec::new();
+        for e in &episodes {
+            match e.outcome_class.as_str() {
+                "verified_success" => verified += 1,
+                "failed" | "blocked" => failed += 1,
+                "unknown_outcome" => unknown += 1,
+                _ => {}
+            }
+            refs.push(e.episode_id.clone());
+        }
+
+        // Detect conflicting active memory statements in this scope (contradiction check)
+        let disputed_topics: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM (
+                    SELECT topic_key FROM memory_records
+                    WHERE scope = ?1 AND topic_key IS NOT NULL AND superseded_by_id IS NULL
+                    GROUP BY topic_key HAVING COUNT(DISTINCT statement) >= 2
+                )",
+                params![scope],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+
+        let est_tokens = ((episodes.len() as i64) * 12).clamp(16, budget_tokens.max(16));
+        if st.tokens_used_total.saturating_add(est_tokens) > st.daily_token_budget {
+            return Err(ContractError::PolicyDenied {
+                reason: "daily_evolution_token_budget_exceeded".into(),
+            });
+        }
+
+        let run_id = format!(
+            "drm-{}",
+            &sha256_hex(format!("consolidation:{idempotency_key}:{scope}").as_bytes())[..16]
+        );
+        let prop_id = format!("prop-{}", &sha256_hex(run_id.as_bytes())[..16]);
+        let claim = format!(
+            "Consolidated {} episodes in '{}' ({} verified, {} failed, {} unknown; {} disputed memory topic(s)): review before semantic promotion.",
+            episodes.len(),
+            scope,
+            verified,
+            failed,
+            unknown,
+            disputed_topics
+        );
+        let refs_json = serde_json::to_string(&refs)
+            .map_err(|e| ContractError::Serialization(e.to_string()))?;
+        let ev_summary = format!(
+            "DRM-03 consolidation over {} strictly in-scope episodes; owner-confirmed facts untouched.",
+            refs.len()
+        );
+        let run_summary = format!(
+            "Consolidation dream (DRM-03) processed {} episodes in '{}'.",
+            episodes.len(),
+            scope
+        );
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "UPDATE evolution_state SET tokens_used_total = tokens_used_total + ?1, updated_at_ms = ?2 WHERE id = 1",
+            params![est_tokens, now_ms],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "INSERT INTO dream_runs
+             (run_id, idempotency_key, kind, scope, status, budget_tokens, tokens_used, summary, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, 'consolidation', ?3, 'completed', ?4, ?5, ?6, ?7, ?7)",
+            params![run_id, idempotency_key, scope, budget_tokens, est_tokens, run_summary, now_ms],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "INSERT INTO learning_proposals
+             (proposal_id, dream_run_id, kind, scope, target_record_id, expected_version, version,
+              claim, source_refs_json, evidence_summary, status, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, 'memory_consolidation_proposal', ?3, ?4, 1, 1, ?5, ?6, ?7, 'requires_review', ?8, ?8)",
+            params![
+                prop_id,
+                run_id,
+                scope,
+                format!("scope:{scope}"),
+                claim,
+                refs_json,
+                ev_summary,
+                now_ms
+            ],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.commit()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        Ok((
+            DreamRunView {
+                run_id: run_id.clone(),
+                idempotency_key: idempotency_key.to_string(),
+                kind: "consolidation".into(),
+                scope: scope.to_string(),
+                status: "completed".into(),
+                budget_tokens,
+                tokens_used: est_tokens,
+                summary: run_summary,
+                created_at_ms: now_ms,
+                updated_at_ms: now_ms,
+            },
+            LearningProposalView {
+                proposal_id: prop_id,
+                dream_run_id: run_id,
+                kind: "memory_consolidation_proposal".into(),
+                scope: scope.to_string(),
+                target_record_id: Some(format!("scope:{scope}")),
+                expected_version: 1,
+                version: 1,
+                claim,
+                source_refs: refs,
+                evidence_summary: ev_summary,
+                status: "requires_review".into(),
+                created_at_ms: now_ms,
+                updated_at_ms: now_ms,
+                decided_by: None,
+            },
+            true,
+        ))
+    }
+
+    /// Forgetting & compaction dream (`DRM-11`): deterministic policy (0 LLM tokens) that
+    /// soft-deletes aged episodes older than `now_ms - max_age_ms` in `scope` and atomically
+    /// invalidates any pending proposals citing those expired episodes.
+    pub fn run_forgetting_compaction_dream(
+        &mut self,
+        scope: &str,
+        idempotency_key: &str,
+        max_age_ms: i64,
+        now_ms: i64,
+    ) -> Result<(DreamRunView, usize, usize), ContractError> {
+        let st = self.evolution_status()?;
+        if st.global_pause_active {
+            return Err(ContractError::PolicyDenied {
+                reason: "global_pause_active_dream_denied".into(),
+            });
+        }
+        if st.evolution_paused {
+            return Err(ContractError::PolicyDenied {
+                reason: "evolution_paused_compaction_denied".into(),
+            });
+        }
+        if let Some(existing) = self
+            .list_dream_runs(Some(scope))?
+            .into_iter()
+            .find(|r| r.idempotency_key == idempotency_key)
+        {
+            return Ok((existing, 0, 0));
+        }
+
+        let cutoff = now_ms.saturating_sub(max_age_ms.max(0));
+        let expired_ids: Vec<String> = {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT episode_id FROM experience_episodes
+                     WHERE scope = ?1 AND deleted_at_ms IS NULL AND created_at_ms < ?2",
+                )
+                .map_err(|e| ContractError::Storage(e.to_string()))?;
+            let rows = stmt
+                .query_map(params![scope, cutoff], |r| r.get::<_, String>(0))
+                .map_err(|e| ContractError::Storage(e.to_string()))?;
+            let mut v = Vec::new();
+            for r in rows {
+                v.push(r.map_err(|e| ContractError::Storage(e.to_string()))?);
+            }
+            v
+        };
+
+        let mut invalidated_total = 0usize;
+        for ep_id in &expired_ids {
+            invalidated_total += self.delete_experience_episode(ep_id, now_ms)?;
+        }
+
+        let run_id = format!(
+            "drm-{}",
+            &sha256_hex(format!("compaction:{idempotency_key}:{scope}").as_bytes())[..16]
+        );
+        let summary = format!(
+            "Forgetting/compaction dream (DRM-11) expired {} aged episode(s) in '{}' and invalidated {} pending proposal(s).",
+            expired_ids.len(),
+            scope,
+            invalidated_total
+        );
+        self.conn
+            .execute(
+                "INSERT INTO dream_runs
+                 (run_id, idempotency_key, kind, scope, status, budget_tokens, tokens_used, summary, created_at_ms, updated_at_ms)
+                 VALUES (?1, ?2, 'forgetting_compaction', ?3, 'completed', 0, 0, ?4, ?5, ?5)",
+                params![run_id, idempotency_key, scope, summary, now_ms],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        Ok((
+            DreamRunView {
+                run_id,
+                idempotency_key: idempotency_key.to_string(),
+                kind: "forgetting_compaction".into(),
+                scope: scope.to_string(),
+                status: "completed".into(),
+                budget_tokens: 0,
+                tokens_used: 0,
+                summary,
+                created_at_ms: now_ms,
+                updated_at_ms: now_ms,
+            },
+            expired_ids.len(),
+            invalidated_total,
+        ))
+    }
+
+    /// Resource-aware scheduled dream tick (`§4.2`): safe no-op while evolution or global pause
+    /// is active or token budget is exhausted. When opted in, runs at most 1 bounded `DRM-03`
+    /// consolidation dream per tick window (`window_bucket = now_ms / 3_600_000`) for active scopes.
+    pub fn tick_scheduled_dreams(&mut self, now_ms: i64) -> Result<Vec<String>, ContractError> {
+        let st = self.evolution_status()?;
+        if st.evolution_paused
+            || st.global_pause_active
+            || st.tokens_used_total >= st.daily_token_budget
+        {
+            return Ok(Vec::new());
+        }
+
+        let scopes: Vec<String> = {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT DISTINCT scope FROM experience_episodes
+                     WHERE deleted_at_ms IS NULL ORDER BY scope ASC LIMIT 8",
+                )
+                .map_err(|e| ContractError::Storage(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| ContractError::Storage(e.to_string()))?;
+            let mut v = Vec::new();
+            for r in rows {
+                v.push(r.map_err(|e| ContractError::Storage(e.to_string()))?);
+            }
+            v
+        };
+
+        let hour_bucket = now_ms / 3_600_000;
+        let mut created_runs = Vec::new();
+        for scope in scopes {
+            let key = format!("sched-consolidation:{scope}:h{hour_bucket}");
+            match self.run_consolidation_dream(&scope, &key, 256, now_ms) {
+                Ok((run, _, true)) => {
+                    created_runs.push(run.run_id);
+                    break; // Bounded: at most 1 dream job per scheduler tick (§4.2)
+                }
+                Ok((_, _, false)) => continue,
+                Err(_) => break,
+            }
+        }
+        Ok(created_runs)
+    }
 }
