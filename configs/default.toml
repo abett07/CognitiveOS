@@ -1,0 +1,27 @@
+# CognitiveOS v3 Default Safe Configuration (No Secrets)
+schema_version = 1
+
+[controller]
+bind_addr = "127.0.0.1:8787"
+database_path = "./var/controller/cognitive.db"
+lease_duration_ms = 30000
+max_task_attempts = 3
+
+[policy]
+default_allowed_scopes = ["notes.local"]
+default_approval_ttl_ms = 300000
+allow_labeled_test_fake = false
+
+[worker]
+worker_id = "workstation-nitro-anv15"
+artifacts_root = "./var/worker/artifacts"
+max_concurrent_inferences = 1
+max_schema_repair_attempts = 1
+
+[inference]
+# Loopback-only isolated model server (e.g., llama-server or PrismML fork)
+endpoint = "http://127.0.0.1:8081/v1/chat/completions"
+model_id = "ternary-bonsai-2-9b-ptq1_0"
+context_limit_tokens = 4096
+completion_budget_tokens = 256
+request_timeout_ms = 30000

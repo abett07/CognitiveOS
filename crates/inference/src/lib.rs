@@ -1,0 +1,289 @@
+//! Isolated local inference adapters, `models.lock` verification, and bounded schema repair (§6, §18.1).
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use cognitive_contracts::{ContractError, NoteCategory, NoteClassificationOutput};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelLockFile {
+    pub schema_version: u32,
+    pub checked_date: String,
+    pub models: Vec<ModelLockEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelLockEntry {
+    pub id: String,
+    pub tier: String,
+    pub target_node: String,
+    pub repository: String,
+    pub revision: String,
+    pub filename: String,
+    pub format: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub license: String,
+    pub required_runtime: String,
+    pub default_context_tokens: u32,
+    pub status: String,
+}
+
+impl ModelLockFile {
+    pub fn parse_toml(raw: &str) -> Result<Self, ContractError> {
+        toml::from_str(raw).map_err(|e| ContractError::Serialization(format!("models.lock: {e}")))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedClassification {
+    pub output: NoteClassificationOutput,
+    pub backend_id: String,
+    pub is_test_fake: bool,
+    pub attempts_used: u32,
+    pub elapsed_micros: u128,
+}
+
+pub trait InferenceBackend: Send + Sync {
+    fn backend_id(&self) -> &str;
+    fn is_test_fake(&self) -> bool;
+    fn health_check(&self) -> Result<(), ContractError>;
+    fn complete_structured_note(
+        &self,
+        note_text: &str,
+        repair_hint: Option<&str>,
+    ) -> Result<String, ContractError>;
+}
+
+/// Validates model output against the closed `NoteClassificationOutput` contract (`deny_unknown_fields`),
+/// permitting at most `max_repair_attempts` (default 1 per §18.1) before failing closed.
+pub fn classify_note_bounded(
+    backend: &dyn InferenceBackend,
+    note_text: &str,
+    max_repair_attempts: u32,
+) -> Result<ValidatedClassification, ContractError> {
+    let start = Instant::now();
+    let max_total = 1 + max_repair_attempts;
+    let mut last_err = String::new();
+
+    for attempt in 1..=max_total {
+        let hint = if attempt == 1 {
+            None
+        } else {
+            Some(last_err.as_str())
+        };
+        let raw_json = backend.complete_structured_note(note_text, hint)?;
+        match serde_json::from_str::<NoteClassificationOutput>(raw_json.trim()) {
+            Ok(parsed) => {
+                return Ok(ValidatedClassification {
+                    output: parsed,
+                    backend_id: backend.backend_id().to_string(),
+                    is_test_fake: backend.is_test_fake(),
+                    attempts_used: attempt,
+                    elapsed_micros: start.elapsed().as_micros(),
+                });
+            }
+            Err(err) => {
+                last_err = format!("schema validation rejected output: {err}");
+            }
+        }
+    }
+
+    Err(ContractError::MalformedInference {
+        attempts: max_total,
+        reason: last_err,
+    })
+}
+
+/// Real local HTTP adapter for `llama-server` / PrismML `llama.cpp` bound strictly to loopback (§6).
+pub struct LocalHttpLlamaBackend {
+    backend_name: String,
+    endpoint: String,
+    model_id: String,
+    max_tokens: u32,
+    client: reqwest::blocking::Client,
+}
+
+impl LocalHttpLlamaBackend {
+    pub fn new_loopback(
+        endpoint: String,
+        model_id: String,
+        max_tokens: u32,
+        timeout: Duration,
+    ) -> Result<Self, ContractError> {
+        if !is_loopback_http_url(&endpoint) {
+            return Err(ContractError::PolicyDenied {
+                reason: format!(
+                    "unauthenticated non-loopback inference endpoint '{}' rejected",
+                    endpoint
+                ),
+            });
+        }
+        let client = reqwest::blocking::Client::builder()
+            .timeout(timeout)
+            .build()
+            .map_err(|e| ContractError::Storage(format!("init http client: {e}")))?;
+
+        Ok(Self {
+            backend_name: format!("llama_http:{model_id}"),
+            endpoint,
+            model_id,
+            max_tokens,
+            client,
+        })
+    }
+}
+
+fn is_loopback_http_url(url: &str) -> bool {
+    url.starts_with("http://127.0.0.1:")
+        || url.starts_with("http://localhost:")
+        || url.starts_with("http://[::1]:")
+}
+
+impl InferenceBackend for LocalHttpLlamaBackend {
+    fn backend_id(&self) -> &str {
+        &self.backend_name
+    }
+
+    fn is_test_fake(&self) -> bool {
+        false
+    }
+
+    fn health_check(&self) -> Result<(), ContractError> {
+        let base = self
+            .endpoint
+            .split("/v1/")
+            .next()
+            .unwrap_or(&self.endpoint);
+        let health_url = format!("{base}/health");
+        let resp = self
+            .client
+            .get(&health_url)
+            .send()
+            .map_err(|e| ContractError::Storage(format!("inference health check failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ContractError::Storage(format!(
+                "inference health returned HTTP {}",
+                resp.status()
+            )));
+        }
+        Ok(())
+    }
+
+    fn complete_structured_note(
+        &self,
+        note_text: &str,
+        repair_hint: Option<&str>,
+    ) -> Result<String, ContractError> {
+        let mut system_prompt = String::from(
+            "Classify the user note into exactly one JSON object matching \
+             {\"category\":\"project\"|\"reminder\"|\"other\"} with no extra keys.",
+        );
+        if let Some(hint) = repair_hint {
+            system_prompt.push_str(" Previous output failed validation (");
+            system_prompt.push_str(hint);
+            system_prompt.push_str("). Output ONLY valid JSON with key 'category'.");
+        }
+
+        let payload = serde_json::json!({
+            "model": self.model_id,
+            "temperature": 0.0,
+            "max_tokens": self.max_tokens,
+            "response_format": { "type": "json_object" },
+            "messages": [
+                { "role": "system", "content": system_prompt },
+                { "role": "user", "content": note_text }
+            ]
+        });
+
+        let resp: serde_json::Value = self
+            .client
+            .post(&self.endpoint)
+            .json(&payload)
+            .send()
+            .map_err(|e| ContractError::Storage(format!("llama-server request failed: {e}")))?
+            .error_for_status()
+            .map_err(|e| ContractError::Storage(format!("llama-server HTTP error: {e}")))?
+            .json()
+            .map_err(|e| ContractError::Serialization(format!("llama-server JSON decode: {e}")))?;
+
+        resp.pointer("/choices/0/message/content")
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| {
+                ContractError::Serialization(
+                    "missing /choices/0/message/content in llama-server response".to_string(),
+                )
+            })
+    }
+}
+
+/// Explicitly labeled synthetic fixture backend for deterministic acceptance tests (§8.1, §17).
+/// Reports `is_test_fake() == true` so production policy rejects it unless explicitly opted in.
+pub struct LabeledFixtureClassifierBackend {
+    scripted_raw_responses: Mutex<VecDeque<String>>,
+}
+
+impl LabeledFixtureClassifierBackend {
+    pub fn new_deterministic() -> Self {
+        Self {
+            scripted_raw_responses: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    pub fn with_scripted_responses<I, S>(responses: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self {
+            scripted_raw_responses: Mutex::new(responses.into_iter().map(Into::into).collect()),
+        }
+    }
+}
+
+impl InferenceBackend for LabeledFixtureClassifierBackend {
+    fn backend_id(&self) -> &str {
+        "test_fake:deterministic_fixture_v1"
+    }
+
+    fn is_test_fake(&self) -> bool {
+        true
+    }
+
+    fn health_check(&self) -> Result<(), ContractError> {
+        Ok(())
+    }
+
+    fn complete_structured_note(
+        &self,
+        note_text: &str,
+        _repair_hint: Option<&str>,
+    ) -> Result<String, ContractError> {
+        if let Some(scripted) = self
+            .scripted_raw_responses
+            .lock()
+            .expect("scripted mutex")
+            .pop_front()
+        {
+            return Ok(scripted);
+        }
+
+        let lower = note_text.to_ascii_lowercase();
+        let category = if lower.contains("milestone")
+            || lower.contains("project")
+            || lower.contains("sqlite")
+        {
+            NoteCategory::Project
+        } else if lower.contains("remind") || lower.contains("tomorrow") {
+            NoteCategory::Reminder
+        } else {
+            NoteCategory::Other
+        };
+
+        serde_json::to_string(&NoteClassificationOutput { category })
+            .map_err(|e| ContractError::Serialization(e.to_string()))
+    }
+}

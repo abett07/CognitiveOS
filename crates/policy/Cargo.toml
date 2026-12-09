@@ -1,0 +1,9 @@
+[package]
+name = "cognitive-policy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cognitive-contracts.workspace = true
+serde.workspace = true

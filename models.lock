@@ -1,0 +1,156 @@
+# CognitiveOS Verified Model Metadata Lockfile
+# Checked: 2026-12-08 against upstream HuggingFace Hub LFS metadata.
+# Policy: NEVER commit model weights to Git. Verify SHA-256 before loading any downloaded artifact.
+
+schema_version = 1
+checked_date = "2026-12-08"
+
+[[models]]
+id = "ternary-bonsai-2-2b-q2_0"
+tier = "system_1"
+target_node = "raspberry_pi_4b"
+repository = "https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-gguf"
+revision = "a6032a5089ac27e96be3a80c7b42d1ad0bd89887"
+filename = "Ternary-Bonsai-2-2B-Q2_0.gguf"
+format = "GGUF Q2_0 (group-64, Bonsai 2 Hadamard)"
+size_bytes = 546689504
+sha256 = "c2893fa6f951daee8b7263d5f49b455e57989ef56417a22125b03566dc560650"
+license = "Apache-2.0"
+required_runtime = "ggml-org/llama.cpp >= b11556 or PrismML-Eng/llama.cpp >= prism-b12220"
+default_context_tokens = 2048
+status = "candidate_untested_on_pi"
+
+[[models]]
+id = "ternary-bonsai-2-2b-ptq1_0"
+tier = "system_1"
+target_node = "raspberry_pi_4b"
+repository = "https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-gguf"
+revision = "a6032a5089ac27e96be3a80c7b42d1ad0bd89887"
+filename = "Ternary-Bonsai-2-2B-PTQ1_0.gguf"
+format = "GGUF PTQ1_0 (PrismML packed ternary)"
+size_bytes = 429183456
+sha256 = "36061ad406df8a4903a6db005be350c50fabfaf717f9ef0acf4b76adcd9929fa"
+license = "Apache-2.0"
+required_runtime = "PrismML-Eng/llama.cpp >= prism-b12220-41c86f7"
+default_context_tokens = 2048
+status = "candidate_untested_on_pi"
+
+[[models]]
+id = "bitnet-b1.58-2b-4t-i2_s"
+tier = "system_1"
+target_node = "raspberry_pi_4b"
+repository = "https://huggingface.co/microsoft/bitnet-b1.58-2B-4T-gguf"
+revision = "a1f2f1c765812aa8af3f6eda4a313707064bba15"
+filename = "ggml-model-i2_s.gguf"
+format = "GGUF i2_s (1.58-bit ternary)"
+size_bytes = 1187801280
+sha256 = "4221b252fdd5fd25e15847adfeb5ee88886506ba50b8a34548374492884c2162"
+license = "MIT"
+required_runtime = "microsoft/BitNet (bitnet.cpp; verify ARM64 TL1 kernel vs i2_s)"
+default_context_tokens = 2048
+status = "candidate_untested_on_pi"
+
+[[models]]
+id = "ternary-bonsai-2-4b-q2_0"
+tier = "system_2_light"
+target_node = "workstation_rtx4050"
+repository = "https://huggingface.co/prism-ml/Ternary-Bonsai-2-4B-gguf"
+revision = "50ebba61be85e5be07e8083db468ace0fc1bac43"
+filename = "Ternary-Bonsai-2-4B-Q2_0.gguf"
+format = "GGUF Q2_0 (group-64, Bonsai 2 Hadamard)"
+size_bytes = 1212103520
+sha256 = "64a5183b44921bdb5ac4a6f5f92007821d6ebe5c66997d3c147fd214ab9433d4"
+license = "Apache-2.0"
+required_runtime = "ggml-org/llama.cpp >= b11556 (CUDA)"
+default_context_tokens = 4096
+status = "candidate_ready_for_smoke_test"
+
+[[models]]
+id = "ternary-bonsai-2-9b-ptq1_0"
+tier = "system_2_executive"
+target_node = "workstation_rtx4050"
+repository = "https://huggingface.co/prism-ml/Ternary-Bonsai-2-9B-gguf"
+revision = "82265ccc78ddaac4700286a35e9badcc32376dd9"
+filename = "Ternary-Bonsai-2-9B-PTQ1_0.gguf"
+format = "GGUF PTQ1_0 (PrismML packed ternary)"
+size_bytes = 1997486976
+sha256 = "3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b"
+license = "Apache-2.0"
+required_runtime = "PrismML-Eng/llama.cpp >= prism-b12220-41c86f7 (CUDA)"
+default_context_tokens = 8192
+status = "primary_executive_candidate"
+
+[[models]]
+id = "ternary-bonsai-2-9b-q2_0"
+tier = "system_2_executive"
+target_node = "workstation_rtx4050"
+repository = "https://huggingface.co/prism-ml/Ternary-Bonsai-2-9B-gguf"
+revision = "82265ccc78ddaac4700286a35e9badcc32376dd9"
+filename = "Ternary-Bonsai-2-9B-Q2_0.gguf"
+format = "GGUF Q2_0 (group-64, Bonsai 2 Hadamard)"
+size_bytes = 2556640128
+sha256 = "1f884aa56aacd2bbbb2e4b7abaead2b1102b74a9c75a23fc33dab916813a384d"
+license = "Apache-2.0"
+required_runtime = "ggml-org/llama.cpp >= b11556 (CUDA)"
+default_context_tokens = 8192
+status = "primary_mainline_candidate"
+
+[[models]]
+id = "binary-bonsai-8b-q1_0"
+tier = "system_2_executive"
+target_node = "workstation_rtx4050"
+repository = "https://huggingface.co/prism-ml/Bonsai-8B-gguf"
+revision = "48516770dd04643643e9f9019a2a349cf26c5dbd"
+filename = "Bonsai-8B-Q1_0.gguf"
+format = "GGUF Q1_0 (1-bit binary)"
+size_bytes = 1158654496
+sha256 = "284a335aa3fb2ced3b1b01fcb40b08aa783e3b70832767f0dd2e3fdfa134bd54"
+license = "Apache-2.0"
+required_runtime = "ggml-org/llama.cpp or PrismML-Eng/llama.cpp (CUDA)"
+default_context_tokens = 4096
+status = "challenger_candidate"
+
+[[models]]
+id = "binary-bonsai-27b-q1_0"
+tier = "system_2_advanced"
+target_node = "workstation_rtx4050"
+repository = "https://huggingface.co/prism-ml/Bonsai-27B-gguf"
+revision = "f10afb355f104535e3e3e98cf7ab7795c72bd292"
+filename = "Bonsai-27B-Q1_0.gguf"
+format = "GGUF Q1_0 (1-bit binary)"
+size_bytes = 3803452480
+sha256 = "17ef842e47450caeb8eaa3ebfbbab5d2f2278b62b79be107985fb69a2f819aa0"
+license = "Apache-2.0"
+required_runtime = "ggml-org/llama.cpp or PrismML-Eng/llama.cpp (CUDA, monitor 6141 MiB VRAM ceiling)"
+default_context_tokens = 4096
+status = "advanced_vram_borderline"
+
+[[models]]
+id = "ternary-bonsai-2.5-27b-ptq1_0"
+tier = "system_2_advanced"
+target_node = "workstation_rtx4050_hybrid_offload"
+repository = "https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF"
+revision = "28a7093cc25bc151cc2b284c5570f12ce343fdcf"
+filename = "Ternary-Bonsai-2.5-27B-PTQ1_0.gguf"
+format = "GGUF PTQ1_0 (PrismML packed ternary)"
+size_bytes = 5993834848
+sha256 = "929560ec9d37cf3cadd4b00cc87b51c570082a628dd830b4692dc0b2ed18dbbe"
+license = "Apache-2.0"
+required_runtime = "PrismML-Eng/llama.cpp >= prism-b12220-41c86f7 (requires partial CPU offload on 6 GB GPU)"
+default_context_tokens = 4096
+status = "offload_required_candidate"
+
+[[models]]
+id = "deepgrove-maple-preview"
+tier = "system_3_experimental"
+target_node = "unsupported_40gb_safetensors"
+repository = "https://huggingface.co/deepgrove/maple-preview"
+revision = "ac1ddd79d2b5"
+filename = "model-00001-of-00009.safetensors..model-00009-of-00009.safetensors"
+format = "Safetensors (9 shards, ~40.4 GB total; no packed GGUF published)"
+size_bytes = 40431294696
+sha256 = "see-upstream-lfs-index"
+license = "MIT"
+required_runtime = "unverified"
+default_context_tokens = 0
+status = "experimental_disabled"

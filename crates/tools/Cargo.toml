@@ -1,0 +1,10 @@
+[package]
+name = "cognitive-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cognitive-contracts.workspace = true
+cognitive-policy.workspace = true
+serde_json.workspace = true

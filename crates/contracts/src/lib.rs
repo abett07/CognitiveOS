@@ -1,0 +1,414 @@
+//! Shared typed contracts, state transitions, digests, and errors (§8, §9, §15).
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+pub const ARTIFACT_SCHEMA_VERSION: u32 = 1;
+pub const ACTION_SCHEMA_VERSION: u32 = 1;
+
+/// Closed enum for §8.1 note classification slice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteCategory {
+    Project,
+    Reminder,
+    Other,
+}
+
+impl NoteCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Reminder => "reminder",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// Strict structured inference output (§8.1 Case 4: unknown category or extra fields rejected).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoteClassificationOutput {
+    pub category: NoteCategory,
+}
+
+/// Durable task lifecycle states (§8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Queued,
+    Leased,
+    Planning,
+    AwaitingApproval,
+    Executing,
+    Verifying,
+    Completed,
+    RetryWait,
+    Blocked,
+    Failed,
+    Cancelled,
+    UnknownOutcome,
+}
+
+impl TaskStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Leased => "leased",
+            Self::Planning => "planning",
+            Self::AwaitingApproval => "awaiting_approval",
+            Self::Executing => "executing",
+            Self::Verifying => "verifying",
+            Self::Completed => "completed",
+            Self::RetryWait => "retry_wait",
+            Self::Blocked => "blocked",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::UnknownOutcome => "unknown_outcome",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, ContractError> {
+        match raw {
+            "queued" => Ok(Self::Queued),
+            "leased" => Ok(Self::Leased),
+            "planning" => Ok(Self::Planning),
+            "awaiting_approval" => Ok(Self::AwaitingApproval),
+            "executing" => Ok(Self::Executing),
+            "verifying" => Ok(Self::Verifying),
+            "completed" => Ok(Self::Completed),
+            "retry_wait" => Ok(Self::RetryWait),
+            "blocked" => Ok(Self::Blocked),
+            "failed" => Ok(Self::Failed),
+            "cancelled" => Ok(Self::Cancelled),
+            "unknown_outcome" => Ok(Self::UnknownOutcome),
+            other => Err(ContractError::InvalidState(other.to_string())),
+        }
+    }
+}
+
+/// Operator request to create a durable goal (§8.1, §8.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubmitGoalRequest {
+    pub request_id: String,
+    pub owner: String,
+    pub scope: String,
+    pub goal_kind: String,
+    pub input_ref: String,
+    pub input_bytes: Vec<u8>,
+    pub priority: i32,
+}
+
+impl SubmitGoalRequest {
+    pub fn input_sha256(&self) -> String {
+        sha256_hex(&self.input_bytes)
+    }
+
+    /// Canonical request digest binding scope, kind, input reference, and exact input bytes.
+    pub fn canonical_request_sha256(&self) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(self.owner.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(self.scope.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(self.goal_kind.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(self.input_ref.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(&self.input_bytes);
+        hex::encode(hasher.finalize())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalSummary {
+    pub goal_id: String,
+    pub task_id: String,
+    pub request_id: String,
+    pub scope: String,
+    pub input_ref: String,
+    pub input_sha256: String,
+    pub goal_status: String,
+    pub task_status: TaskStatus,
+    pub status_reason: Option<String>,
+    pub category: Option<String>,
+    pub result_artifact_ref: Option<String>,
+    pub result_digest_sha256: Option<String>,
+    pub backend_id: Option<String>,
+    pub lease_generation: i64,
+    pub attempt_count: i64,
+}
+
+/// Active lease handed to an authenticated worker (§8.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeasedTask {
+    pub attempt_id: String,
+    pub task_id: String,
+    pub goal_id: String,
+    pub task_kind: String,
+    pub scope: String,
+    pub input_ref: String,
+    pub input_sha256: String,
+    pub input_payload: Option<Vec<u8>>,
+    pub lease_generation: i64,
+    pub deadline_ms: i64,
+}
+
+/// Closed set of deterministic tool actions (§11, §15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionType {
+    WriteClassificationArtifact,
+}
+
+impl ActionType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WriteClassificationArtifact => "write_classification_artifact",
+        }
+    }
+}
+
+/// Canonical arguments bound into an immutable approval digest (§8.2, §15).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteArtifactArgs {
+    pub goal_id: String,
+    pub task_id: String,
+    pub source_ref: String,
+    pub source_sha256: String,
+    pub category: NoteCategory,
+    pub backend_id: String,
+    pub is_test_fake: bool,
+}
+
+/// Proposed action sent by worker to controller for deterministic policy evaluation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposedAction {
+    pub task_id: String,
+    pub attempt_id: String,
+    pub lease_generation: i64,
+    pub scope: String,
+    pub action_type: ActionType,
+    pub schema_version: u32,
+    pub args: WriteArtifactArgs,
+    pub target_path: String,
+}
+
+impl ProposedAction {
+    pub fn normalized_args_json(&self) -> Result<String, ContractError> {
+        serde_json::to_string(&self.args).map_err(|e| ContractError::Serialization(e.to_string()))
+    }
+
+    pub fn action_digest_sha256(&self) -> Result<String, ContractError> {
+        let args_json = self.normalized_args_json()?;
+        let mut hasher = Sha256::new();
+        hasher.update(self.action_type.as_str().as_bytes());
+        hasher.update(b"\0");
+        hasher.update(self.schema_version.to_be_bytes());
+        hasher.update(b"\0");
+        hasher.update(self.scope.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(args_json.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(self.target_path.as_bytes());
+        Ok(hex::encode(hasher.finalize()))
+    }
+
+    /// Stable effect key across retry attempts of the same logical task action (§8.2).
+    pub fn stable_effect_key(&self) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(self.task_id.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(self.action_type.as_str().as_bytes());
+        hasher.update(b"\0");
+        hasher.update(self.target_path.as_bytes());
+        format!("eff-{}", &hex::encode(hasher.finalize())[..24])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssuedApproval {
+    pub approval_id: String,
+    pub task_id: String,
+    pub effect_key: String,
+    pub action_digest_sha256: String,
+    pub target_ref: String,
+    pub expires_at_ms: i64,
+}
+
+/// Published local artifact written atomically into the per-task sandbox directory (§8.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClassificationArtifact {
+    pub schema_version: u32,
+    pub goal_id: String,
+    pub task_id: String,
+    pub source_ref: String,
+    pub source_sha256: String,
+    pub category: NoteCategory,
+    pub backend_id: String,
+    pub is_test_fake: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifiedEffectEvidence {
+    pub effect_key: String,
+    pub approval_id: String,
+    pub action_digest_sha256: String,
+    pub artifact_path: String,
+    pub artifact_sha256: String,
+    pub category: NoteCategory,
+    pub backend_id: String,
+    pub adopted_from_prior_attempt: bool,
+    pub verifier_version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContractErrorWire {
+    ConflictingRequestId { request_id: String },
+    StaleLeaseGeneration { got: i64 },
+    LeaseExpired { deadline_ms: i64, now_ms: i64 },
+    PolicyDenied { reason: String },
+    GlobalPauseActive { reason: String },
+    ApprovalInvalid { approval_id: String, reason: String },
+    MalformedInference { attempts: u32, reason: String },
+    AmbiguousEffect { effect_key: String, reason: String },
+    SandboxViolation(String),
+    NotFound(String),
+    InvalidState(String),
+    Serialization(String),
+    Storage(String),
+    Unauthorized(String),
+}
+
+#[derive(Debug, Error, PartialEq, Eq, Clone, Serialize, Deserialize)]
+pub enum ContractError {
+    #[error("conflicting payload for existing request_id '{request_id}'")]
+    ConflictingRequestId { request_id: String },
+
+    #[error("stale or mismatched lease generation (expected active generation, got {got})")]
+    StaleLeaseGeneration { got: i64 },
+
+    #[error("lease expired at {deadline_ms} ms (now {now_ms} ms)")]
+    LeaseExpired { deadline_ms: i64, now_ms: i64 },
+
+    #[error("policy denied action: {reason}")]
+    PolicyDenied { reason: String },
+
+    #[error("global pause active: {reason}")]
+    GlobalPauseActive { reason: String },
+
+    #[error("approval '{approval_id}' invalid at effect boundary: {reason}")]
+    ApprovalInvalid { approval_id: String, reason: String },
+
+    #[error("malformed inference output after {attempts} attempt(s): {reason}")]
+    MalformedInference { attempts: u32, reason: String },
+
+    #[error("ambiguous external/local effect for '{effect_key}': {reason}")]
+    AmbiguousEffect { effect_key: String, reason: String },
+
+    #[error("sandbox or verification violation: {0}")]
+    SandboxViolation(String),
+
+    #[error("entity not found: {0}")]
+    NotFound(String),
+
+    #[error("invalid durable state '{0}'")]
+    InvalidState(String),
+
+    #[error("serialization error: {0}")]
+    Serialization(String),
+
+    #[error("storage or IO error: {0}")]
+    Storage(String),
+
+    #[error("unauthorized transport request: {0}")]
+    Unauthorized(String),
+}
+
+/// Transport-agnostic controller boundary implemented by both in-process `ControllerService`
+/// and authenticated two-node `RemoteControllerClient` (§10).
+pub trait ControllerEndpoint {
+    fn claim_next_task(
+        &mut self,
+        worker_id: &str,
+        lease_duration_ms: i64,
+        now_ms: i64,
+    ) -> Result<Option<LeasedTask>, ContractError>;
+
+    fn heartbeat(
+        &mut self,
+        task_id: &str,
+        attempt_id: &str,
+        lease_generation: i64,
+        checkpoint: &str,
+        extend_ms: i64,
+        now_ms: i64,
+    ) -> Result<i64, ContractError>;
+
+    fn authorize_action(
+        &mut self,
+        proposal: &ProposedAction,
+        now_ms: i64,
+    ) -> Result<IssuedApproval, ContractError>;
+
+    fn revalidate_before_dispatch(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        approval_id: &str,
+        expected_action_digest: &str,
+        now_ms: i64,
+    ) -> Result<(), ContractError>;
+
+    fn complete_verified(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        evidence: &VerifiedEffectEvidence,
+        now_ms: i64,
+    ) -> Result<GoalSummary, ContractError>;
+
+    fn report_malformed_inference(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<GoalSummary, ContractError>;
+
+    fn report_ambiguous_effect(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        effect_key: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<GoalSummary, ContractError>;
+}
+
+/// Full controller administration + worker RPC surface exposed by `ControllerService` to `cognitive-api`.
+pub trait ControllerHost: ControllerEndpoint + Send + 'static {
+    fn submit_goal_request(
+        &mut self,
+        req: &SubmitGoalRequest,
+        now_ms: i64,
+    ) -> Result<GoalSummary, ContractError>;
+
+    fn query_goal(&self, goal_id: &str) -> Result<GoalSummary, ContractError>;
+
+    fn set_global_pause(
+        &mut self,
+        paused: bool,
+        reason: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), ContractError>;
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}

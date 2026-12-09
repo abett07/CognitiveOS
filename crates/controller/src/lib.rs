@@ -1,0 +1,352 @@
+//! Persistent cognitive controller owning SQLite durable state, System 0 policy, and task leases.
+
+use std::path::Path;
+
+use cognitive_contracts::{
+    ActionType, ContractError, ControllerEndpoint, ControllerHost, GoalSummary, IssuedApproval,
+    LeasedTask, ProposedAction, SubmitGoalRequest, TaskStatus, VerifiedEffectEvidence,
+};
+use cognitive_memory::DurableStore;
+use cognitive_policy::{PolicyConfig, PolicyEngine};
+
+pub struct ControllerService {
+    store: DurableStore,
+    policy: PolicyEngine,
+}
+
+impl ControllerService {
+    pub fn open(db_path: &Path, policy_config: PolicyConfig) -> Result<Self, ContractError> {
+        if let Some(root_parent) = policy_config.sandbox_root.parent() {
+            if !root_parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(root_parent)
+                    .map_err(|e| ContractError::Storage(format!("mkdir sandbox parent: {e}")))?;
+            }
+        }
+        std::fs::create_dir_all(&policy_config.sandbox_root)
+            .map_err(|e| ContractError::Storage(format!("mkdir sandbox root: {e}")))?;
+
+        let store = DurableStore::open(db_path)?;
+        let policy = PolicyEngine::new(policy_config);
+        Ok(Self { store, policy })
+    }
+
+    pub fn policy(&self) -> &PolicyEngine {
+        &self.policy
+    }
+
+    pub fn revoke_action(&mut self, action: ActionType) {
+        self.policy.revoke_action(action);
+    }
+
+    pub fn grant_action(&mut self, action: ActionType) {
+        self.policy.grant_action(action);
+    }
+
+    pub fn set_global_pause(
+        &mut self,
+        paused: bool,
+        reason: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), ContractError> {
+        self.store.set_global_pause(paused, reason, now_ms)
+    }
+
+    pub fn revoke_approval(
+        &mut self,
+        approval_id: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<(), ContractError> {
+        self.store.revoke_approval(approval_id, reason, now_ms)
+    }
+
+    pub fn submit_note_goal(
+        &mut self,
+        request_id: &str,
+        owner: &str,
+        scope: &str,
+        note_path: &Path,
+        now_ms: i64,
+    ) -> Result<GoalSummary, ContractError> {
+        let input_bytes = std::fs::read(note_path).map_err(|e| {
+            ContractError::Storage(format!("read note '{}': {e}", note_path.display()))
+        })?;
+        let req = SubmitGoalRequest {
+            request_id: request_id.to_string(),
+            owner: owner.to_string(),
+            scope: scope.to_string(),
+            goal_kind: "classify_note".to_string(),
+            input_ref: note_path.to_string_lossy().into_owned(),
+            input_bytes,
+            priority: 50,
+        };
+        self.store.submit_goal(&req, now_ms)
+    }
+
+    pub fn submit_goal_request(
+        &mut self,
+        req: &SubmitGoalRequest,
+        now_ms: i64,
+    ) -> Result<GoalSummary, ContractError> {
+        self.store.submit_goal(req, now_ms)
+    }
+
+    pub fn query_goal(&self, goal_id: &str) -> Result<GoalSummary, ContractError> {
+        self.store.get_goal_summary(goal_id)
+    }
+
+    pub fn claim_next_task(
+        &mut self,
+        worker_id: &str,
+        lease_duration_ms: i64,
+        now_ms: i64,
+    ) -> Result<Option<LeasedTask>, ContractError> {
+        self.store
+            .claim_next_task(worker_id, lease_duration_ms, now_ms)
+    }
+
+    pub fn expire_stale_leases(&mut self, now_ms: i64) -> Result<usize, ContractError> {
+        self.store.expire_stale_leases(now_ms)
+    }
+
+    pub fn heartbeat(
+        &mut self,
+        task_id: &str,
+        attempt_id: &str,
+        lease_generation: i64,
+        checkpoint: &str,
+        extend_ms: i64,
+        now_ms: i64,
+    ) -> Result<i64, ContractError> {
+        self.store.heartbeat(
+            task_id,
+            attempt_id,
+            lease_generation,
+            checkpoint,
+            extend_ms,
+            now_ms,
+        )
+    }
+
+    /// Evaluates proposal against deterministic System 0 policy. On denial or active global pause,
+    /// moves the task into `Blocked` with an operator-visible reason before returning the error.
+    pub fn authorize_action(
+        &mut self,
+        proposal: &ProposedAction,
+        now_ms: i64,
+    ) -> Result<IssuedApproval, ContractError> {
+        let pause_reason = self.store.global_pause_reason()?;
+        match self
+            .policy
+            .evaluate_proposal(pause_reason.as_deref(), proposal)
+        {
+            Ok(ttl_ms) => self.store.record_issued_approval(proposal, ttl_ms, now_ms),
+            Err(err) => {
+                let reason = err.to_string();
+                let _ = self.store.transition_task_terminal_or_blocked(
+                    &proposal.task_id,
+                    proposal.lease_generation,
+                    TaskStatus::Blocked,
+                    &reason,
+                    None,
+                    now_ms,
+                );
+                Err(err)
+            }
+        }
+    }
+
+    /// Revalidates approval, revocation, and global pause immediately prior to tool execution (§8.2).
+    pub fn revalidate_before_dispatch(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        approval_id: &str,
+        expected_action_digest: &str,
+        now_ms: i64,
+    ) -> Result<(), ContractError> {
+        match self.store.revalidate_and_consume_approval(
+            task_id,
+            lease_generation,
+            approval_id,
+            expected_action_digest,
+            now_ms,
+        ) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                if matches!(
+                    err,
+                    ContractError::GlobalPauseActive { .. } | ContractError::ApprovalInvalid { .. }
+                ) {
+                    let reason = err.to_string();
+                    let _ = self.store.transition_task_terminal_or_blocked(
+                        task_id,
+                        lease_generation,
+                        TaskStatus::Blocked,
+                        &reason,
+                        None,
+                        now_ms,
+                    );
+                }
+                Err(err)
+            }
+        }
+    }
+
+    pub fn complete_verified(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        evidence: &VerifiedEffectEvidence,
+        now_ms: i64,
+    ) -> Result<GoalSummary, ContractError> {
+        self.store
+            .complete_task_verified(task_id, lease_generation, evidence, now_ms)
+    }
+
+    pub fn report_malformed_inference(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<GoalSummary, ContractError> {
+        self.store.transition_task_terminal_or_blocked(
+            task_id,
+            lease_generation,
+            TaskStatus::Failed,
+            reason,
+            None,
+            now_ms,
+        )
+    }
+
+    pub fn report_ambiguous_effect(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        effect_key: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<GoalSummary, ContractError> {
+        self.store.transition_task_terminal_or_blocked(
+            task_id,
+            lease_generation,
+            TaskStatus::UnknownOutcome,
+            reason,
+            Some(effect_key),
+            now_ms,
+        )
+    }
+}
+
+impl ControllerEndpoint for ControllerService {
+    fn claim_next_task(
+        &mut self,
+        worker_id: &str,
+        lease_duration_ms: i64,
+        now_ms: i64,
+    ) -> Result<Option<LeasedTask>, ContractError> {
+        Self::claim_next_task(self, worker_id, lease_duration_ms, now_ms)
+    }
+
+    fn heartbeat(
+        &mut self,
+        task_id: &str,
+        attempt_id: &str,
+        lease_generation: i64,
+        checkpoint: &str,
+        extend_ms: i64,
+        now_ms: i64,
+    ) -> Result<i64, ContractError> {
+        Self::heartbeat(
+            self,
+            task_id,
+            attempt_id,
+            lease_generation,
+            checkpoint,
+            extend_ms,
+            now_ms,
+        )
+    }
+
+    fn authorize_action(
+        &mut self,
+        proposal: &ProposedAction,
+        now_ms: i64,
+    ) -> Result<IssuedApproval, ContractError> {
+        Self::authorize_action(self, proposal, now_ms)
+    }
+
+    fn revalidate_before_dispatch(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        approval_id: &str,
+        expected_action_digest: &str,
+        now_ms: i64,
+    ) -> Result<(), ContractError> {
+        Self::revalidate_before_dispatch(
+            self,
+            task_id,
+            lease_generation,
+            approval_id,
+            expected_action_digest,
+            now_ms,
+        )
+    }
+
+    fn complete_verified(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        evidence: &VerifiedEffectEvidence,
+        now_ms: i64,
+    ) -> Result<GoalSummary, ContractError> {
+        Self::complete_verified(self, task_id, lease_generation, evidence, now_ms)
+    }
+
+    fn report_malformed_inference(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<GoalSummary, ContractError> {
+        Self::report_malformed_inference(self, task_id, lease_generation, reason, now_ms)
+    }
+
+    fn report_ambiguous_effect(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        effect_key: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<GoalSummary, ContractError> {
+        Self::report_ambiguous_effect(self, task_id, lease_generation, effect_key, reason, now_ms)
+    }
+}
+
+impl ControllerHost for ControllerService {
+    fn submit_goal_request(
+        &mut self,
+        req: &SubmitGoalRequest,
+        now_ms: i64,
+    ) -> Result<GoalSummary, ContractError> {
+        Self::submit_goal_request(self, req, now_ms)
+    }
+
+    fn query_goal(&self, goal_id: &str) -> Result<GoalSummary, ContractError> {
+        Self::query_goal(self, goal_id)
+    }
+
+    fn set_global_pause(
+        &mut self,
+        paused: bool,
+        reason: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), ContractError> {
+        Self::set_global_pause(self, paused, reason, now_ms)
+    }
+}

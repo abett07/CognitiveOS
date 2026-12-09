@@ -1,0 +1,3 @@
+Synthetic Project Fixture: CognitiveOS Milestone Alpha
+1. Controller SQLite WAL storage stays pinned to the local ext4 root filesystem and never mounts across network shares or NTFS volumes.
+2. Workstation inference requests run with concurrency limit 1 on the local 6 GiB RTX 4050 adapter behind deterministic System 0 policy approval.

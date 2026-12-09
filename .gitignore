@@ -1,0 +1,14 @@
+/target/
+*.db
+*.db-wal
+*.db-shm
+*.gguf
+*.safetensors
+*.bin
+*.onnx
+.env
+.env.*
+/artifacts/
+/tmp/
+*-inventory.json
+*-inventory.txt

@@ -1,0 +1,1409 @@
+//! Single-writer SQLite WAL durable state, lease/approval/effect store, and §9 memory engine.
+
+use std::path::Path;
+
+use cognitive_contracts::{
+    sha256_hex, ContractError, GoalSummary, IssuedApproval, LeasedTask, ProposedAction,
+    SubmitGoalRequest, TaskStatus, VerifiedEffectEvidence,
+};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+const MIGRATION_0001: &str = include_str!("../../../migrations/0001_initial_durable_state.sql");
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryEntryInput {
+    pub record_id: String,
+    pub memory_class: String,
+    pub scope: String,
+    pub sensitivity: String,
+    pub source_kind: String,
+    pub source_ref: String,
+    pub statement: String,
+    pub confidence_bp: i64,
+    pub valid_from_ms: i64,
+    pub expires_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetrievedMemory {
+    pub record_id: String,
+    pub statement: String,
+    pub source_kind: String,
+    pub source_ref: String,
+    pub sensitivity: String,
+}
+
+pub struct DurableStore {
+    conn: Connection,
+    seq: u64,
+}
+
+impl DurableStore {
+    pub fn open(path: &Path) -> Result<Self, ContractError> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| ContractError::Storage(format!("mkdir db parent: {e}")))?;
+            }
+        }
+        let conn = Connection::open(path)
+            .map_err(|e| ContractError::Storage(format!("open sqlite '{}': {e}", path.display())))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = FULL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;",
+        )
+        .map_err(|e| ContractError::Storage(format!("sqlite pragmas: {e}")))?;
+        conn.execute_batch(MIGRATION_0001)
+            .map_err(|e| ContractError::Storage(format!("apply migration 0001: {e}")))?;
+
+        Ok(Self { conn, seq: 1 })
+    }
+
+    fn next_id(&mut self, prefix: &str, now_ms: i64, entropy: &str) -> String {
+        self.seq = self.seq.wrapping_add(1);
+        let raw = format!("{prefix}:{now_ms}:{}:{entropy}", self.seq);
+        let digest = sha256_hex(raw.as_bytes());
+        format!("{prefix}-{}", &digest[..16])
+    }
+
+    pub fn set_global_pause(
+        &mut self,
+        paused: bool,
+        reason: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), ContractError> {
+        self.conn
+            .execute(
+                "UPDATE system_control
+                 SET global_pause = ?1, pause_reason = ?2, updated_at_ms = ?3
+                 WHERE singleton_id = 1",
+                params![i32::from(paused), reason, now_ms],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn global_pause_reason(&self) -> Result<Option<String>, ContractError> {
+        let row: (i32, Option<String>) = self
+            .conn
+            .query_row(
+                "SELECT global_pause, pause_reason FROM system_control WHERE singleton_id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        if row.0 != 0 {
+            Ok(Some(
+                row.1
+                    .unwrap_or_else(|| "operator_emergency_pause".to_string()),
+            ))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Commits Goal + initial queued Task + TaskHistory + OutboxEvent in one transaction (§8.2).
+    /// Idempotent on identical `(request_id, canonical_request_sha256)`; rejects conflicting payloads.
+    pub fn submit_goal(
+        &mut self,
+        req: &SubmitGoalRequest,
+        now_ms: i64,
+    ) -> Result<GoalSummary, ContractError> {
+        let req_sha = req.canonical_request_sha256();
+        let input_sha = req.input_sha256();
+
+        if let Some((existing_goal_id, existing_req_sha)) = self
+            .conn
+            .query_row(
+                "SELECT goal_id, request_sha256 FROM goals WHERE request_id = ?1",
+                params![req.request_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(|e| ContractError::Storage(e.to_string()))?
+        {
+            if existing_req_sha == req_sha {
+                return self.get_goal_summary(&existing_goal_id);
+            }
+            return Err(ContractError::ConflictingRequestId {
+                request_id: req.request_id.clone(),
+            });
+        }
+
+        let goal_id = self.next_id("goal", now_ms, &req.request_id);
+        let task_id = self.next_id("task", now_ms, &goal_id);
+        let event_id = self.next_id("evt", now_ms, &task_id);
+        let corr_id = format!("corr-{goal_id}");
+
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "INSERT INTO goals (
+                goal_id, request_id, request_sha256, owner, scope, goal_kind,
+                input_ref, input_sha256, input_payload, priority, status, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'active', ?11, ?11)",
+            params![
+                goal_id,
+                req.request_id,
+                req_sha,
+                req.owner,
+                req.scope,
+                req.goal_kind,
+                req.input_ref,
+                input_sha,
+                req.input_bytes,
+                req.priority,
+                now_ms
+            ],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "INSERT INTO tasks (
+                task_id, goal_id, task_kind, scope, input_ref, input_sha256,
+                status, status_reason, version, attempt_count, max_attempts,
+                next_eligible_at_ms, lease_generation, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued', 'awaiting_worker_claim', 1, 0, 3, ?7, 0, ?7, ?7)",
+            params![
+                task_id,
+                goal_id,
+                req.goal_kind,
+                req.scope,
+                req.input_ref,
+                input_sha,
+                now_ms
+            ],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "INSERT INTO task_history (
+                task_id, from_status, to_status, lease_generation, reason, correlation_id, recorded_at_ms
+             ) VALUES (?1, NULL, 'queued', 0, 'goal_submitted', ?2, ?3)",
+            params![task_id, corr_id, now_ms],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        let outbox_payload = serde_json::json!({
+            "goal_id": goal_id,
+            "task_id": task_id,
+            "task_kind": req.goal_kind,
+            "scope": req.scope,
+        })
+        .to_string();
+
+        tx.execute(
+            "INSERT INTO outbox_events (
+                event_id, correlation_id, origin_transition, payload_json,
+                delivery_status, attempt_count, created_at_ms
+             ) VALUES (?1, ?2, 'None->queued', ?3, 'pending', 0, ?4)",
+            params![event_id, corr_id, outbox_payload, now_ms],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.commit()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        self.get_goal_summary(&goal_id)
+    }
+
+    /// Requeues tasks whose active worker lease expired without completion, preserving prior
+    /// effect records so the next worker reconciles before re-executing (§8.2).
+    pub fn expire_stale_leases(&mut self, now_ms: i64) -> Result<usize, ContractError> {
+        let stale: Vec<(String, String, i64)> = {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT task_id, status, lease_generation
+                     FROM tasks
+                     WHERE status IN ('leased', 'planning', 'awaiting_approval', 'executing', 'verifying')
+                       AND lease_deadline_ms IS NOT NULL
+                       AND lease_deadline_ms <= ?1",
+                )
+                .map_err(|e| ContractError::Storage(e.to_string()))?;
+            let rows = stmt
+                .query_map(params![now_ms], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .map_err(|e| ContractError::Storage(e.to_string()))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(|e| ContractError::Storage(e.to_string()))?);
+            }
+            out
+        };
+
+        if stale.is_empty() {
+            return Ok(0);
+        }
+
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        for (task_id, old_status, gen) in &stale {
+            tx.execute(
+                "UPDATE tasks
+                 SET status = 'retry_wait',
+                     status_reason = 'lease_expired_reconcile_required',
+                     active_attempt_id = NULL,
+                     lease_worker_id = NULL,
+                     lease_deadline_ms = NULL,
+                     version = version + 1,
+                     next_eligible_at_ms = ?1,
+                     updated_at_ms = ?1
+                 WHERE task_id = ?2 AND lease_generation = ?3",
+                params![now_ms, task_id, gen],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+            tx.execute(
+                "INSERT INTO task_history (
+                    task_id, from_status, to_status, lease_generation, reason, correlation_id, recorded_at_ms
+                 ) VALUES (?1, ?2, 'retry_wait', ?3, 'lease_expired', ?4, ?5)",
+                params![task_id, old_status, gen, format!("corr-expire-{task_id}-{gen}"), now_ms],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        }
+        tx.commit()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        Ok(stale.len())
+    }
+
+    /// Atomically claims the next eligible queued/retry_wait task and increments `lease_generation`.
+    pub fn claim_next_task(
+        &mut self,
+        worker_id: &str,
+        lease_duration_ms: i64,
+        now_ms: i64,
+    ) -> Result<Option<LeasedTask>, ContractError> {
+        if self.global_pause_reason()?.is_some() {
+            return Ok(None);
+        }
+
+        self.expire_stale_leases(now_ms)?;
+
+        let candidate: Option<(
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            Option<Vec<u8>>,
+            String,
+            i64,
+            i64,
+            i64,
+        )> = self
+            .conn
+            .query_row(
+                "SELECT t.task_id, t.goal_id, t.task_kind, t.scope, t.input_ref, t.input_sha256,
+                        g.input_payload, t.status, t.lease_generation, t.attempt_count, t.max_attempts
+                 FROM tasks t
+                 JOIN goals g ON g.goal_id = t.goal_id
+                 WHERE t.status IN ('queued', 'retry_wait')
+                   AND t.next_eligible_at_ms <= ?1
+                 ORDER BY t.next_eligible_at_ms ASC, t.created_at_ms ASC
+                 LIMIT 1",
+                params![now_ms],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                        r.get(9)?,
+                        r.get(10)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        let Some((
+            task_id,
+            goal_id,
+            task_kind,
+            scope,
+            input_ref,
+            input_sha256,
+            input_payload,
+            prev_status,
+            prev_gen,
+            attempt_count,
+            max_attempts,
+        )) = candidate
+        else {
+            return Ok(None);
+        };
+
+        if attempt_count >= max_attempts {
+            self.conn
+                .execute(
+                    "UPDATE tasks
+                     SET status = 'failed', status_reason = 'max_attempts_exhausted', updated_at_ms = ?1
+                     WHERE task_id = ?2",
+                    params![now_ms, task_id],
+                )
+                .map_err(|e| ContractError::Storage(e.to_string()))?;
+            return Ok(None);
+        }
+
+        let new_gen = prev_gen + 1;
+        let deadline_ms = now_ms + lease_duration_ms;
+        let attempt_id = self.next_id("att", now_ms, &format!("{task_id}:{new_gen}"));
+
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        let updated = tx
+            .execute(
+                "UPDATE tasks
+                 SET status = 'leased',
+                     status_reason = NULL,
+                     version = version + 1,
+                     attempt_count = attempt_count + 1,
+                     active_attempt_id = ?1,
+                     lease_generation = ?2,
+                     lease_worker_id = ?3,
+                     lease_deadline_ms = ?4,
+                     updated_at_ms = ?5
+                 WHERE task_id = ?6 AND lease_generation = ?7",
+                params![attempt_id, new_gen, worker_id, deadline_ms, now_ms, task_id, prev_gen],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        if updated != 1 {
+            return Ok(None);
+        }
+
+        tx.execute(
+            "INSERT INTO task_attempts (
+                attempt_id, task_id, worker_id, lease_generation,
+                leased_at_ms, deadline_ms, heartbeat_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?5)",
+            params![attempt_id, task_id, worker_id, new_gen, now_ms, deadline_ms],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "INSERT INTO task_history (
+                task_id, from_status, to_status, lease_generation, reason, correlation_id, recorded_at_ms
+             ) VALUES (?1, ?2, 'leased', ?3, ?4, ?5, ?6)",
+            params![
+                task_id,
+                prev_status,
+                new_gen,
+                format!("claimed_by:{worker_id}"),
+                format!("corr-lease-{attempt_id}"),
+                now_ms
+            ],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.commit()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        Ok(Some(LeasedTask {
+            attempt_id,
+            task_id,
+            goal_id,
+            task_kind,
+            scope,
+            input_ref,
+            input_sha256,
+            input_payload,
+            lease_generation: new_gen,
+            deadline_ms,
+        }))
+    }
+
+    fn verify_active_lease(
+        &self,
+        task_id: &str,
+        lease_generation: i64,
+        now_ms: i64,
+    ) -> Result<String, ContractError> {
+        let row: (String, i64, Option<i64>) = self
+            .conn
+            .query_row(
+                "SELECT status, lease_generation, lease_deadline_ms
+                 FROM tasks WHERE task_id = ?1",
+                params![task_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| ContractError::Storage(e.to_string()))?
+            .ok_or_else(|| ContractError::NotFound(format!("task '{task_id}'")))?;
+
+        if row.1 != lease_generation {
+            return Err(ContractError::StaleLeaseGeneration {
+                got: lease_generation,
+            });
+        }
+        if let Some(deadline) = row.2 {
+            if now_ms > deadline {
+                return Err(ContractError::LeaseExpired {
+                    deadline_ms: deadline,
+                    now_ms,
+                });
+            }
+        }
+        Ok(row.0)
+    }
+
+    pub fn heartbeat(
+        &mut self,
+        task_id: &str,
+        attempt_id: &str,
+        lease_generation: i64,
+        checkpoint: &str,
+        extend_ms: i64,
+        now_ms: i64,
+    ) -> Result<i64, ContractError> {
+        self.verify_active_lease(task_id, lease_generation, now_ms)?;
+        let new_deadline = now_ms + extend_ms;
+        self.conn
+            .execute(
+                "UPDATE tasks
+                 SET lease_deadline_ms = ?1, last_checkpoint = ?2, updated_at_ms = ?3
+                 WHERE task_id = ?4 AND lease_generation = ?5",
+                params![new_deadline, checkpoint, now_ms, task_id, lease_generation],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        self.conn
+            .execute(
+                "UPDATE task_attempts
+                 SET heartbeat_at_ms = ?1, deadline_ms = ?2, last_checkpoint = ?3
+                 WHERE attempt_id = ?4 AND lease_generation = ?5",
+                params![now_ms, new_deadline, checkpoint, attempt_id, lease_generation],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        Ok(new_deadline)
+    }
+
+    /// Records an immutable approval and durable `prepared` effect intent before execution (§8.2).
+    pub fn record_issued_approval(
+        &mut self,
+        proposal: &ProposedAction,
+        ttl_ms: i64,
+        now_ms: i64,
+    ) -> Result<IssuedApproval, ContractError> {
+        let prev_status =
+            self.verify_active_lease(&proposal.task_id, proposal.lease_generation, now_ms)?;
+        let digest = proposal.action_digest_sha256()?;
+        let args_json = proposal.normalized_args_json()?;
+        let effect_key = proposal.stable_effect_key();
+        let expires_at_ms = now_ms + ttl_ms;
+        let approval_id = self.next_id("appr", now_ms, &digest);
+
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "INSERT INTO approvals (
+                approval_id, task_id, action_type, schema_version, normalized_args_json,
+                target_ref, action_digest_sha256, scope, allowed_effects, consumed_effects,
+                issued_by, issued_at_ms, expires_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, 0, 'system0_policy', ?9, ?10)",
+            params![
+                approval_id,
+                proposal.task_id,
+                proposal.action_type.as_str(),
+                proposal.schema_version,
+                args_json,
+                proposal.target_path,
+                digest,
+                proposal.scope,
+                now_ms,
+                expires_at_ms
+            ],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        // Persist effect intent before execution; preserve existing row across retries if present.
+        tx.execute(
+            "INSERT INTO effects (
+                effect_key, task_id, approval_id, action_digest_sha256, state,
+                artifact_ref, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, 'prepared', ?5, ?6, ?6)
+             ON CONFLICT(effect_key) DO UPDATE SET
+                approval_id = excluded.approval_id,
+                updated_at_ms = excluded.updated_at_ms",
+            params![
+                effect_key,
+                proposal.task_id,
+                approval_id,
+                digest,
+                proposal.target_path,
+                now_ms
+            ],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "UPDATE tasks
+             SET status = 'executing', version = version + 1, updated_at_ms = ?1
+             WHERE task_id = ?2 AND lease_generation = ?3",
+            params![now_ms, proposal.task_id, proposal.lease_generation],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "INSERT INTO task_history (
+                task_id, from_status, to_status, lease_generation, reason, correlation_id, recorded_at_ms
+             ) VALUES (?1, ?2, 'executing', ?3, ?4, ?5, ?6)",
+            params![
+                proposal.task_id,
+                prev_status,
+                proposal.lease_generation,
+                format!("approved:{approval_id}"),
+                format!("corr-appr-{approval_id}"),
+                now_ms
+            ],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.commit()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        Ok(IssuedApproval {
+            approval_id,
+            task_id: proposal.task_id.clone(),
+            effect_key,
+            action_digest_sha256: digest,
+            target_ref: proposal.target_path.clone(),
+            expires_at_ms,
+        })
+    }
+
+    pub fn revoke_approval(
+        &mut self,
+        approval_id: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<(), ContractError> {
+        let updated = self
+            .conn
+            .execute(
+                "UPDATE approvals
+                 SET revoked_at_ms = ?1, revocation_reason = ?2
+                 WHERE approval_id = ?3",
+                params![now_ms, reason, approval_id],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        if updated == 0 {
+            return Err(ContractError::NotFound(format!("approval '{approval_id}'")));
+        }
+        Ok(())
+    }
+
+    /// Revalidates pause, lease generation, revocation, expiry, effect budget, and exact
+    /// immutable action digest immediately at the effect execution boundary (§8.2, §15).
+    pub fn revalidate_and_consume_approval(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        approval_id: &str,
+        expected_action_digest: &str,
+        now_ms: i64,
+    ) -> Result<(), ContractError> {
+        if let Some(reason) = self.global_pause_reason()? {
+            return Err(ContractError::GlobalPauseActive { reason });
+        }
+        self.verify_active_lease(task_id, lease_generation, now_ms)?;
+
+        let row: (String, i64, i64, i64, Option<i64>, Option<String>) = self
+            .conn
+            .query_row(
+                "SELECT action_digest_sha256, allowed_effects, consumed_effects,
+                        expires_at_ms, revoked_at_ms, revocation_reason
+                 FROM approvals
+                 WHERE approval_id = ?1 AND task_id = ?2",
+                params![approval_id, task_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| ContractError::Storage(e.to_string()))?
+            .ok_or_else(|| ContractError::ApprovalInvalid {
+                approval_id: approval_id.to_string(),
+                reason: "approval_not_found".to_string(),
+            })?;
+
+        if let Some(_revoked_at) = row.4 {
+            return Err(ContractError::ApprovalInvalid {
+                approval_id: approval_id.to_string(),
+                reason: row
+                    .5
+                    .unwrap_or_else(|| "revoked_before_dispatch".to_string()),
+            });
+        }
+        if now_ms > row.3 {
+            return Err(ContractError::ApprovalInvalid {
+                approval_id: approval_id.to_string(),
+                reason: "approval_expired".to_string(),
+            });
+        }
+        if row.0 != expected_action_digest {
+            return Err(ContractError::ApprovalInvalid {
+                approval_id: approval_id.to_string(),
+                reason: "immutable_action_digest_mismatch".to_string(),
+            });
+        }
+        if row.2 >= row.1 {
+            return Err(ContractError::ApprovalInvalid {
+                approval_id: approval_id.to_string(),
+                reason: "allowed_effect_budget_exhausted".to_string(),
+            });
+        }
+
+        self.conn
+            .execute(
+                "UPDATE approvals
+                 SET consumed_effects = consumed_effects + 1
+                 WHERE approval_id = ?1",
+                params![approval_id],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        Ok(())
+    }
+
+    pub fn complete_task_verified(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        evidence: &VerifiedEffectEvidence,
+        now_ms: i64,
+    ) -> Result<GoalSummary, ContractError> {
+        let prev_status = self.verify_active_lease(task_id, lease_generation, now_ms)?;
+        let goal_id: String = self
+            .conn
+            .query_row(
+                "SELECT goal_id FROM tasks WHERE task_id = ?1",
+                params![task_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        let effect_state = if evidence.adopted_from_prior_attempt {
+            "reconciled_adopted"
+        } else {
+            "verified"
+        };
+        let reason = if evidence.adopted_from_prior_attempt {
+            "reconciled_existing_verified_artifact"
+        } else {
+            "verified_artifact_digest"
+        };
+        let mem_id = self.next_id("mem", now_ms, &evidence.artifact_sha256);
+
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "UPDATE effects
+             SET state = ?1,
+                 artifact_ref = ?2,
+                 artifact_sha256 = ?3,
+                 verifier_version = ?4,
+                 observation_note = ?5,
+                 updated_at_ms = ?6
+             WHERE effect_key = ?7",
+            params![
+                effect_state,
+                evidence.artifact_path,
+                evidence.artifact_sha256,
+                evidence.verifier_version,
+                reason,
+                now_ms,
+                evidence.effect_key
+            ],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "UPDATE tasks
+             SET status = 'completed',
+                 status_reason = ?1,
+                 version = version + 1,
+                 lease_deadline_ms = NULL,
+                 result_category = ?2,
+                 result_artifact_ref = ?3,
+                 result_digest_sha256 = ?4,
+                 backend_id = ?5,
+                 updated_at_ms = ?6
+             WHERE task_id = ?7 AND lease_generation = ?8",
+            params![
+                reason,
+                evidence.category.as_str(),
+                evidence.artifact_path,
+                evidence.artifact_sha256,
+                evidence.backend_id,
+                now_ms,
+                task_id,
+                lease_generation
+            ],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "UPDATE goals SET status = 'completed', updated_at_ms = ?1 WHERE goal_id = ?2",
+            params![now_ms, goal_id],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "INSERT INTO task_history (
+                task_id, from_status, to_status, lease_generation, reason, correlation_id, recorded_at_ms
+             ) VALUES (?1, ?2, 'completed', ?3, ?4, ?5, ?6)",
+            params![
+                task_id,
+                prev_status,
+                lease_generation,
+                reason,
+                format!("corr-done-{task_id}"),
+                now_ms
+            ],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        // Record episodic memory with verified tool provenance (§9).
+        let statement = format!(
+            "Classified note for goal {} as '{}' (artifact digest {})",
+            goal_id,
+            evidence.category.as_str(),
+            evidence.artifact_sha256
+        );
+        tx.execute(
+            "INSERT INTO memory_records (
+                record_id, memory_class, scope, sensitivity, source_kind, source_ref,
+                statement, confidence_bp, valid_from_ms, expires_at_ms, superseded_by_id, created_at_ms
+             ) VALUES (?1, 'episodic', 'notes.local', 'personal', 'tool_verified', ?2, ?3, 10000, ?4, NULL, NULL, ?4)",
+            params![mem_id, evidence.artifact_path, statement, now_ms],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "INSERT INTO memory_fts (record_id, statement) VALUES (?1, ?2)",
+            params![mem_id, statement],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.commit()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        self.get_goal_summary(&goal_id)
+    }
+
+    pub fn transition_task_terminal_or_blocked(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        new_status: TaskStatus,
+        reason: &str,
+        effect_key_if_ambiguous: Option<&str>,
+        now_ms: i64,
+    ) -> Result<GoalSummary, ContractError> {
+        let prev_status = self.verify_active_lease(task_id, lease_generation, now_ms)?;
+        let goal_id: String = self
+            .conn
+            .query_row(
+                "SELECT goal_id FROM tasks WHERE task_id = ?1",
+                params![task_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        let goal_status = match new_status {
+            TaskStatus::Failed => "failed",
+            TaskStatus::Blocked | TaskStatus::UnknownOutcome => "suspended",
+            _ => "active",
+        };
+
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        if let Some(effect_key) = effect_key_if_ambiguous {
+            tx.execute(
+                "UPDATE effects
+                 SET state = 'ambiguous_suspended', observation_note = ?1, updated_at_ms = ?2
+                 WHERE effect_key = ?3",
+                params![reason, now_ms, effect_key],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        }
+
+        tx.execute(
+            "UPDATE tasks
+             SET status = ?1,
+                 status_reason = ?2,
+                 version = version + 1,
+                 lease_deadline_ms = NULL,
+                 updated_at_ms = ?3
+             WHERE task_id = ?4 AND lease_generation = ?5",
+            params![new_status.as_str(), reason, now_ms, task_id, lease_generation],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "UPDATE goals SET status = ?1, updated_at_ms = ?2 WHERE goal_id = ?3",
+            params![goal_status, now_ms, goal_id],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "INSERT INTO task_history (
+                task_id, from_status, to_status, lease_generation, reason, correlation_id, recorded_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                task_id,
+                prev_status,
+                new_status.as_str(),
+                lease_generation,
+                reason,
+                format!("corr-term-{task_id}"),
+                now_ms
+            ],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.commit()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        self.get_goal_summary(&goal_id)
+    }
+
+    pub fn get_goal_summary(&self, goal_id: &str) -> Result<GoalSummary, ContractError> {
+        self.conn
+            .query_row(
+                "SELECT g.goal_id, t.task_id, g.request_id, g.scope, g.input_ref, g.input_sha256,
+                        g.status, t.status, t.status_reason, t.result_category,
+                        t.result_artifact_ref, t.result_digest_sha256, t.backend_id,
+                        t.lease_generation, t.attempt_count
+                 FROM goals g
+                 JOIN tasks t ON t.goal_id = g.goal_id
+                 WHERE g.goal_id = ?1",
+                params![goal_id],
+                |r| {
+                    let raw_status: String = r.get(7)?;
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        raw_status,
+                        r.get::<_, Option<String>>(8)?,
+                        r.get::<_, Option<String>>(9)?,
+                        r.get::<_, Option<String>>(10)?,
+                        r.get::<_, Option<String>>(11)?,
+                        r.get::<_, Option<String>>(12)?,
+                        r.get::<_, i64>(13)?,
+                        r.get::<_, i64>(14)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| ContractError::Storage(e.to_string()))?
+            .ok_or_else(|| ContractError::NotFound(format!("goal '{goal_id}'")))
+            .and_then(|row| {
+                Ok(GoalSummary {
+                    goal_id: row.0,
+                    task_id: row.1,
+                    request_id: row.2,
+                    scope: row.3,
+                    input_ref: row.4,
+                    input_sha256: row.5,
+                    goal_status: row.6,
+                    task_status: TaskStatus::parse(&row.7)?,
+                    status_reason: row.8,
+                    category: row.9,
+                    result_artifact_ref: row.10,
+                    result_digest_sha256: row.11,
+                    backend_id: row.12,
+                    lease_generation: row.13,
+                    attempt_count: row.14,
+                })
+            })
+    }
+
+    // --- §9 & §9.1 Persistent Memory, Supersession, Derivation Graph & Deletion ---
+
+    pub fn insert_memory(
+        &mut self,
+        entry: &MemoryEntryInput,
+        now_ms: i64,
+    ) -> Result<(), ContractError> {
+        if entry.source_kind == "untrusted_external" && entry.memory_class == "procedural" {
+            return Err(ContractError::PolicyDenied {
+                reason: "untrusted_external content cannot create standing procedural instructions"
+                    .to_string(),
+            });
+        }
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO memory_records (
+                record_id, memory_class, scope, sensitivity, source_kind, source_ref,
+                statement, confidence_bp, valid_from_ms, expires_at_ms, superseded_by_id, created_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)",
+            params![
+                entry.record_id,
+                entry.memory_class,
+                entry.scope,
+                entry.sensitivity,
+                entry.source_kind,
+                entry.source_ref,
+                entry.statement,
+                entry.confidence_bp,
+                entry.valid_from_ms,
+                entry.expires_at_ms,
+                now_ms
+            ],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO memory_fts (record_id, statement) VALUES (?1, ?2)",
+            params![entry.record_id, entry.statement],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn link_derivation(
+        &mut self,
+        parent_record_id: &str,
+        derived_kind: &str,
+        derived_ref: &str,
+        now_ms: i64,
+    ) -> Result<(), ContractError> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO memory_derivations (
+                    parent_record_id, derived_kind, derived_ref, created_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4)",
+                params![parent_record_id, derived_kind, derived_ref, now_ms],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Supersedes an older fact with an owner-confirmed correction while preserving audit history (§9.1).
+    pub fn supersede_memory(
+        &mut self,
+        old_record_id: &str,
+        correction: &MemoryEntryInput,
+        now_ms: i64,
+    ) -> Result<(), ContractError> {
+        self.insert_memory(correction, now_ms)?;
+        let updated = self
+            .conn
+            .execute(
+                "UPDATE memory_records SET superseded_by_id = ?1 WHERE record_id = ?2",
+                params![correction.record_id, old_record_id],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        if updated == 0 {
+            return Err(ContractError::NotFound(format!(
+                "memory_record '{old_record_id}'"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Filters by requesting scope, sensitivity allowance, validity window, and supersession
+    /// BEFORE returning ranked FTS5 results (§9.1).
+    pub fn search_memory_scoped(
+        &self,
+        fts_query: &str,
+        allowed_scopes: &[&str],
+        allow_private_career: bool,
+        now_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<RetrievedMemory>, ContractError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT m.record_id, m.statement, m.source_kind, m.source_ref, m.sensitivity, m.scope
+                 FROM memory_fts f
+                 JOIN memory_records m ON m.record_id = f.record_id
+                 WHERE memory_fts MATCH ?1
+                   AND m.superseded_by_id IS NULL
+                   AND m.valid_from_ms <= ?2
+                   AND (m.expires_at_ms IS NULL OR m.expires_at_ms > ?2)
+                 ORDER BY bm25(memory_fts) ASC
+                 LIMIT ?3",
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        let rows = stmt
+            .query_map(params![fts_query, now_ms, limit as i64 * 4], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            })
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        let mut results = Vec::new();
+        for row in rows {
+            let (record_id, statement, source_kind, source_ref, sensitivity, scope) =
+                row.map_err(|e| ContractError::Storage(e.to_string()))?;
+            if !allowed_scopes.contains(&scope.as_str()) {
+                continue;
+            }
+            if sensitivity == "private_career" && !allow_private_career {
+                continue;
+            }
+            results.push(RetrievedMemory {
+                record_id,
+                statement,
+                source_kind,
+                source_ref,
+                sensitivity,
+            });
+            if results.len() >= limit {
+                break;
+            }
+        }
+        Ok(results)
+    }
+
+    /// Deletes a memory record, its FTS5 entries, and derived records/artifacts, recording an
+    /// opaque tombstone so restored backups purge deleted items before enabling retrieval (§9.1).
+    pub fn delete_memory_cascade(
+        &mut self,
+        record_id: &str,
+        reason_code: &str,
+        now_ms: i64,
+    ) -> Result<Vec<String>, ContractError> {
+        let mut to_purge = vec![record_id.to_string()];
+        let mut artifact_paths = Vec::new();
+        let mut idx = 0;
+
+        while idx < to_purge.len() {
+            let current = to_purge[idx].clone();
+            idx += 1;
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT derived_kind, derived_ref
+                     FROM memory_derivations
+                     WHERE parent_record_id = ?1",
+                )
+                .map_err(|e| ContractError::Storage(e.to_string()))?;
+            let edges: Vec<(String, String)> = stmt
+                .query_map(params![current], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| ContractError::Storage(e.to_string()))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+            for (kind, target) in edges {
+                if kind == "memory_record" && !to_purge.contains(&target) {
+                    to_purge.push(target);
+                } else if kind == "artifact_file" {
+                    artifact_paths.push(target);
+                }
+            }
+        }
+
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        for id in to_purge.iter().rev() {
+            tx.execute(
+                "UPDATE memory_records SET superseded_by_id = NULL WHERE superseded_by_id = ?1",
+                params![id],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+            tx.execute(
+                "DELETE FROM memory_fts WHERE record_id = ?1",
+                params![id],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+            tx.execute(
+                "DELETE FROM memory_derivations WHERE parent_record_id = ?1 OR (derived_kind = 'memory_record' AND derived_ref = ?1)",
+                params![id],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+            tx.execute(
+                "DELETE FROM memory_records WHERE record_id = ?1",
+                params![id],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+            tx.execute(
+                "INSERT OR REPLACE INTO deletion_tombstones (
+                    record_id, record_id_sha256, deleted_at_ms, reason_code
+                 ) VALUES (?1, ?2, ?3, ?4)",
+                params![id, sha256_hex(id.as_bytes()), now_ms, reason_code],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        }
+
+        tx.commit()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        for path in &artifact_paths {
+            let _ = std::fs::remove_file(path);
+        }
+
+        Ok(to_purge)
+    }
+
+    pub fn export_tombstones(&self) -> Result<Vec<(String, String)>, ContractError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT record_id, reason_code FROM deletion_tombstones")
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| ContractError::Storage(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        Ok(rows)
+    }
+
+    /// Replays retained deletion tombstones onto a restored older backup snapshot before retrieval.
+    pub fn apply_retained_tombstones(
+        &mut self,
+        tombstones: &[(String, String)],
+        now_ms: i64,
+    ) -> Result<usize, ContractError> {
+        let mut purged = 0;
+        for (record_id, reason) in tombstones {
+            purged += self
+                .delete_memory_cascade(record_id, reason, now_ms)?
+                .len();
+        }
+        Ok(purged)
+    }
+
+    pub fn backup_to_file(&self, dest: &Path) -> Result<(), ContractError> {
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| ContractError::Storage(format!("mkdir backup dir: {e}")))?;
+        }
+        let mut dst_conn = Connection::open(dest)
+            .map_err(|e| ContractError::Storage(format!("open backup dest: {e}")))?;
+        let backup = rusqlite::backup::Backup::new(&self.conn, &mut dst_conn)
+            .map_err(|e| ContractError::Storage(format!("init sqlite backup: {e}")))?;
+        backup
+            .run_to_completion(64, std::time::Duration::from_millis(5), None)
+            .map_err(|e| ContractError::Storage(format!("run sqlite backup: {e}")))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    /// §9.1 Retrieval, conflicting-fact correction, scope isolation, expiry, and backup deletion replay.
+    #[test]
+    fn memory_retrieval_correction_scope_and_backup_deletion_acceptance() {
+        let tmp = TempDir::new().expect("tempdir");
+        let db_path = tmp.path().join("controller.db");
+        let backup_path = tmp.path().join("backup-before-delete.db");
+        let derived_file = tmp.path().join("derived-career-summary.txt");
+        std::fs::write(&derived_file, "derived summary").expect("write derived");
+
+        let mut store = DurableStore::open(&db_path).expect("open store");
+
+        // 1. Two conflicting facts + owner correction superseding the old one
+        store
+            .insert_memory(
+                &MemoryEntryInput {
+                    record_id: "fact-city-old".into(),
+                    memory_class: "semantic".into(),
+                    scope: "profile.general".into(),
+                    sensitivity: "personal".into(),
+                    source_kind: "model_inferred".into(),
+                    source_ref: "chat:2026-01".into(),
+                    statement: "Preferred work arrangement is full relocation to Austin".into(),
+                    confidence_bp: 6500,
+                    valid_from_ms: 1_000,
+                    expires_at_ms: None,
+                },
+                1_000,
+            )
+            .unwrap();
+
+        store
+            .supersede_memory(
+                "fact-city-old",
+                &MemoryEntryInput {
+                    record_id: "fact-city-corrected".into(),
+                    memory_class: "semantic".into(),
+                    scope: "profile.general".into(),
+                    sensitivity: "personal".into(),
+                    source_kind: "owner_confirmed".into(),
+                    source_ref: "correction:2026-12".into(),
+                    statement: "Preferred work arrangement is remote or Chicago hybrid".into(),
+                    confidence_bp: 10_000,
+                    valid_from_ms: 2_000,
+                    expires_at_ms: None,
+                },
+                2_000,
+            )
+            .unwrap();
+
+        // 2. Private career record + derived summary record + derived file
+        store
+            .insert_memory(
+                &MemoryEntryInput {
+                    record_id: "career-comp-1".into(),
+                    memory_class: "semantic".into(),
+                    scope: "career.private".into(),
+                    sensitivity: "private_career".into(),
+                    source_kind: "owner_confirmed".into(),
+                    source_ref: "profile:compensation".into(),
+                    statement: "Target base compensation band for Rust systems roles".into(),
+                    confidence_bp: 10_000,
+                    valid_from_ms: 1_000,
+                    expires_at_ms: None,
+                },
+                2_100,
+            )
+            .unwrap();
+        store
+            .insert_memory(
+                &MemoryEntryInput {
+                    record_id: "career-comp-summary".into(),
+                    memory_class: "semantic".into(),
+                    scope: "career.private".into(),
+                    sensitivity: "private_career".into(),
+                    source_kind: "model_inferred".into(),
+                    source_ref: "derive:career-comp-1".into(),
+                    statement: "Derived summary of Rust systems compensation band".into(),
+                    confidence_bp: 9000,
+                    valid_from_ms: 2_100,
+                    expires_at_ms: None,
+                },
+                2_100,
+            )
+            .unwrap();
+        store
+            .link_derivation("career-comp-1", "memory_record", "career-comp-summary", 2_100)
+            .unwrap();
+        store
+            .link_derivation(
+                "career-comp-1",
+                "artifact_file",
+                &derived_file.to_string_lossy(),
+                2_100,
+            )
+            .unwrap();
+
+        // 3. Expired commitment
+        store
+            .insert_memory(
+                &MemoryEntryInput {
+                    record_id: "commit-expired".into(),
+                    memory_class: "prospective".into(),
+                    scope: "profile.general".into(),
+                    sensitivity: "personal".into(),
+                    source_kind: "owner_confirmed".into(),
+                    source_ref: "reminder:old".into(),
+                    statement: "Submit Q1 systems benchmark arrangement draft".into(),
+                    confidence_bp: 10_000,
+                    valid_from_ms: 1_000,
+                    expires_at_ms: Some(3_000),
+                },
+                1_000,
+            )
+            .unwrap();
+
+        // Take consistent SQLite online backup BEFORE deletion
+        store.backup_to_file(&backup_path).unwrap();
+
+        // Query A: Superseded fact and expired commitment excluded; corrected fact returned with provenance
+        let hits = store
+            .search_memory_scoped("arrangement", &["profile.general"], false, 5_000, 10)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].record_id, "fact-city-corrected");
+        assert_eq!(hits[0].source_ref, "correction:2026-12");
+
+        // Query B: Private career record blocked when career scope / sensitivity not granted
+        let unauthorized = store
+            .search_memory_scoped("compensation", &["profile.general"], false, 5_000, 10)
+            .unwrap();
+        assert!(unauthorized.is_empty());
+
+        let authorized = store
+            .search_memory_scoped(
+                "compensation",
+                &["profile.general", "career.private"],
+                true,
+                5_000,
+                10,
+            )
+            .unwrap();
+        assert_eq!(authorized.len(), 2);
+
+        // Cascading deletion removes parent, derived summary, FTS entries, and derived artifact file
+        store
+            .delete_memory_cascade("career-comp-1", "owner_delete_request", 6_000)
+            .unwrap();
+        assert!(!derived_file.exists());
+        let post_delete = store
+            .search_memory_scoped("compensation", &["career.private"], true, 6_001, 10)
+            .unwrap();
+        assert!(post_delete.is_empty());
+
+        // Restore older backup to isolated path and replay tombstones before retrieval
+        let tombstones = store.export_tombstones().unwrap();
+        let mut restored = DurableStore::open(&backup_path).unwrap();
+        restored
+            .apply_retained_tombstones(&tombstones, 7_000)
+            .unwrap();
+        let restored_hits = restored
+            .search_memory_scoped("compensation", &["career.private"], true, 7_001, 10)
+            .unwrap();
+        assert!(restored_hits.is_empty());
+    }
+}
