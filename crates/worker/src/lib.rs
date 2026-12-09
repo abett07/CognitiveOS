@@ -1,10 +1,12 @@
 //! Workstation worker executing leased tasks across isolated inference and sandboxed tools.
 //! Operates identically over in-process `ControllerService` or remote `RemoteControllerClient`.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use cognitive_cognition::{
     assess_task,
+    skill_acquisition::{SkillAcquisitionRegistry, SkillLifecycleState},
     symbolic_planner::{
         plan_goap_astar, validate_deterministic_plan, DeterministicPlan, GoapPlanRequest,
         SymbolicKnowledgeBase, TypedAction,
@@ -18,7 +20,12 @@ use cognitive_contracts::{
 };
 use cognitive_inference::{classify_note_bounded, InferenceBackend, TokenUsage, ValidatedClassification};
 use cognitive_policy::{PolicyConfig, PolicyEngine};
-use cognitive_tools::{ExecutionFault, WriteClassificationArtifactTool};
+use cognitive_tools::{
+    asda_vertical_slice::{
+        build_valid_xlsx_from_rows, extract_pipe_or_csv_table, verify_xlsx_with_def004,
+    },
+    ExecutionFault, WriteClassificationArtifactTool,
+};
 use serde::{Deserialize, Serialize};
 
 /// An owner-approved, exact-digest-verified deterministic skill loaded from `evolution_candidates`
@@ -127,6 +134,19 @@ pub struct GoapRuntimeOutcome {
     pub backend_id: String,
     pub llm_tokens_used: u64,
     pub llm_calls: usize,
+}
+
+/// Outcome of executing an active, verified offline ASDA acquired skill in `WorkerRuntime` (`§9`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AsdaRuntimeExecutionOutcome {
+    pub capability_name: String,
+    pub version: String,
+    pub skill_digest_sha256: String,
+    pub backend_id: String,
+    pub output_bytes: Vec<u8>,
+    pub verified_cells: usize,
+    pub llm_calls: usize,
+    pub llm_tokens_used: u64,
 }
 
 /// Structured output returned by a real local-model `DRM-04` Deep Dream worker call.
@@ -287,6 +307,7 @@ pub struct WorkerRuntime<'a> {
     active_skill: Option<ActiveLearnedSkill>,
     active_prompt: Option<ActiveLearnedPrompt>,
     classical_classifier: Option<NaiveBayesTextClassifier>,
+    asda_registry: Option<SkillAcquisitionRegistry>,
     meta_self_model: Option<CognitiveSelfModel>,
     meta_budget: CognitiveBudget,
 }
@@ -301,6 +322,7 @@ impl<'a> WorkerRuntime<'a> {
             active_skill: None,
             active_prompt: None,
             classical_classifier: None,
+            asda_registry: None,
             meta_self_model: None,
             meta_budget: CognitiveBudget::default(),
         }
@@ -330,6 +352,13 @@ impl<'a> WorkerRuntime<'a> {
     /// (abstained) notes automatically to the Level 4/5 LLM backend.
     pub fn with_classical_classifier(mut self, clf: Option<NaiveBayesTextClassifier>) -> Self {
         self.classical_classifier = clf;
+        self
+    }
+
+    /// Attaches a persisted `SkillAcquisitionRegistry` (`§9`) so `WorkerRuntime` can
+    /// dispatch active, independently verified offline ASDA skills with zero LLM calls.
+    pub fn with_asda_registry(mut self, registry: SkillAcquisitionRegistry) -> Self {
+        self.asda_registry = Some(registry);
         self
     }
 
@@ -806,5 +835,95 @@ impl<'a> WorkerRuntime<'a> {
             llm_tokens_used: 0,
             llm_calls: 0,
         })
+    }
+
+    /// Executes an active, independently verified offline ASDA skill directly inside
+    /// `WorkerRuntime` (`§9`) with zero LLM calls and strict permission verification.
+    ///
+    /// Fails closed with `ContractError::PolicyDenied` if:
+    /// - No registry is attached or `capability_name` is missing, suspended, or revoked.
+    /// - The active skill is not in `Active` state or not independently verified.
+    /// - Any permission in `declared_permissions` is absent from `granted_permissions`
+    ///   (declared permissions are requests, never authorization).
+    pub fn execute_acquired_offline_skill(
+        &self,
+        capability_name: &str,
+        task_id: &str,
+        input_report: &str,
+        granted_permissions: &BTreeSet<String>,
+    ) -> Result<AsdaRuntimeExecutionOutcome, ContractError> {
+        let registry = self.asda_registry.as_ref().ok_or_else(|| {
+            ContractError::PolicyDenied {
+                reason: format!("asda_registry_not_attached:{capability_name}"),
+            }
+        })?;
+
+        let skill = registry
+            .active_skill(capability_name)
+            .ok_or_else(|| ContractError::PolicyDenied {
+                reason: format!("asda_skill_not_active:{capability_name}"),
+            })?;
+
+        if skill.state != SkillLifecycleState::Active || !skill.independent_eval_passed {
+            return Err(ContractError::PolicyDenied {
+                reason: format!(
+                    "asda_skill_not_verified_active:{capability_name}:{:?}",
+                    skill.state
+                ),
+            });
+        }
+
+        for required_perm in &skill.declared_permissions {
+            if !granted_permissions.contains(required_perm) {
+                return Err(ContractError::PolicyDenied {
+                    reason: format!(
+                        "asda_skill_missing_permission:{capability_name}:{required_perm}"
+                    ),
+                });
+            }
+        }
+
+        let short_digest =
+            &skill.artifact_digest_sha256[..12.min(skill.artifact_digest_sha256.len())];
+        let backend_id = format!(
+            "asda_skill:{}:{}:{}",
+            skill.capability_name, skill.version, short_digest
+        );
+
+        match capability_name {
+            "table_to_xlsx_extractor" => {
+                let rows = extract_pipe_or_csv_table(input_report)?;
+                let provenance = format!(
+                    "task:{task_id}|skill:{}:{}",
+                    skill.capability_name, skill.version
+                );
+                let output_bytes =
+                    build_valid_xlsx_from_rows("ExtractedTable", &provenance, &rows)?;
+                let mut expected_substrings = vec![provenance.as_str()];
+                if let Some(first_cell) = rows
+                    .first()
+                    .and_then(|r| r.first())
+                    .map(|s| s.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    expected_substrings.push(first_cell);
+                }
+                let report = verify_xlsx_with_def004(&output_bytes, &expected_substrings)?;
+
+                Ok(AsdaRuntimeExecutionOutcome {
+                    capability_name: skill.capability_name.clone(),
+                    version: skill.version.clone(),
+                    skill_digest_sha256: skill.artifact_digest_sha256.clone(),
+                    backend_id,
+                    output_bytes,
+                    verified_cells: report.recovered_cell_count,
+                    llm_calls: 0,
+                    llm_tokens_used: 0,
+                })
+            }
+            other => Err(ContractError::PolicyDenied {
+                reason: format!("asda_skill_runtime_unsupported:{other}"),
+            }),
+        }
     }
 }

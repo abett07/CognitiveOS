@@ -1,5 +1,6 @@
 //! Single-writer SQLite WAL durable state, lease/approval/effect store, and §9 memory engine.
 
+pub mod asda_store;
 pub mod automation;
 pub mod budgets;
 pub mod career_ops;

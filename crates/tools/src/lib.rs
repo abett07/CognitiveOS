@@ -4,6 +4,7 @@ pub mod asda_vertical_slice;
 pub mod browser_skill_acquisition;
 pub mod multimodal;
 pub mod obsidian_bridge;
+pub mod public_research;
 pub use multimodal::{
     analyze_csv_numeric_column, answer_from_document_sections, generate_validated_csv,
     generate_validated_markdown_report, parse_bounded_text_document, DocumentAnswer,

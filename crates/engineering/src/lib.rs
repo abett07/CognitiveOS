@@ -5,6 +5,7 @@
 //! with `--unshare-net` and `--clearenv` (zero host secrets, zero network, zero host `$HOME`),
 //! captures a canonical reviewable unified diff with SHA-256 digest, and cleans up on drop.
 
+pub mod adaptive_repair;
 pub mod self_rewrite;
 pub mod staged_upgrade;
 

@@ -4,6 +4,24 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Genuine Public-Internet HTTPS Research, Isolated Chromium, Durable SQLite ASDA & Adaptive `9B` Compiler-Guided Repair — T-156..T-160 (2026-12-09)
+
+- **1. Honest Audit (`docs/reports/asda-runtime-integration-audit.md`):** Reevaluated `ASDA0`–`ASDA11` at `1f0ab43`, separating standalone/mock tests from live public HTTPS, durable SQLite, and `WorkerRuntime` integration.
+- **2. Real Public HTTPS, Isolated Chromium & Independent Python OOXML Verifier (`crates/tools/src/public_research.rs`, `tests/asda_public_https_and_verifier.rs` `3/3`):**
+  - `fetch_public_https_pinned`: enforces `https://` only, `--max-redirs 0`, DNS pre-resolution with `is_forbidden_ip` SSRF/Tailscale guard pinned via `--connect-to` (defeating DNS rebinding while preserving OpenSSL TLS validation), zero cookies/credentials.
+  - `fetch_isolated_chromium_dom`: runs headless Chromium with ephemeral `--user-data-dir` (zero personal cookies/storage, auto-deleted on drop).
+  - `verify_xlsx_independently_with_python`: independent Python stdlib `zipfile` + `xml.etree.ElementTree` OOXML `.xlsx` verifier (Unicode, numbers, provenance).
+- **3. Live Public-Internet Discovery Experiment (`examples/bench_asda6_live_public_discovery.rs`, `docs/benchmarks/asda6-live-public-pdf-xlsx-discovery.md`, `var/audit-evolution/asda6-live-public-discovery.json`):**
+  - Live HTTPS `crates.io` (`151.101.66.137`, `200`, `pdfsink-rs` etc.) + `api.github.com` (`140.82.113.5`, `200`) + isolated Chromium `example.com` (`172.66.147.243`, `isolated_profile_used=true`).
+  - Built & independently verified 2-page PDF (`pdftotext`) -> XLSX via Python OOXML (`11` cells, both primary & unseen offline after SQLite restart, `0` LLM calls, `0 MiB` VRAM).
+- **4. Durable SQLite ASDA & `WorkerRuntime` Reuse (`crates/memory/src/asda_store.rs`, `crates/worker/src/lib.rs`, `tests/asda_durable_sqlite_and_worker_reuse.rs` `1/1`):**
+  - Persists `SkillAcquisitionRegistry` & `CapabilityGapRecord` in SQLite (keeping `schema_version = 15`), verified across real `drop` + `DurableStore::open` restart and `WorkerRuntime::execute_acquired_offline_skill` (`0` LLM calls, revocation blocks execution).
+- **5. Adaptive `9B` Compiler-Guided Self-Rewrite (`crates/engineering/src/adaptive_repair.rs`, `tests/asda12_failure_classification.rs` `10/10`, `docs/benchmarks/asda12-adaptive-9b-compiler-guided-repair.md`, `var/audit-evolution/asda12-adaptive-9b-repair.json`):**
+  - 3-attempt `1024`-token loop on isolated CPU-only `9B` (`18084`, `0 MiB` VRAM, cleanly stopped): eliminated `ASDA7` truncation (`finish_reason="stop"` on all 3 attempts), accurately classified `E0502`/`E0308` borrow-checker oscillation as `compilation_failure` (`fabricated_claim_detected=false`, `auto_activated=false`, main repo untouched).
+- **Verification:** `just check && just test-all` PASS (`0` failures); all 4 live workstation services `active`.
+
+---
+
 ## Parallel `ASDA9` Curriculum & Expanded Obsidian Export + `ASDA11` Security & Recovery Qualification — T-154..T-155 (2026-12-09)
 
 - **1. `ASDA9` Bounded Self-Education Curriculum & Expanded Obsidian Export (`crates/cognition/src/curriculum.rs`, `crates/cli/src/main.rs`, `tests/asda9_curriculum_and_obsidian.rs` `3/3`):**
