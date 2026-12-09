@@ -4,6 +4,18 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Latest verified slices — T-026 & T-027 (Increment A Security, Admission & Scheduling)
+
+- **`T-026` Owner Session Lifecycle & Dashboard Browser Security (`SEC-01`, `SEC-04`):**
+  - Added `OwnerSessionStore` + `POST /v1/auth/session`, `GET /v1/auth/session`, and `POST /v1/auth/logout` in `crates/api/src/lib.rs` issuing `HttpOnly; SameSite=Strict` cookies with expiry validation, immediate logout revocation, and 5-attempt failed-login lockout (`HTTP 429`).
+  - Added `dashboard_security_middleware` on `/dashboard*`: injects `Content-Security-Policy` (`default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`, and rejects cross-site / hostile-`Origin` / hostile-`Referer` POST mutations with `HTTP 403`.
+- **`T-027` Clock Health, Resource Admission, Epistemic Gate & Bounded Priority Aging (`SEC-11`, `SEC-12`, `COG-14`, `AGT-11`):**
+  - Added `check_clock_health`, `evaluate_admission`, `EpistemicStatus`, `ClaimProposal`, and `gate_durable_fact_promotion` in `crates/cognition/src/safety.rs`.
+  - Updated `DurableStore::claim_next_task` (`crates/memory/src/lib.rs`) to order by bounded priority aging (`priority + MIN(50, MAX(0, age_minutes))`), preventing starvation while keeping interactive `priority >= 80` work ahead of background tasks.
+- **Verification (`[Host: Ubuntu 26.04.1 Workstation]`):**
+  - `cargo test --workspace --offline`: **exit 0 (`54 passed; 0 failed`, 0 warnings)** including `security_and_admission` (`3 passed`).
+  - `cargo check --workspace --all-targets --offline` & `git diff --check`: **exit 0**.
+
 ## Latest verified slices — Addendum Merge + T-024 & T-025 (Increment A Foundation)
 
 - **Specification Merge (`CognitiveOS_v3_Coding_Agent_Master_Prompt (1).md`):**
@@ -139,9 +151,9 @@ All executed on `[Host: Ubuntu 26.04.1 Workstation]` after final edits:
 - **Branch / last commit:** `main` @ `e23fcf1`; current `T-007` fix + `T-012`/`T-013`/`T-014` work is in the working tree awaiting owner review/commit or next slice.
 - **Running jobs:** `0` background tasks; `0` running `llama-server`, `cargo`, `cognitive-*`, or `cogctl` processes.
 - **Next unblocked / owner-gated steps:**
-  1. **Increment A Remaining P0s (`T-026+`)**: Implement `SEC-01`/`SEC-04` (dashboard auth session, CSRF/origin/CSP) and `SEC-11`/`SEC-12` (clock drift & resource admission control).
-  2. **Phase 12 Release Artifacts & Soak**: Generate SBOM/license report, consolidated benchmarks/limitations report, and 24-hour Pi soak log from active services.
+  1. **Increment A / Phase 12 Operational Docs (`T-028`)**: Encryption-key rotation & lost-controller replacement runbooks/drills (`SEC-03`/`SEC-09`), SBOM/dependency audit, and consolidated benchmark report.
+  2. **Increment B Core (`T-029+`)**: Strict context compartments & cross-scope zero-disclosure checks (`MEM-08`), incremental local source ingestion (`MEM-12`), and connector lifecycle manager (`INT-01`).
 - **Next command on takeover:**
-  `cd /home/gypsy/Documents/Projects/CognitiveOS && git status --short --branch && cargo test --workspace --offline` -> expect **51 passed; 0 failed**.
+  `cd /home/gypsy/Documents/Projects/CognitiveOS && git status --short --branch && cargo test --workspace --offline` -> expect **54 passed; 0 failed**.
 - **Pending owner decisions:**
   1. **Optional Phase 7/11:** Install `chromium` if full headless CDP browser execution (`chromiumoxide`) is desired beyond the local HTTP HTML/multipart harness; optionally test `Ternary-Bonsai-2-9B` (`Q2_0`/`PTQ1_0`) on RTX 4050 (`1181 MiB` used by 4B leaves `>4.5 GiB` free VRAM!).

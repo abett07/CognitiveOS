@@ -1,9 +1,14 @@
 //! Deterministic System 0 scheduling for the local classification workflow.
 
 pub mod dag;
+pub mod safety;
 pub use dag::{
     preview_plan, validate_dag, GoalNodeSpec, GoalNodeStatus, GoalNodeView, GoalPlanSpec,
     GoalPlanView, PlanPreview,
+};
+pub use safety::{
+    check_clock_health, evaluate_admission, gate_durable_fact_promotion, AdmissionDecision,
+    ClaimProposal, ClockHealthStatus, EpistemicStatus, ResourceSnapshot,
 };
 
 use cognitive_contracts::ContractError;

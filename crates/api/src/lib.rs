@@ -6,12 +6,13 @@
 //! - Every endpoint requires a `Bearer <token>` header verified in constant time (`subtle::ConstantTimeEq`)
 //!   with minimum token length >= 24 bytes.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Form, Path as AxumPath, Query, Request, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -27,14 +28,78 @@ use cognitive_contracts::ops::{
     WorkerRegistration,
 };
 use cognitive_contracts::{
-    ContractError, ControllerEndpoint, ControllerHost, GoalSummary, IssuedApproval, LeasedTask,
-    ProposedAction, SubmitGoalRequest, VerifiedEffectEvidence,
+    sha256_hex, ContractError, ControllerEndpoint, ControllerHost, GoalSummary, IssuedApproval,
+    LeasedTask, ProposedAction, SubmitGoalRequest, VerifiedEffectEvidence,
 };
 use cognitive_dashboard::{render_dashboard_html, DashboardModel};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
 pub const MIN_AUTH_TOKEN_BYTES: usize = 24;
+const SESSION_COOKIE_NAME: &str = "cognitive_session";
+const MAX_FAILED_LOGINS: u32 = 5;
+const LOCKOUT_DURATION_MS: i64 = 60_000;
+const DEFAULT_SESSION_TTL_MS: i64 = 3_600_000;
+
+#[derive(Debug, Default)]
+pub struct OwnerSessionStore {
+    sessions: HashMap<String, i64>,
+    failed_attempts: u32,
+    locked_until_ms: Option<i64>,
+    seq: u64,
+}
+
+impl OwnerSessionStore {
+    pub fn login(
+        &mut self,
+        presented_secret: &[u8],
+        expected_secret: &[u8],
+        now_ms: i64,
+        ttl_ms: Option<i64>,
+    ) -> Result<(String, i64), (StatusCode, &'static str)> {
+        if self
+            .locked_until_ms
+            .is_some_and(|until| now_ms < until)
+        {
+            return Err((StatusCode::TOO_MANY_REQUESTS, "login_throttled"));
+        }
+        if !constant_time_token_eq(expected_secret, presented_secret) {
+            self.failed_attempts = self.failed_attempts.saturating_add(1);
+            if self.failed_attempts >= MAX_FAILED_LOGINS {
+                self.locked_until_ms = Some(now_ms.saturating_add(LOCKOUT_DURATION_MS));
+            }
+            return Err((StatusCode::UNAUTHORIZED, "invalid_credentials"));
+        }
+        self.failed_attempts = 0;
+        self.locked_until_ms = None;
+        self.seq = self.seq.wrapping_add(1);
+        let mut seed = Vec::with_capacity(64 + expected_secret.len());
+        seed.extend_from_slice(expected_secret);
+        seed.extend_from_slice(&now_ms.to_le_bytes());
+        seed.extend_from_slice(&self.seq.to_le_bytes());
+        let token = sha256_hex(&seed);
+        let ttl = ttl_ms
+            .unwrap_or(DEFAULT_SESSION_TTL_MS)
+            .clamp(1_000, 86_400_000);
+        let expires_at = now_ms.saturating_add(ttl);
+        self.sessions.insert(token.clone(), expires_at);
+        Ok((token, expires_at))
+    }
+
+    pub fn validate(&mut self, token: &str, now_ms: i64) -> bool {
+        if let Some(&exp) = self.sessions.get(token) {
+            if now_ms < exp {
+                return true;
+            }
+            self.sessions.remove(token);
+        }
+        false
+    }
+
+    pub fn logout(&mut self, token: &str) -> bool {
+        self.sessions.remove(token).is_some()
+    }
+}
 
 pub fn validate_bind_security(
     bind_addr: SocketAddr,
@@ -67,6 +132,7 @@ impl<T: ControllerHost + CareerHost> FullControllerHost for T {}
 pub struct ApiServerState {
     pub controller: Arc<Mutex<Box<dyn FullControllerHost>>>,
     expected_token: Arc<Vec<u8>>,
+    sessions: Arc<Mutex<OwnerSessionStore>>,
 }
 
 impl ApiServerState {
@@ -74,6 +140,7 @@ impl ApiServerState {
         Self {
             controller: Arc::new(Mutex::new(Box::new(controller))),
             expected_token: Arc::new(bearer_token.into_bytes()),
+            sessions: Arc::new(Mutex::new(OwnerSessionStore::default())),
         }
     }
 }
@@ -107,12 +174,25 @@ fn constant_time_token_eq(expected: &[u8], provided: &[u8]) -> bool {
     expected.len() == provided.len() && bool::from(expected.ct_eq(provided))
 }
 
+fn extract_session_cookie(req: &Request) -> Option<String> {
+    let raw = req.headers().get(header::COOKIE)?.to_str().ok()?;
+    for part in raw.split(';') {
+        let trimmed = part.trim();
+        if let Some(val) = trimmed.strip_prefix(&format!("{SESSION_COOKIE_NAME}=")) {
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
 async fn bearer_auth_middleware(
     State(state): State<ApiServerState>,
     req: Request,
     next: Next,
 ) -> Response {
-    let authorized = req
+    let bearer_ok = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -120,7 +200,20 @@ async fn bearer_auth_middleware(
         .map(|tok| constant_time_token_eq(&state.expected_token, tok.as_bytes()))
         .unwrap_or(false);
 
-    if !authorized {
+    let session_ok = if bearer_ok {
+        false
+    } else if let Some(sess_tok) = extract_session_cookie(&req) {
+        let now_ms = clock_or_system_ms(None);
+        state
+            .sessions
+            .lock()
+            .expect("session mutex")
+            .validate(&sess_tok, now_ms)
+    } else {
+        false
+    };
+
+    if !bearer_ok && !session_ok {
         return map_error_response(ContractError::Unauthorized(
             "missing or invalid bearer credential".to_string(),
         ))
@@ -128,6 +221,177 @@ async fn bearer_auth_middleware(
     }
 
     next.run(req).await
+}
+
+fn is_loopback_origin(val: &str) -> bool {
+    let lower = val.trim().to_ascii_lowercase();
+    lower.starts_with("http://127.0.0.1:")
+        || lower == "http://127.0.0.1"
+        || lower.starts_with("http://localhost:")
+        || lower == "http://localhost"
+        || lower.starts_with("http://[::1]:")
+        || lower == "http://[::1]"
+}
+
+/// Enforces SEC-04 browser security controls on `/dashboard*`:
+/// blocks cross-site/hostile-origin state-changing POSTs (HTTP 403) and sets strict CSP +
+/// frame/MIME/referrer hardening headers on every dashboard response.
+async fn dashboard_security_middleware(req: Request, next: Next) -> Response {
+    let is_mutation = !matches!(*req.method(), Method::GET | Method::HEAD);
+    if is_mutation {
+        if let Some(sfs) = req
+            .headers()
+            .get("sec-fetch-site")
+            .and_then(|v| v.to_str().ok())
+        {
+            if sfs.eq_ignore_ascii_case("cross-site") {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({ "error": "cross_site_request_rejected" })),
+                )
+                    .into_response();
+            }
+        }
+        if let Some(origin) = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+        {
+            if !is_loopback_origin(origin) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({ "error": "hostile_origin_rejected" })),
+                )
+                    .into_response();
+            }
+        } else if let Some(referer) = req
+            .headers()
+            .get(header::REFERER)
+            .and_then(|v| v.to_str().ok())
+        {
+            let host_part = referer.split('/').take(3).collect::<Vec<_>>().join("/");
+            if !is_loopback_origin(&host_part) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({ "error": "hostile_referer_rejected" })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        ),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    resp
+}
+
+#[derive(Debug, Deserialize)]
+struct SessionLoginWire {
+    secret: String,
+    now_ms: Option<i64>,
+    ttl_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SessionCheckQuery {
+    now_ms: Option<i64>,
+}
+
+async fn handle_session_login(
+    State(state): State<ApiServerState>,
+    Json(body): Json<SessionLoginWire>,
+) -> Response {
+    let now_ms = clock_or_system_ms(body.now_ms);
+    let result = {
+        let mut sessions = state.sessions.lock().expect("session mutex");
+        sessions.login(
+            body.secret.as_bytes(),
+            &state.expected_token,
+            now_ms,
+            body.ttl_ms,
+        )
+    };
+    match result {
+        Ok((token, expires_at_ms)) => {
+            let cookie = format!(
+                "{SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Strict; Path=/"
+            );
+            let mut resp = (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "authenticated": true,
+                    "expires_at_ms": expires_at_ms
+                })),
+            )
+                .into_response();
+            if let Ok(val) = HeaderValue::from_str(&cookie) {
+                resp.headers_mut().insert(header::SET_COOKIE, val);
+            }
+            resp
+        }
+        Err((code, reason)) => (code, Json(serde_json::json!({ "error": reason }))).into_response(),
+    }
+}
+
+async fn handle_session_status(
+    State(state): State<ApiServerState>,
+    Query(q): Query<SessionCheckQuery>,
+    req: Request,
+) -> Response {
+    let now_ms = clock_or_system_ms(q.now_ms);
+    let valid = extract_session_cookie(&req).is_some_and(|tok| {
+        state
+            .sessions
+            .lock()
+            .expect("session mutex")
+            .validate(&tok, now_ms)
+    });
+    if valid {
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({ "authenticated": true })),
+        )
+            .into_response()
+    } else {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "authenticated": false })),
+        )
+            .into_response()
+    }
+}
+
+async fn handle_session_logout(State(state): State<ApiServerState>, req: Request) -> Response {
+    if let Some(tok) = extract_session_cookie(&req) {
+        state.sessions.lock().expect("session mutex").logout(&tok);
+    }
+    let mut resp = (
+        StatusCode::OK,
+        Json(serde_json::json!({ "authenticated": false, "logged_out": true })),
+    )
+        .into_response();
+    let cleared = format!(
+        "{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
+    );
+    if let Ok(val) = HeaderValue::from_str(&cleared) {
+        resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    resp
 }
 
 // --- Wire payloads ---
@@ -314,20 +578,24 @@ struct DashboardInboxForm {
 
 fn clock_or_system_ms(opt: Option<i64>) -> i64 {
     opt.unwrap_or_else(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0)
     })
 }
 
 pub fn build_authenticated_router(state: ApiServerState) -> Router {
-    Router::new()
+    let dashboard_routes = Router::new()
         .route("/dashboard", get(handle_dashboard))
         .route("/dashboard/review/decide", post(handle_dashboard_review_decide))
         .route("/dashboard/career/mock/decide", post(handle_dashboard_mock_decide))
         .route("/dashboard/career/followup", post(handle_dashboard_followup))
         .route("/dashboard/inbox/capture", post(handle_dashboard_inbox_capture))
+        .route_layer(middleware::from_fn(dashboard_security_middleware));
+
+    let protected_routes = Router::new()
+        .merge(dashboard_routes)
         .route("/v1/health", get(handle_health))
         .route("/v1/system/health", get(handle_system_health))
         .route("/v1/workers/register", post(handle_register_worker))
@@ -359,7 +627,15 @@ pub fn build_authenticated_router(state: ApiServerState) -> Router {
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             bearer_auth_middleware,
-        ))
+        ));
+
+    Router::new()
+        .route(
+            "/v1/auth/session",
+            post(handle_session_login).get(handle_session_status),
+        )
+        .route("/v1/auth/logout", post(handle_session_logout))
+        .merge(protected_routes)
         .with_state(state)
 }
 

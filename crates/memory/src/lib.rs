@@ -481,7 +481,9 @@ impl DurableStore {
                  JOIN goals g ON g.goal_id = t.goal_id
                  WHERE t.status IN ('queued', 'retry_wait')
                    AND t.next_eligible_at_ms <= ?1
-                 ORDER BY t.next_eligible_at_ms ASC, t.created_at_ms ASC
+                 ORDER BY (g.priority + MIN(50, MAX(0, (?1 - t.created_at_ms) / 60000))) DESC,
+                          t.next_eligible_at_ms ASC,
+                          t.created_at_ms ASC
                  LIMIT 1",
                 params![now_ms],
                 |r| {
