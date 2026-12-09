@@ -255,6 +255,7 @@ name = "cognitive-api"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "cognitive-career",
  "cognitive-contracts",
  "cognitive-dashboard",
  "reqwest",
@@ -265,18 +266,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognitive-career"
+version = "0.1.0"
+dependencies = [
+ "cognitive-contracts",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cognitive-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
  "cognitive-api",
+ "cognitive-career",
  "cognitive-contracts",
  "cognitive-controller",
  "cognitive-inference",
+ "cognitive-memory",
  "cognitive-policy",
  "cognitive-worker",
  "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "cognitive-cognition"
+version = "0.1.0"
+dependencies = [
+ "cognitive-contracts",
+ "serde",
 ]
 
 [[package]]
@@ -298,6 +319,7 @@ dependencies = [
  "axum",
  "clap",
  "cognitive-api",
+ "cognitive-career",
  "cognitive-contracts",
  "cognitive-memory",
  "cognitive-policy",
@@ -311,7 +333,19 @@ dependencies = [
 name = "cognitive-dashboard"
 version = "0.1.0"
 dependencies = [
+ "cognitive-career",
  "cognitive-contracts",
+ "serde_json",
+]
+
+[[package]]
+name = "cognitive-engineering"
+version = "0.1.0"
+dependencies = [
+ "cognitive-contracts",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -329,6 +363,8 @@ dependencies = [
 name = "cognitive-memory"
 version = "0.1.0"
 dependencies = [
+ "cognitive-career",
+ "cognitive-cognition",
  "cognitive-contracts",
  "rusqlite",
  "serde",
@@ -342,10 +378,13 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "cognitive-api",
+ "cognitive-career",
  "cognitive-cli",
+ "cognitive-cognition",
  "cognitive-contracts",
  "cognitive-controller",
  "cognitive-dashboard",
+ "cognitive-engineering",
  "cognitive-inference",
  "cognitive-memory",
  "cognitive-policy",

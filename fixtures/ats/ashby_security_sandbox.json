@@ -1,0 +1,22 @@
+{
+  "ats_platform": "ashby",
+  "ats_job_id": "ash-771002",
+  "company": "IsolateIO",
+  "title": "Security Sandbox Engineer",
+  "source_url": "https://jobs.ashbyhq.com/isolateio/771002",
+  "location": "On-site San Francisco Only",
+  "required_skills": [
+    "Rust",
+    "Linux bubblewrap and Landlock",
+    "AppArmor policy authoring"
+  ],
+  "description": "Harden Linux user-namespace and bubblewrap execution sandboxes.",
+  "captcha_present": true,
+  "mfa_required": false,
+  "fields": [
+    { "field_id": "full_name", "label": "Full Name", "semantic": "full_name", "required": true, "sensitive": false },
+    { "field_id": "email", "label": "Email", "semantic": "email", "required": true, "sensitive": false },
+    { "field_id": "resume", "label": "Resume", "semantic": "resume_file", "required": true, "sensitive": false },
+    { "field_id": "export_control_attestation", "label": "Export Control Citizenship Attestation", "semantic": "export_control_attestation", "required": true, "sensitive": true }
+  ]
+}

@@ -272,6 +272,7 @@ impl DurableStore {
             }
         }
 
+        items.extend(self.mock_review_items(now_ms)?);
         Ok(NeedsReviewView {
             generated_at_ms: now_ms,
             items,

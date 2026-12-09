@@ -121,6 +121,17 @@ impl<'a> WorkerRuntime<'a> {
             }
         };
 
+        let elapsed_ms = (classified.elapsed_micros / 1_000).min(u64::MAX as u128) as u64;
+        controller.record_budget_usage(
+            &lease.task_id,
+            lease.lease_generation,
+            classified.attempts_used,
+            classified.token_usage.prompt_tokens,
+            classified.token_usage.completion_tokens,
+            elapsed_ms,
+            now_ms + 3,
+        )?;
+
         controller.heartbeat(
             &lease.task_id,
             &lease.attempt_id,

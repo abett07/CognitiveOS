@@ -1,9 +1,12 @@
-//! Lightweight, accessible local HTML dashboard (`GET /dashboard`) (§16, §10.1, §16.1–16.3).
+//! Lightweight, accessible local HTML dashboard (`GET /dashboard`, `POST /dashboard/*`)
+//! (§16, §10.1, §16.1–16.4).
 //! Zero Node.js or external CDN dependencies; works offline and with inference disabled.
 //! Escapes all user/model/external text strictly to prevent XSS.
 
+use cognitive_career::mock_ats::State as MockState;
+use cognitive_career::{ApplicationSnapshotSummary, MockApplicationView};
 use cognitive_contracts::ops::{
-    InboxItem, NeedsReviewView, SystemHealthSnapshot, TodayView,
+    InboxItem, NeedsReviewView, ReviewCategory, SystemHealthSnapshot, TodayView,
 };
 
 pub fn html_escape(raw: &str) -> String {
@@ -26,23 +29,27 @@ pub struct DashboardModel<'a> {
     pub today: &'a TodayView,
     pub inbox: &'a [InboxItem],
     pub review: &'a NeedsReviewView,
+    pub career_snapshots: &'a [ApplicationSnapshotSummary],
+    pub mock_applications: &'a [MockApplicationView],
     pub status_announcement: Option<&'a str>,
+    pub focus_row_id: Option<&'a str>,
 }
 
 pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
-    let mut html = String::with_capacity(8192);
+    let mut html = String::with_capacity(12_288);
     html.push_str("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n");
     html.push_str("<meta charset=\"utf-8\">\n");
     html.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
     html.push_str("<title>CognitiveOS v3 — Local Operator Dashboard</title>\n");
     html.push_str("<style>\n");
     html.push_str(
-        "body{font-family:system-ui,sans-serif;max-width:1080px;margin:1.5rem auto;padding:0 1rem;line-height:1.45;color:#111;background:#fafafa}\
+        "body{font-family:system-ui,sans-serif;max-width:1120px;margin:1.5rem auto;padding:0 1rem;line-height:1.45;color:#111;background:#fafafa}\
          header,section{background:#fff;border:1px solid #d4d4d8;border-radius:8px;padding:1rem 1.25rem;margin-bottom:1rem}\
-         h1,h2{margin-top:0}table{width:100%;border-collapse:collapse;margin-top:.5rem}\
+         h1,h2,h3{margin-top:0}table{width:100%;border-collapse:collapse;margin-top:.5rem}\
          th,td{text-align:left;padding:.45rem .5rem;border-bottom:1px solid #e4e4e7;vertical-align:top}\
          .badge-warn{background:#fef3c7;color:#92400e;padding:.15rem .45rem;border-radius:4px;font-weight:600}\
          .badge-ok{background:#dcfce7;color:#166534;padding:.15rem .45rem;border-radius:4px;font-weight:600}\
+         form.inline{display:inline;margin-right:.35rem}input{padding:.25rem .4rem;margin-right:.35rem}\
          button{padding:.35rem .65rem;margin-right:.35rem;cursor:pointer}\n",
     );
     html.push_str("</style>\n</head>\n<body>\n");
@@ -115,7 +122,7 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
     }
     html.push_str("</section>\n");
 
-    // 2. Needs Review Queue (§16.3)
+    // 2. Needs Review Queue (§16.3) with interactive forms
     html.push_str("<section aria-labelledby=\"heading-review\">\n");
     html.push_str(&format!(
         "<h2 id=\"heading-review\">Needs Review ({})</h2>\n",
@@ -127,29 +134,62 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
     } else {
         for item in &model.review.items {
             let cat = match item.category {
-                cognitive_contracts::ops::ReviewCategory::PendingApproval => "pending_approval",
-                cognitive_contracts::ops::ReviewCategory::UncertainOutcome => "uncertain_outcome",
-                cognitive_contracts::ops::ReviewCategory::DisputedMemoryFact => {
-                    "disputed_memory_fact"
-                }
-                cognitive_contracts::ops::ReviewCategory::BlockedWorkerCapability => {
-                    "blocked_worker_capability"
-                }
+                ReviewCategory::MockAts => "mock_ats",
+                ReviewCategory::PendingApproval => "pending_approval",
+                ReviewCategory::UncertainOutcome => "uncertain_outcome",
+                ReviewCategory::DisputedMemoryFact => "disputed_memory_fact",
+                ReviewCategory::BlockedWorkerCapability => "blocked_worker_capability",
             };
+            let mock_preview_sha = model
+                .mock_applications
+                .iter()
+                .find(|m| m.draft.id == item.review_id)
+                .map(|m| m.draft.preview_sha256.as_str())
+                .unwrap_or("");
+
             let mut buttons = String::new();
             for choice in &item.valid_choices {
-                buttons.push_str(&format!(
-                    "<button type=\"button\" data-review-id=\"{id}\" data-version=\"{ver}\" data-choice=\"{ch}\" aria-label=\"{ch} for review item {id}\">{ch}</button>",
-                    id = html_escape(&item.review_id),
-                    ver = item.version,
-                    ch = html_escape(choice),
-                ));
+                if choice == "approve_mock_preview" || choice == "reconcile_mock_receipt" {
+                    let act_val = if choice == "approve_mock_preview" {
+                        "approve"
+                    } else {
+                        "reconcile"
+                    };
+                    buttons.push_str(&format!(
+                        "<form class=\"inline\" method=\"post\" action=\"/dashboard/career/mock/decide\">\
+                         <input type=\"hidden\" name=\"draft_id\" value=\"{id}\">\
+                         <input type=\"hidden\" name=\"expected_version\" value=\"{ver}\">\
+                         <input type=\"hidden\" name=\"action\" value=\"{act}\">\
+                         <input type=\"hidden\" name=\"preview_sha256\" value=\"{sha}\">\
+                         <button type=\"submit\" aria-label=\"{ch} for review item {id}\">{ch}</button>\
+                         </form>",
+                        id = html_escape(&item.review_id),
+                        ver = item.version,
+                        act = act_val,
+                        sha = html_escape(mock_preview_sha),
+                        ch = html_escape(choice),
+                    ));
+                } else {
+                    buttons.push_str(&format!(
+                        "<form class=\"inline\" method=\"post\" action=\"/dashboard/review/decide\">\
+                         <input type=\"hidden\" name=\"review_id\" value=\"{id}\">\
+                         <input type=\"hidden\" name=\"category\" value=\"{cat}\">\
+                         <input type=\"hidden\" name=\"expected_version\" value=\"{ver}\">\
+                         <input type=\"hidden\" name=\"choice\" value=\"{ch}\">\
+                         <button type=\"submit\" data-review-id=\"{id}\" data-version=\"{ver}\" data-choice=\"{ch}\" aria-label=\"{ch} for review item {id}\">{ch}</button>\
+                         </form>",
+                        id = html_escape(&item.review_id),
+                        cat = html_escape(cat),
+                        ver = item.version,
+                        ch = html_escape(choice),
+                    ));
+                }
             }
             html.push_str(&format!(
                 "<tr id=\"review-row-{id}\" tabindex=\"-1\"><td>{id} (v{ver})</td><td>{cat}</td><td>{src}</td><td>{sum}</td><td>{dst}</td><td>{btns}</td></tr>\n",
                 id = html_escape(&item.review_id),
                 ver = item.version,
-                cat = html_escape(&cat),
+                cat = html_escape(cat),
                 src = html_escape(&format!(
                     "{} / {}",
                     item.triggering_goal_id.as_deref().unwrap_or("-"),
@@ -163,12 +203,116 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
     }
     html.push_str("</tbody></table>\n</section>\n");
 
-    // 3. Offline Inbox (§16.1)
+    // 3. Career Applications, Mock ATS Drafts & Interview Follow-up (§12, §16.4)
+    html.push_str("<section aria-labelledby=\"heading-career\">\n");
+    html.push_str(&format!(
+        "<h2 id=\"heading-career\">Career Snapshots ({}) &amp; Mock Drafts ({})</h2>\n",
+        model.career_snapshots.len(),
+        model.mock_applications.len()
+    ));
+    html.push_str("<table aria-label=\"Prepared career snapshots\"><thead><tr><th>Snapshot</th><th>Role / Company</th><th>Platform</th><th>Résumé SHA-256</th><th>Schedule Follow-up (§16.4)</th></tr></thead><tbody>\n");
+    if model.career_snapshots.is_empty() {
+        html.push_str("<tr><td colspan=\"5\">No saved career application snapshots.</td></tr>\n");
+    } else {
+        for snap in model.career_snapshots {
+            html.push_str(&format!(
+                "<tr id=\"snap-row-{sid}\"><td>{sid}</td><td>{title} — {comp}</td><td>{plat} ({jid})</td><td><code>{rsha}</code></td>\
+                 <td><form class=\"inline\" method=\"post\" action=\"/dashboard/career/followup\">\
+                 <input type=\"hidden\" name=\"snapshot_id\" value=\"{sid}\">\
+                 <input type=\"text\" name=\"due_local_date\" placeholder=\"YYYY-MM-DD\" aria-label=\"Follow-up date for {sid}\" required>\
+                 <button type=\"submit\" aria-label=\"Schedule interview follow-up for {sid}\">Record Date</button>\
+                 </form></td></tr>\n",
+                sid = html_escape(&snap.snapshot_id),
+                title = html_escape(&snap.title),
+                comp = html_escape(&snap.company),
+                plat = html_escape(&snap.ats_platform),
+                jid = html_escape(&snap.ats_job_id),
+                rsha = html_escape(&snap.resume_sha256[..16.min(snap.resume_sha256.len())]),
+            ));
+        }
+    }
+    html.push_str("</tbody></table>\n");
+
+    if !model.mock_applications.is_empty() {
+        html.push_str("<h3>Mock ATS Application Drafts</h3>\n<table aria-label=\"Mock ATS drafts\"><thead><tr><th>Draft</th><th>State</th><th>Preview SHA-256</th><th>Receipt</th><th>Actions</th></tr></thead><tbody>\n");
+        for m in model.mock_applications {
+            let d = &m.draft;
+            let state_str = match d.state {
+                MockState::NeedsAnswers => "needs_answers",
+                MockState::ReadyForApproval => "ready_for_approval",
+                MockState::Approved => "approved",
+                MockState::UnknownOutcome => "unknown_outcome",
+                MockState::SubmittedConfirmed => "submitted_confirmed",
+            };
+            let receipt_note = m
+                .receipt
+                .as_ref()
+                .map(|r| r.reference.as_str())
+                .unwrap_or("-");
+            let mut act = String::new();
+            match d.state {
+                MockState::ReadyForApproval => {
+                    act.push_str(&format!(
+                        "<form class=\"inline\" method=\"post\" action=\"/dashboard/career/mock/decide\">\
+                         <input type=\"hidden\" name=\"draft_id\" value=\"{id}\">\
+                         <input type=\"hidden\" name=\"expected_version\" value=\"{ver}\">\
+                         <input type=\"hidden\" name=\"action\" value=\"approve\">\
+                         <input type=\"hidden\" name=\"preview_sha256\" value=\"{sha}\">\
+                         <button type=\"submit\" aria-label=\"Approve mock draft {id}\">Approve Preview</button></form>",
+                        id = html_escape(&d.id),
+                        ver = d.version,
+                        sha = html_escape(&d.preview_sha256),
+                    ));
+                }
+                MockState::Approved => {
+                    act.push_str(&format!(
+                        "<form class=\"inline\" method=\"post\" action=\"/dashboard/career/mock/decide\">\
+                         <input type=\"hidden\" name=\"draft_id\" value=\"{id}\">\
+                         <input type=\"hidden\" name=\"expected_version\" value=\"{ver}\">\
+                         <input type=\"hidden\" name=\"action\" value=\"submit\">\
+                         <button type=\"submit\" aria-label=\"Submit approved mock draft {id}\">Submit Mock</button></form>",
+                        id = html_escape(&d.id),
+                        ver = d.version,
+                    ));
+                }
+                MockState::UnknownOutcome => {
+                    act.push_str(&format!(
+                        "<form class=\"inline\" method=\"post\" action=\"/dashboard/career/mock/decide\">\
+                         <input type=\"hidden\" name=\"draft_id\" value=\"{id}\">\
+                         <input type=\"hidden\" name=\"expected_version\" value=\"{ver}\">\
+                         <input type=\"hidden\" name=\"action\" value=\"reconcile\">\
+                         <button type=\"submit\" aria-label=\"Reconcile mock receipt {id}\">Reconcile Receipt</button></form>",
+                        id = html_escape(&d.id),
+                        ver = d.version,
+                    ));
+                }
+                _ => {}
+            }
+            html.push_str(&format!(
+                "<tr id=\"mock-row-{id}\"><td>{id} (v{ver})</td><td>{st}</td><td><code>{sha}</code></td><td>{rcpt}</td><td>{act}</td></tr>\n",
+                id = html_escape(&d.id),
+                ver = d.version,
+                st = state_str,
+                sha = html_escape(&d.preview_sha256[..16.min(d.preview_sha256.len())]),
+                rcpt = html_escape(receipt_note),
+                act = act,
+            ));
+        }
+        html.push_str("</tbody></table>\n");
+    }
+    html.push_str("</section>\n");
+
+    // 4. Offline Inbox (§16.1)
     html.push_str("<section aria-labelledby=\"heading-inbox\">\n");
     html.push_str(&format!(
         "<h2 id=\"heading-inbox\">Inbox ({})</h2>\n",
         model.inbox.len()
     ));
+    html.push_str(
+        "<form method=\"post\" action=\"/dashboard/inbox/capture\" aria-label=\"Capture inbox item\">\
+         <input type=\"text\" name=\"raw_text\" placeholder=\"Capture note or follow-up...\" aria-label=\"Inbox capture text\" required>\
+         <button type=\"submit\">Capture</button></form>\n",
+    );
     html.push_str("<table aria-label=\"Captured inbox items\"><thead><tr><th>ID</th><th>Status</th><th>Captured Text</th><th>Proposed Date</th><th>Linked Commitment</th></tr></thead><tbody>\n");
     if model.inbox.is_empty() {
         html.push_str("<tr><td colspan=\"5\">Inbox is empty.</td></tr>\n");
@@ -191,7 +335,7 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
     }
     html.push_str("</tbody></table>\n</section>\n");
 
-    // 4. Node & Storage Health Snapshot (§10.1)
+    // 5. Node & Storage Health Snapshot (§10.1)
     html.push_str("<section aria-labelledby=\"heading-health\">\n");
     html.push_str("<h2 id=\"heading-health\">System & Node Health</h2>\n");
     if let Some(mig_ver) = model.health.failed_migration_version {
@@ -250,6 +394,14 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
             note = html_escape(note),
         ));
     }
-    html.push_str("</tbody></table>\n</section>\n</main>\n</body>\n</html>\n");
+    html.push_str("</tbody></table>\n</section>\n</main>\n");
+
+    if let Some(focus_id) = model.focus_row_id {
+        html.push_str(&format!(
+            "<script>document.getElementById('{}')?.focus();</script>\n",
+            html_escape(focus_id)
+        ));
+    }
+    html.push_str("</body>\n</html>\n");
     html
 }

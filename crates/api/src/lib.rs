@@ -10,12 +10,17 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::{Path as AxumPath, Query, Request, State};
+use axum::extract::{Form, Path as AxumPath, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use cognitive_career::mock_ats::Draft as MockAtsDraft;
+use cognitive_career::{
+    ApplicationSnapshotSummary, CandidateProfileSummary, CareerHost, InterviewBrief, JobPosting,
+    MockApplicationView, MockDecisionWire, PreparedApplication,
+};
 use cognitive_contracts::ops::{
     CaptureInboxRequest, CommitmentRecord, ConfirmCommitmentRequest, InboxItem, NeedsReviewView,
     NodeHealthView, ReviewDecisionRequest, ReviewDecisionResult, SystemHealthSnapshot, TodayView,
@@ -55,14 +60,17 @@ pub fn validate_bind_security(
     Ok(())
 }
 
+pub trait FullControllerHost: ControllerHost + CareerHost {}
+impl<T: ControllerHost + CareerHost> FullControllerHost for T {}
+
 #[derive(Clone)]
 pub struct ApiServerState {
-    pub controller: Arc<Mutex<Box<dyn ControllerHost>>>,
+    pub controller: Arc<Mutex<Box<dyn FullControllerHost>>>,
     expected_token: Arc<Vec<u8>>,
 }
 
 impl ApiServerState {
-    pub fn new<H: ControllerHost>(controller: H, bearer_token: String) -> Self {
+    pub fn new<H: FullControllerHost>(controller: H, bearer_token: String) -> Self {
         Self {
             controller: Arc::new(Mutex::new(Box::new(controller))),
             expected_token: Arc::new(bearer_token.into_bytes()),
@@ -231,6 +239,79 @@ pub struct ReviewDecisionWire {
     pub now_ms: i64,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PrepareCareerWire {
+    pub profile_id: String,
+    pub job: JobPosting,
+    pub start_mock: bool,
+    pub now_ms: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PrepareCareerResponse {
+    pub prepared: PreparedApplication,
+    pub mock_draft: Option<MockAtsDraft>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StartMockWire {
+    pub profile_id: String,
+    pub snapshot_id: String,
+    pub now_ms: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DecideMockWire {
+    pub expected_version: i64,
+    pub decision: MockDecisionWire,
+    pub now_ms: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct InterviewFollowupWire {
+    pub title: Option<String>,
+    pub due_local_date: String,
+    pub timezone: String,
+    pub now_ms: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashboardReviewForm {
+    review_id: String,
+    category: String,
+    expected_version: i64,
+    choice: String,
+    now_ms: Option<i64>,
+    tz: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashboardMockForm {
+    draft_id: String,
+    expected_version: i64,
+    action: String,
+    preview_sha256: Option<String>,
+    lose_receipt: Option<bool>,
+    now_ms: Option<i64>,
+    tz: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashboardFollowupForm {
+    snapshot_id: String,
+    due_local_date: String,
+    title: Option<String>,
+    now_ms: Option<i64>,
+    tz: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashboardInboxForm {
+    raw_text: String,
+    now_ms: Option<i64>,
+    tz: Option<String>,
+}
+
 fn clock_or_system_ms(opt: Option<i64>) -> i64 {
     opt.unwrap_or_else(|| {
         std::time::SystemTime::now()
@@ -243,6 +324,10 @@ fn clock_or_system_ms(opt: Option<i64>) -> i64 {
 pub fn build_authenticated_router(state: ApiServerState) -> Router {
     Router::new()
         .route("/dashboard", get(handle_dashboard))
+        .route("/dashboard/review/decide", post(handle_dashboard_review_decide))
+        .route("/dashboard/career/mock/decide", post(handle_dashboard_mock_decide))
+        .route("/dashboard/career/followup", post(handle_dashboard_followup))
+        .route("/dashboard/inbox/capture", post(handle_dashboard_inbox_capture))
         .route("/v1/health", get(handle_health))
         .route("/v1/system/health", get(handle_system_health))
         .route("/v1/workers/register", post(handle_register_worker))
@@ -255,6 +340,15 @@ pub fn build_authenticated_router(state: ApiServerState) -> Router {
         .route("/v1/today", get(handle_today_view))
         .route("/v1/review", get(handle_needs_review))
         .route("/v1/review/decide", post(handle_review_decide))
+        .route("/v1/career/profiles", get(handle_career_list_profiles))
+        .route("/v1/career/snapshots", get(handle_career_list_snapshots))
+        .route("/v1/career/mock", get(handle_career_list_mocks))
+        .route("/v1/career/prepare", post(handle_career_prepare))
+        .route("/v1/career/mock/start", post(handle_career_mock_start))
+        .route("/v1/career/mock/{id}", get(handle_career_mock_inspect))
+        .route("/v1/career/mock/{id}/decide", post(handle_career_mock_decide))
+        .route("/v1/career/briefs/{snapshot_id}", post(handle_career_prepare_brief))
+        .route("/v1/career/briefs/{snapshot_id}/followup", post(handle_career_followup))
         .route("/v1/leases/claim", post(handle_claim_lease))
         .route("/v1/leases/heartbeat", post(handle_heartbeat))
         .route("/v1/approvals/authorize", post(handle_authorize))
@@ -269,13 +363,13 @@ pub fn build_authenticated_router(state: ApiServerState) -> Router {
         .with_state(state)
 }
 
-async fn handle_dashboard(
-    State(state): State<ApiServerState>,
-    Query(q): Query<ClockQuery>,
+fn render_dashboard_from_controller(
+    ctl: &dyn FullControllerHost,
+    tz: &str,
+    now_ms: i64,
+    notice: Option<&str>,
+    focus_row_id: Option<&str>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let now_ms = clock_or_system_ms(q.now_ms);
-    let tz = q.tz.as_deref().unwrap_or("America/Chicago");
-    let ctl = state.controller.lock().expect("controller mutex");
     let health = ctl.health_snapshot(now_ms).map_err(map_error_response)?;
     let today = ctl
         .build_today_view(tz, now_ms)
@@ -284,15 +378,164 @@ async fn handle_dashboard(
     let review = ctl
         .build_needs_review_view(now_ms)
         .map_err(map_error_response)?;
+    let career_snapshots = ctl
+        .list_application_snapshots()
+        .map_err(map_error_response)?;
+    let mock_applications = ctl
+        .list_mock_applications()
+        .map_err(map_error_response)?;
 
-    let html = render_dashboard_html(&DashboardModel {
+    Ok(Html(render_dashboard_html(&DashboardModel {
         health: &health,
         today: &today,
         inbox: &inbox,
         review: &review,
-        status_announcement: q.notice.as_deref(),
-    });
-    Ok(Html(html))
+        career_snapshots: &career_snapshots,
+        mock_applications: &mock_applications,
+        status_announcement: notice,
+        focus_row_id,
+    })))
+}
+
+async fn handle_dashboard(
+    State(state): State<ApiServerState>,
+    Query(q): Query<ClockQuery>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(q.now_ms);
+    let tz = q.tz.as_deref().unwrap_or("America/Chicago");
+    let ctl = state.controller.lock().expect("controller mutex");
+    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, q.notice.as_deref(), None)
+}
+
+async fn handle_dashboard_review_decide(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashboardReviewForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let tz = form.tz.as_deref().unwrap_or("America/Chicago");
+    let decision = match (form.category.as_str(), form.choice.as_str()) {
+        ("uncertain_outcome", "dismiss_notice" | "leave_unresolved") => {
+            ReviewDecisionRequest::HandleUncertainOutcome {
+                task_id: form.review_id.clone(),
+                expected_version: form.expected_version,
+                action: form.choice.clone(),
+                decided_by: "dashboard_owner".to_string(),
+            }
+        }
+        ("blocked_worker_capability", "wait" | "cancel" | "select_fallback") => {
+            ReviewDecisionRequest::RerouteOrCancelTask {
+                task_id: form.review_id.clone(),
+                expected_version: form.expected_version,
+                action: form.choice.clone(),
+                fallback_capability: None,
+                decided_by: "dashboard_owner".to_string(),
+            }
+        }
+        _ => {
+            return Err(map_error_response(ContractError::InvalidState(format!(
+                "unsupported dashboard review form action '{}' for '{}'",
+                form.choice, form.category
+            ))));
+        }
+    };
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let res = ctl
+        .apply_review_decision(&decision, now_ms)
+        .map_err(map_error_response)?;
+    let msg = format!(
+        "Review {} ({}): committed={}",
+        form.review_id, res.current_state_note, res.committed
+    );
+    let focus_id = format!("review-row-{}", form.review_id);
+    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, Some(&msg), Some(&focus_id))
+}
+
+async fn handle_dashboard_mock_decide(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashboardMockForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let tz = form.tz.as_deref().unwrap_or("America/Chicago");
+    let wire = match form.action.as_str() {
+        "approve" => MockDecisionWire::Approve {
+            preview_sha256: form.preview_sha256.unwrap_or_default(),
+        },
+        "submit" => MockDecisionWire::Submit {
+            lose_receipt: form.lose_receipt.unwrap_or(false),
+        },
+        "reconcile" => MockDecisionWire::Reconcile,
+        other => {
+            return Err(map_error_response(ContractError::InvalidState(format!(
+                "unknown mock dashboard action '{other}'"
+            ))));
+        }
+    };
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let view = ctl
+        .decide_mock_application(&form.draft_id, form.expected_version, wire, now_ms)
+        .map_err(map_error_response)?;
+    let msg = format!(
+        "Mock ATS {} updated to {:?} (v{})",
+        view.draft.id, view.draft.state, view.draft.version
+    );
+    let focus_id = format!("mock-row-{}", view.draft.id);
+    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, Some(&msg), Some(&focus_id))
+}
+
+async fn handle_dashboard_followup(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashboardFollowupForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let tz = form.tz.as_deref().unwrap_or("America/Chicago");
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let cmt = ctl
+        .record_interview_followup(
+            &form.snapshot_id,
+            form.title.as_deref(),
+            &form.due_local_date,
+            tz,
+            now_ms,
+        )
+        .map_err(map_error_response)?;
+    let msg = format!(
+        "Recorded interview follow-up {} on {} (inbox {})",
+        cmt.commitment_id,
+        cmt.due_local_date.as_deref().unwrap_or("-"),
+        cmt.origin_inbox_id
+    );
+    let focus_id = format!("snap-row-{}", form.snapshot_id);
+    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, Some(&msg), Some(&focus_id))
+}
+
+async fn handle_dashboard_inbox_capture(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashboardInboxForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let tz = form.tz.as_deref().unwrap_or("America/Chicago");
+    let req_id = format!(
+        "dash-inb-{}-{}",
+        now_ms,
+        cognitive_contracts::sha256_hex(form.raw_text.as_bytes())[..12].to_string()
+    );
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let item = ctl
+        .capture_inbox_item(
+            &CaptureInboxRequest {
+                request_id: req_id,
+                raw_text: form.raw_text,
+                source: "dashboard".to_string(),
+                scope: "inbox.personal".to_string(),
+                url_ref: None,
+                owner_timezone: tz.to_string(),
+            },
+            now_ms,
+        )
+        .map_err(map_error_response)?;
+    let msg = format!("Captured Inbox item {}", item.inbox_id);
+    let focus_id = format!("inbox-row-{}", item.inbox_id);
+    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, Some(&msg), Some(&focus_id))
 }
 
 async fn handle_system_health(
@@ -386,6 +629,114 @@ async fn handle_review_decide(
 
 async fn handle_health() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "status": "ok", "service": "cognitive-controller" }))
+}
+
+async fn handle_career_list_profiles(
+    State(state): State<ApiServerState>,
+) -> Result<Json<Vec<CandidateProfileSummary>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.list_candidate_profiles()
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_career_list_snapshots(
+    State(state): State<ApiServerState>,
+) -> Result<Json<Vec<ApplicationSnapshotSummary>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.list_application_snapshots()
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_career_list_mocks(
+    State(state): State<ApiServerState>,
+) -> Result<Json<Vec<MockApplicationView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.list_mock_applications()
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_career_prepare(
+    State(state): State<ApiServerState>,
+    Json(body): Json<PrepareCareerWire>,
+) -> Result<Json<PrepareCareerResponse>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let prepared = ctl
+        .prepare_career_application(&body.profile_id, &body.job, body.now_ms)
+        .map_err(map_error_response)?;
+    let mock_draft = if body.start_mock {
+        Some(
+            ctl.start_mock_application(&body.profile_id, &prepared.snapshot.snapshot_id, body.now_ms)
+                .map_err(map_error_response)?,
+        )
+    } else {
+        None
+    };
+    Ok(Json(PrepareCareerResponse {
+        prepared,
+        mock_draft,
+    }))
+}
+
+async fn handle_career_mock_start(
+    State(state): State<ApiServerState>,
+    Json(body): Json<StartMockWire>,
+) -> Result<Json<MockAtsDraft>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.start_mock_application(&body.profile_id, &body.snapshot_id, body.now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_career_mock_inspect(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<MockApplicationView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.inspect_mock_application(&id)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_career_mock_decide(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<DecideMockWire>,
+) -> Result<Json<MockApplicationView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.decide_mock_application(&id, body.expected_version, body.decision, body.now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_career_prepare_brief(
+    State(state): State<ApiServerState>,
+    AxumPath(snapshot_id): AxumPath<String>,
+    Query(q): Query<ClockQuery>,
+) -> Result<Json<InterviewBrief>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.prepare_interview_brief(&snapshot_id, clock_or_system_ms(q.now_ms))
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_career_followup(
+    State(state): State<ApiServerState>,
+    AxumPath(snapshot_id): AxumPath<String>,
+    Json(body): Json<InterviewFollowupWire>,
+) -> Result<Json<CommitmentRecord>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.record_interview_followup(
+        &snapshot_id,
+        body.title.as_deref(),
+        &body.due_local_date,
+        &body.timezone,
+        body.now_ms,
+    )
+    .map(Json)
+    .map_err(map_error_response)
 }
 
 async fn handle_submit_goal(
@@ -706,6 +1057,119 @@ impl RemoteControllerClient {
         }
         resp.text()
             .map_err(|e| ContractError::Storage(format!("dashboard body: {e}")))
+    }
+
+    pub fn post_dashboard_form(
+        &self,
+        path: &str,
+        form_fields: &[(&str, &str)],
+    ) -> Result<String, ContractError> {
+        let url = format!("{}{}", self.base_url, path);
+        let resp = self
+            .client
+            .post(&url)
+            .bearer_auth(&self.bearer_token)
+            .form(form_fields)
+            .send()
+            .map_err(|e| ContractError::Storage(format!("dashboard form post failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ContractError::Storage(format!(
+                "dashboard POST HTTP {}: {}",
+                resp.status(),
+                resp.text().unwrap_or_default()
+            )));
+        }
+        resp.text()
+            .map_err(|e| ContractError::Storage(format!("dashboard form body: {e}")))
+    }
+
+    pub fn list_career_profiles(&self) -> Result<Vec<CandidateProfileSummary>, ContractError> {
+        self.get_json("/v1/career/profiles")
+    }
+
+    pub fn prepare_career_application(
+        &self,
+        profile_id: &str,
+        job: JobPosting,
+        start_mock: bool,
+        now_ms: i64,
+    ) -> Result<PrepareCareerResponse, ContractError> {
+        self.post_json(
+            "/v1/career/prepare",
+            &PrepareCareerWire {
+                profile_id: profile_id.to_string(),
+                job,
+                start_mock,
+                now_ms,
+            },
+        )
+    }
+
+    pub fn start_mock_application(
+        &self,
+        profile_id: &str,
+        snapshot_id: &str,
+        now_ms: i64,
+    ) -> Result<MockAtsDraft, ContractError> {
+        self.post_json(
+            "/v1/career/mock/start",
+            &StartMockWire {
+                profile_id: profile_id.to_string(),
+                snapshot_id: snapshot_id.to_string(),
+                now_ms,
+            },
+        )
+    }
+
+    pub fn inspect_mock_application(&self, id: &str) -> Result<MockApplicationView, ContractError> {
+        self.get_json(&format!("/v1/career/mock/{id}"))
+    }
+
+    pub fn decide_mock_application(
+        &self,
+        id: &str,
+        expected_version: i64,
+        decision: MockDecisionWire,
+        now_ms: i64,
+    ) -> Result<MockApplicationView, ContractError> {
+        self.post_json(
+            &format!("/v1/career/mock/{id}/decide"),
+            &DecideMockWire {
+                expected_version,
+                decision,
+                now_ms,
+            },
+        )
+    }
+
+    pub fn prepare_interview_brief(
+        &self,
+        snapshot_id: &str,
+        now_ms: i64,
+    ) -> Result<InterviewBrief, ContractError> {
+        self.post_json(
+            &format!("/v1/career/briefs/{snapshot_id}?now_ms={now_ms}"),
+            &serde_json::json!({}),
+        )
+    }
+
+    pub fn record_interview_followup(
+        &self,
+        snapshot_id: &str,
+        title: Option<String>,
+        due_local_date: &str,
+        timezone: &str,
+        now_ms: i64,
+    ) -> Result<CommitmentRecord, ContractError> {
+        self.post_json(
+            &format!("/v1/career/briefs/{snapshot_id}/followup"),
+            &InterviewFollowupWire {
+                title,
+                due_local_date: due_local_date.to_string(),
+                timezone: timezone.to_string(),
+                now_ms,
+            },
+        )
     }
 }
 

@@ -2,10 +2,16 @@
 
 use std::path::Path;
 
+use cognitive_career::{
+    ApplicationSnapshotSummary, CandidateProfileSummary, CareerHost, InterviewBrief, JobPosting,
+    MockApplicationView, MockDecisionWire, PreparedApplication,
+};
+use cognitive_contracts::ops::CommitmentRecord;
 use cognitive_contracts::{
     ActionType, ContractError, ControllerEndpoint, ControllerHost, GoalSummary, IssuedApproval,
     LeasedTask, ProposedAction, SubmitGoalRequest, TaskStatus, VerifiedEffectEvidence,
 };
+use cognitive_memory::career_ops::MockDecision;
 use cognitive_memory::DurableStore;
 use cognitive_policy::{PolicyConfig, PolicyEngine};
 
@@ -15,6 +21,37 @@ pub struct ControllerService {
 }
 
 impl ControllerService {
+    /// Local owner preparation only: no browser or external submission effects.
+    pub fn prepare_career_application(
+        &mut self,
+        profile_id: &str,
+        job: &cognitive_career::JobPosting,
+        now_ms: i64,
+    ) -> Result<cognitive_career::PreparedApplication, ContractError> {
+        use cognitive_career::*;
+        let profile = self.store.candidate_profile(profile_id)?;
+        let resume = build_tailored_resume(job, &profile);
+        let snapshot = ApplicationSnapshot::freeze(job, &profile, &resume)?;
+        let result = PreparedApplication {
+            fit: evaluate_fit(job, &profile),
+            form_plan: plan_form_fill(job, &profile, &resume),
+            snapshot,
+        };
+        self.store.save_application_snapshot(profile_id, &result.snapshot, now_ms)?;
+        Ok(result)
+    }
+
+    pub fn prepare_interview_brief(
+        &mut self,
+        snapshot_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_career::InterviewBrief, ContractError> {
+        let snapshot = self.store.application_snapshot(snapshot_id)?;
+        let brief = cognitive_career::prepare_interview_brief(&snapshot);
+        self.store.save_interview_brief(&brief, now_ms)?;
+        Ok(brief)
+    }
+
     pub fn open(db_path: &Path, policy_config: PolicyConfig) -> Result<Self, ContractError> {
         if let Some(root_parent) = policy_config.sandbox_root.parent() {
             if !root_parent.as_os_str().is_empty() {
@@ -143,6 +180,21 @@ impl ControllerService {
         proposal: &ProposedAction,
         now_ms: i64,
     ) -> Result<IssuedApproval, ContractError> {
+        if let Err(err) = self
+            .store
+            .check_goal_budget_not_exhausted(&proposal.args.goal_id)
+        {
+            let reason = err.to_string();
+            let _ = self.store.transition_task_terminal_or_blocked(
+                &proposal.task_id,
+                proposal.lease_generation,
+                TaskStatus::Blocked,
+                &reason,
+                None,
+                now_ms,
+            );
+            return Err(err);
+        }
         let pause_reason = self.store.global_pause_reason()?;
         match self
             .policy
@@ -334,9 +386,41 @@ impl ControllerEndpoint for ControllerService {
     ) -> Result<GoalSummary, ContractError> {
         Self::report_ambiguous_effect(self, task_id, lease_generation, effect_key, reason, now_ms)
     }
+
+    fn record_budget_usage(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        steps_delta: u32,
+        prompt_tokens_delta: u32,
+        completion_tokens_delta: u32,
+        wall_ms_delta: u64,
+        now_ms: i64,
+    ) -> Result<(), ContractError> {
+        self.store
+            .record_goal_budget_consumption(
+                task_id,
+                lease_generation,
+                steps_delta,
+                prompt_tokens_delta,
+                completion_tokens_delta,
+                wall_ms_delta,
+                now_ms,
+            )
+            .map(|_| ())
+    }
 }
 
 impl ControllerHost for ControllerService {
+    fn consolidate_world(&mut self, now_ms: i64) -> Result<usize, ContractError> {
+        self.store.consolidate_world(now_ms)
+    }
+
+    fn tick_standing_notes(&mut self, now_ms: i64) -> Result<Vec<String>, ContractError> {
+        self.store.tick_standing_notes(now_ms)
+    }
+
+
     fn submit_goal_request(
         &mut self,
         req: &SubmitGoalRequest,
@@ -424,5 +508,101 @@ impl ControllerHost for ControllerService {
         now_ms: i64,
     ) -> Result<cognitive_contracts::ops::ReviewDecisionResult, ContractError> {
         self.store.apply_review_decision(decision, now_ms)
+    }
+}
+
+impl CareerHost for ControllerService {
+    fn list_candidate_profiles(&self) -> Result<Vec<CandidateProfileSummary>, ContractError> {
+        self.store.list_candidate_profiles()
+    }
+
+    fn list_application_snapshots(
+        &self,
+    ) -> Result<Vec<ApplicationSnapshotSummary>, ContractError> {
+        self.store.list_application_snapshots()
+    }
+
+    fn list_mock_applications(&self) -> Result<Vec<MockApplicationView>, ContractError> {
+        self.store.list_mock_applications()
+    }
+
+    fn prepare_career_application(
+        &mut self,
+        profile_id: &str,
+        job: &JobPosting,
+        now_ms: i64,
+    ) -> Result<PreparedApplication, ContractError> {
+        Self::prepare_career_application(self, profile_id, job, now_ms)
+    }
+
+    fn start_mock_application(
+        &mut self,
+        profile_id: &str,
+        snapshot_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_career::mock_ats::Draft, ContractError> {
+        self.store
+            .start_mock_application(profile_id, snapshot_id, now_ms)
+    }
+
+    fn inspect_mock_application(&self, id: &str) -> Result<MockApplicationView, ContractError> {
+        let (draft, receipt) = self.store.inspect_mock_application(id)?;
+        Ok(MockApplicationView { draft, receipt })
+    }
+
+    fn decide_mock_application(
+        &mut self,
+        id: &str,
+        expected_version: i64,
+        decision: MockDecisionWire,
+        now_ms: i64,
+    ) -> Result<MockApplicationView, ContractError> {
+        let (draft, receipt) = match decision {
+            MockDecisionWire::Revise { answers } => self.store.decide_mock_application(
+                id,
+                expected_version,
+                MockDecision::Revise(&answers),
+                now_ms,
+            )?,
+            MockDecisionWire::Approve { preview_sha256 } => self.store.decide_mock_application(
+                id,
+                expected_version,
+                MockDecision::Approve(&preview_sha256),
+                now_ms,
+            )?,
+            MockDecisionWire::Submit { lose_receipt } => self.store.decide_mock_application(
+                id,
+                expected_version,
+                MockDecision::Submit { lose_receipt },
+                now_ms,
+            )?,
+            MockDecisionWire::Reconcile => self.store.decide_mock_application(
+                id,
+                expected_version,
+                MockDecision::Reconcile,
+                now_ms,
+            )?,
+        };
+        Ok(MockApplicationView { draft, receipt })
+    }
+
+    fn prepare_interview_brief(
+        &mut self,
+        snapshot_id: &str,
+        now_ms: i64,
+    ) -> Result<InterviewBrief, ContractError> {
+        Self::prepare_interview_brief(self, snapshot_id, now_ms)
+    }
+
+    fn record_interview_followup(
+        &mut self,
+        snapshot_id: &str,
+        title: Option<&str>,
+        due_local_date: &str,
+        timezone: &str,
+        now_ms: i64,
+    ) -> Result<CommitmentRecord, ContractError> {
+        self.store
+            .record_interview_followup(snapshot_id, title, due_local_date, timezone, now_ms)
     }
 }

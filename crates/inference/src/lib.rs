@@ -37,6 +37,18 @@ impl ModelLockFile {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TokenUsage {
+    pub prompt_tokens: u32,
+    pub completion_tokens: u32,
+}
+
+impl TokenUsage {
+    pub fn total(self) -> u32 {
+        self.prompt_tokens.saturating_add(self.completion_tokens)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedClassification {
     pub output: NoteClassificationOutput,
@@ -44,6 +56,7 @@ pub struct ValidatedClassification {
     pub is_test_fake: bool,
     pub attempts_used: u32,
     pub elapsed_micros: u128,
+    pub token_usage: TokenUsage,
 }
 
 pub trait InferenceBackend: Send + Sync {
@@ -55,6 +68,21 @@ pub trait InferenceBackend: Send + Sync {
         note_text: &str,
         repair_hint: Option<&str>,
     ) -> Result<String, ContractError>;
+
+    /// Returns the raw completion text plus observed or deterministically estimated token usage.
+    fn complete_structured_note_with_usage(
+        &self,
+        note_text: &str,
+        repair_hint: Option<&str>,
+    ) -> Result<(String, TokenUsage), ContractError> {
+        let raw = self.complete_structured_note(note_text, repair_hint)?;
+        let prompt_bytes = note_text.len() + repair_hint.map_or(0, str::len);
+        let usage = TokenUsage {
+            prompt_tokens: ((prompt_bytes / 4) as u32).max(1),
+            completion_tokens: ((raw.len() / 4) as u32).max(1),
+        };
+        Ok((raw, usage))
+    }
 }
 
 /// Validates model output against the closed `NoteClassificationOutput` contract (`deny_unknown_fields`),
@@ -67,6 +95,7 @@ pub fn classify_note_bounded(
     let start = Instant::now();
     let max_total = 1 + max_repair_attempts;
     let mut last_err = String::new();
+    let mut total_usage = TokenUsage::default();
 
     for attempt in 1..=max_total {
         let hint = if attempt == 1 {
@@ -74,7 +103,14 @@ pub fn classify_note_bounded(
         } else {
             Some(last_err.as_str())
         };
-        let raw_json = backend.complete_structured_note(note_text, hint)?;
+        let (raw_json, attempt_usage) =
+            backend.complete_structured_note_with_usage(note_text, hint)?;
+        total_usage.prompt_tokens = total_usage
+            .prompt_tokens
+            .saturating_add(attempt_usage.prompt_tokens);
+        total_usage.completion_tokens = total_usage
+            .completion_tokens
+            .saturating_add(attempt_usage.completion_tokens);
         match serde_json::from_str::<NoteClassificationOutput>(raw_json.trim()) {
             Ok(parsed) => {
                 return Ok(ValidatedClassification {
@@ -83,6 +119,7 @@ pub fn classify_note_bounded(
                     is_test_fake: backend.is_test_fake(),
                     attempts_used: attempt,
                     elapsed_micros: start.elapsed().as_micros(),
+                    token_usage: total_usage,
                 });
             }
             Err(err) => {
@@ -177,6 +214,15 @@ impl InferenceBackend for LocalHttpLlamaBackend {
         note_text: &str,
         repair_hint: Option<&str>,
     ) -> Result<String, ContractError> {
+        self.complete_structured_note_with_usage(note_text, repair_hint)
+            .map(|(text, _)| text)
+    }
+
+    fn complete_structured_note_with_usage(
+        &self,
+        note_text: &str,
+        repair_hint: Option<&str>,
+    ) -> Result<(String, TokenUsage), ContractError> {
         let mut system_prompt = String::from(
             "Classify the user note into exactly one JSON object matching \
              {\"category\":\"project\"|\"reminder\"|\"other\"} with no extra keys.",
@@ -187,11 +233,32 @@ impl InferenceBackend for LocalHttpLlamaBackend {
             system_prompt.push_str("). Output ONLY valid JSON with key 'category'.");
         }
 
+        // Reasoning-capable models (e.g. Bonsai 2 / Qwen-family templates) otherwise spend the
+        // completion budget in `reasoning_content` and return empty `content` (observed T-007).
+        // Disable template thinking and grammar-constrain output to the closed schema.
         let payload = serde_json::json!({
             "model": self.model_id,
             "temperature": 0.0,
             "max_tokens": self.max_tokens,
-            "response_format": { "type": "json_object" },
+            "chat_template_kwargs": { "enable_thinking": false },
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "note_classification",
+                    "strict": true,
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "category": {
+                                "type": "string",
+                                "enum": ["project", "reminder", "other"]
+                            }
+                        },
+                        "required": ["category"],
+                        "additionalProperties": false
+                    }
+                }
+            },
             "messages": [
                 { "role": "system", "content": system_prompt },
                 { "role": "user", "content": note_text }
@@ -209,14 +276,34 @@ impl InferenceBackend for LocalHttpLlamaBackend {
             .json()
             .map_err(|e| ContractError::Serialization(format!("llama-server JSON decode: {e}")))?;
 
-        resp.pointer("/choices/0/message/content")
+        let content = resp
+            .pointer("/choices/0/message/content")
             .and_then(|v| v.as_str())
             .map(ToOwned::to_owned)
             .ok_or_else(|| {
                 ContractError::Serialization(
                     "missing /choices/0/message/content in llama-server response".to_string(),
                 )
-            })
+            })?;
+
+        let prompt_tokens = resp
+            .pointer("/usage/prompt_tokens")
+            .and_then(|v| v.as_u64())
+            .map(|n| n.min(u32::MAX as u64) as u32)
+            .unwrap_or_else(|| ((note_text.len() / 4) as u32).max(1));
+        let completion_tokens = resp
+            .pointer("/usage/completion_tokens")
+            .and_then(|v| v.as_u64())
+            .map(|n| n.min(u32::MAX as u64) as u32)
+            .unwrap_or_else(|| ((content.len() / 4) as u32).max(1));
+
+        Ok((
+            content,
+            TokenUsage {
+                prompt_tokens,
+                completion_tokens,
+            },
+        ))
     }
 }
 

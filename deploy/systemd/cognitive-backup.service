@@ -1,0 +1,30 @@
+# CognitiveOS v3 — Online SQLite Backup & Verification Oneshot Unit (Pi 4B)
+# Triggered by cognitive-backup.timer. Review before installing.
+
+[Unit]
+Description=CognitiveOS v3 Online SQLite Backup, Integrity Check & Retention Prune
+After=cognitive-controller.service
+
+[Service]
+Type=oneshot
+User=pi
+Group=pi
+UMask=0077
+ExecStart=/usr/local/bin/cognitive-backup-and-verify.sh \
+    --source /var/lib/cognitive-os/controller.db \
+    --backup-dir /var/lib/cognitive-os/backups \
+    --keep 7
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/var/lib/cognitive-os/backups
+ReadOnlyPaths=/var/lib/cognitive-os
+MemoryMax=256M

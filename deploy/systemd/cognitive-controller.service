@@ -1,0 +1,48 @@
+# CognitiveOS v3 — Persistent Controller Unit (Target: Raspberry Pi 4B ARM64, Debian 13.6)
+# Review before installing; requires owner approval for `sudo cp` and `systemctl enable`.
+# Store COGNITIVE_AUTH_TOKEN (64+ hex chars) in /etc/cognitive-os/controller.env (chmod 0600, root:pi).
+
+[Unit]
+Description=CognitiveOS v3 Persistent Controller (Tailscale RPC)
+After=network-online.target tailscaled.service
+Wants=network-online.target tailscaled.service
+
+[Service]
+Type=simple
+User=pi
+Group=pi
+UMask=0077
+EnvironmentFile=/etc/cognitive-os/controller.env
+WorkingDirectory=/var/lib/cognitive-os
+ExecStart=/usr/local/bin/cognitive-controller \
+    --database /var/lib/cognitive-os/controller.db \
+    --sandbox-root /var/lib/cognitive-os/artifacts \
+    --worker-sandbox-root ${COGNITIVE_WORKER_SANDBOX_ROOT} \
+    --expire-stale-now \
+    --standing-tick-seconds 30 \
+    --serve ${COGNITIVE_BIND_ADDR} \
+    --allow-private-network
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+# Systemd sandboxing & resource limits (Pi 4B 8 GB)
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+ReadWritePaths=/var/lib/cognitive-os
+MemoryMax=1G
+CPUQuota=150%
+
+[Install]
+WantedBy=multi-user.target

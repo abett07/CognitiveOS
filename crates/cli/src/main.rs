@@ -38,6 +38,52 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Subcommands {
+    /// Inspect and maintain the owner's local memory.
+    Memory {
+        #[command(subcommand)]
+        command: MemoryCommand,
+    },
+    /// Manage owner-configured standing note classification on the local controller.
+    StandingNote {
+        #[command(subcommand)]
+        command: StandingNoteCommand,
+    },
+    /// Run the local synthetic ATS workflow.
+    CareerMock {
+        #[command(subcommand)]
+        command: MockCommand,
+    },
+    /// Import a local profile explicitly supplied by the owner (not web/model confirmation).
+    CareerProfileImport {
+        #[arg(long)]
+        file: PathBuf,
+    },
+    /// Prepare a local application snapshot and field review plan; never submits a form.
+    CareerPrepare {
+        #[arg(long)]
+        profile_id: String,
+        #[arg(long)]
+        job: PathBuf,
+    },
+    /// Render a local editable template from an exact saved application snapshot.
+    InterviewBrief {
+        #[arg(long)]
+        snapshot_id: String,
+    },
+    /// Record an interview or follow-up date linked to an application snapshot through the Inbox workflow (§16.4).
+    InterviewFollowup {
+        #[arg(long)]
+        snapshot_id: String,
+        #[arg(long)]
+        due_date: String,
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Delete a retained career source and its derived records, retaining tombstones.
+    CareerDelete {
+        #[arg(long)]
+        profile_id: String,
+    },
     /// Submit a note classification goal (§8.1).
     SubmitNote {
         #[arg(long)]
@@ -109,6 +155,68 @@ enum Subcommands {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum MockCommand {
+    Start {
+        #[arg(long)]
+        profile_id: String,
+        #[arg(long)]
+        snapshot_id: String,
+    },
+    Inspect {
+        id: String,
+    },
+    /// Replace the complete set of owner overrides in a JSON field-to-answer map.
+    Revise {
+        id: String,
+        version: i64,
+        answers: PathBuf,
+    },
+    Approve {
+        id: String,
+        version: i64,
+        preview_sha256: String,
+    },
+    Submit {
+        id: String,
+        version: i64,
+        #[arg(long)]
+        lose_receipt: bool,
+    },
+    Reconcile {
+        id: String,
+        version: i64,
+    },
+}
+
+fn run_mock(
+    store: &mut cognitive_memory::DurableStore,
+    command: MockCommand,
+    now_ms: i64,
+) -> Result<serde_json::Value> {
+    use cognitive_memory::career_ops::MockDecision;
+    let (draft, receipt) = match command {
+        MockCommand::Start { profile_id, snapshot_id } => {
+            (store.start_mock_application(&profile_id, &snapshot_id, now_ms)?, None)
+        }
+        MockCommand::Inspect { id } => store.inspect_mock_application(&id)?,
+        MockCommand::Revise { id, version, answers } => {
+            let answers = serde_json::from_slice(&std::fs::read(answers)?)?;
+            store.decide_mock_application(&id, version, MockDecision::Revise(&answers), now_ms)?
+        }
+        MockCommand::Approve { id, version, preview_sha256 } => store.decide_mock_application(
+            &id, version, MockDecision::Approve(&preview_sha256), now_ms,
+        )?,
+        MockCommand::Submit { id, version, lose_receipt } => store.decide_mock_application(
+            &id, version, MockDecision::Submit { lose_receipt }, now_ms,
+        )?,
+        MockCommand::Reconcile { id, version } => store.decide_mock_application(
+            &id, version, MockDecision::Reconcile, now_ms,
+        )?,
+    };
+    Ok(serde_json::json!({ "draft": draft, "receipt": receipt }))
+}
+
 fn now_unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -116,11 +224,293 @@ fn now_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
+#[derive(Debug, Subcommand)]
+enum StandingNoteCommand {
+    /// Freeze a local note and register a schedule from its JSON file.
+    Register {
+        #[arg(long)]
+        schedule: PathBuf,
+        #[arg(long)]
+        on_review_request: bool,
+        #[arg(long)]
+        note: PathBuf,
+    },
+    /// Ingest a typed local review request from JSON.
+    Observe { file: PathBuf },
+    Status { id: String },
+    /// Stop creating new occurrences. Existing tasks retain their state.
+    Stop { id: String },
+    /// Queue due occurrences now, using the controller's clock.
+    Tick,
+}
+
+#[derive(Debug, Subcommand)]
+enum MemoryCommand {
+    /// Consolidate up to 16 changed or expired contexts while idle.
+    Consolidate,
+    /// Record an owner-confirmed fact from JSON, optionally correcting a previous source.
+    Record { file: PathBuf, #[arg(long)] replaces: Option<String> },
+    /// Resolve one subject/relation in an exact scope, with supporting sources.
+    Lookup { scope: String, subject: String, relation: String },
+    /// Export ranked FTS5 hits as JSON, bounded by the serialized byte budget.
+    Search {
+        scope: String, query: String,
+        #[arg(long, default_value_t = 8192, value_parser = clap::value_parser!(u32).range(2..=65536))]
+        max_bytes: u32,
+        #[arg(long)]
+        private_career: bool,
+    },
+    /// Delete an owner fact and its tracked derivatives.
+    Forget { id: String },
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let now_ms = now_unix_ms();
 
     match cli.command {
+        Subcommands::Memory { command } => {
+            if cli.controller_url.is_some() {
+                return Err(anyhow!("memory commands require the local owner CLI"));
+            }
+            let mut store = cognitive_memory::DurableStore::open(&cli.database)?;
+            let result = match command {
+                MemoryCommand::Consolidate => serde_json::json!({ "contexts_updated": store.consolidate_world(now_ms)? }),
+                MemoryCommand::Record { file, replaces } => {
+                    let fact = serde_json::from_slice(&std::fs::read(file)?)?;
+                    serde_json::json!({ "record_id": store.record_owner_fact(&fact, replaces.as_deref(), now_ms)? })
+                }
+                MemoryCommand::Lookup { scope, subject, relation } => {
+                    serde_json::to_value(store.world_answer(&scope, &subject, &relation, now_ms)?)?
+                }
+                MemoryCommand::Search { scope, query, private_career, max_bytes } => {
+                    let hits = store.search_memory_scoped(&query, &[&scope], private_career, now_ms, 32)?;
+                    let mut used = 2;
+                    let mut selected = Vec::new();
+                    for hit in hits {
+                        let value = serde_json::to_value(hit)?;
+                        let size = serde_json::to_vec(&value)?.len() + usize::from(!selected.is_empty());
+                        if used + size <= max_bytes as usize {
+                            used += size;
+                            selected.push(value);
+                        }
+                    }
+                    serde_json::Value::Array(selected)
+                }
+                MemoryCommand::Forget { id } => serde_json::to_value(store.forget_owner_fact(&id, now_ms)?)?,
+            };
+            println!("{}", serde_json::to_string(&result)?);
+            return Ok(());
+        }
+
+        Subcommands::StandingNote { command } => {
+            if cli.controller_url.is_some() {
+                return Err(anyhow!("standing note commands require the local owner CLI"));
+            }
+            let mut ctl = ControllerService::open(
+                &cli.database,
+                PolicyConfig::strict_local_slice(cli.sandbox_root, cli.allow_labeled_test_fake),
+            )?;
+            let store = ctl.store_mut();
+            let result = match command {
+                StandingNoteCommand::Register { schedule, note, on_review_request } => {
+                    let schedule = serde_json::from_slice(&std::fs::read(schedule)?)?;
+                    let input = std::fs::read(note)?;
+                    serde_json::to_value(store.register_note_trigger(&schedule, &input, on_review_request)?)?
+                }
+                StandingNoteCommand::Observe { file } => {
+                    let event = serde_json::from_slice(&std::fs::read(file)?)?;
+                    serde_json::json!({ "accepted": store.observe_standing_note(&event, now_ms)? })
+                }
+                StandingNoteCommand::Status { id } => serde_json::to_value(store.standing_note_status(&id)?)?,
+                StandingNoteCommand::Stop { id } => serde_json::to_value(store.stop_standing_note(&id)?)?,
+                StandingNoteCommand::Tick => serde_json::json!({
+                    "queued_goal_ids": store.tick_standing_notes(now_ms)?,
+                }),
+            };
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            return Ok(());
+        }
+
+        Subcommands::CareerProfileImport { .. } | Subcommands::CareerDelete { .. }
+            if cli.controller_url.is_some() =>
+        {
+            return Err(anyhow!(
+                "profile import and source deletion stay local to the owner CLI"
+            ));
+        }
+        Subcommands::CareerMock { command } => {
+            if let Some(url) = &cli.controller_url {
+                let token = std::env::var(&cli.auth_token_env)
+                    .map_err(|_| anyhow!("missing env var '{}'", cli.auth_token_env))?;
+                let client = RemoteControllerClient::new(url, token, Duration::from_secs(15))?;
+                let val = match command {
+                    MockCommand::Start {
+                        profile_id,
+                        snapshot_id,
+                    } => serde_json::json!({
+                        "draft": client.start_mock_application(&profile_id, &snapshot_id, now_ms)?,
+                        "receipt": null
+                    }),
+                    MockCommand::Inspect { id } => {
+                        serde_json::to_value(client.inspect_mock_application(&id)?)?
+                    }
+                    MockCommand::Revise {
+                        id,
+                        version,
+                        answers,
+                    } => {
+                        let answers = serde_json::from_slice(&std::fs::read(answers)?)?;
+                        serde_json::to_value(client.decide_mock_application(
+                            &id,
+                            version,
+                            cognitive_career::MockDecisionWire::Revise { answers },
+                            now_ms,
+                        )?)?
+                    }
+                    MockCommand::Approve {
+                        id,
+                        version,
+                        preview_sha256,
+                    } => serde_json::to_value(client.decide_mock_application(
+                        &id,
+                        version,
+                        cognitive_career::MockDecisionWire::Approve { preview_sha256 },
+                        now_ms,
+                    )?)?,
+                    MockCommand::Submit {
+                        id,
+                        version,
+                        lose_receipt,
+                    } => serde_json::to_value(client.decide_mock_application(
+                        &id,
+                        version,
+                        cognitive_career::MockDecisionWire::Submit { lose_receipt },
+                        now_ms,
+                    )?)?,
+                    MockCommand::Reconcile { id, version } => {
+                        serde_json::to_value(client.decide_mock_application(
+                            &id,
+                            version,
+                            cognitive_career::MockDecisionWire::Reconcile,
+                            now_ms,
+                        )?)?
+                    }
+                };
+                println!("{}", serde_json::to_string_pretty(&val)?);
+                return Ok(());
+            }
+            let mut ctl = ControllerService::open(
+                &cli.database,
+                PolicyConfig::strict_local_slice(cli.sandbox_root, cli.allow_labeled_test_fake),
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&run_mock(ctl.store_mut(), command, now_ms)?)?
+            );
+            return Ok(());
+        }
+        Subcommands::CareerProfileImport { file } => {
+            let profile: cognitive_career::CandidateProfile =
+                serde_json::from_slice(&std::fs::read(file)?)?;
+            let mut ctl = ControllerService::open(
+                &cli.database,
+                PolicyConfig::strict_local_slice(cli.sandbox_root, cli.allow_labeled_test_fake),
+            )?;
+            let profile_id = ctl.store_mut().save_candidate_profile(&profile, now_ms)?;
+            println!("{}", serde_json::json!({ "profile_id": profile_id }));
+            return Ok(());
+        }
+        Subcommands::CareerPrepare { profile_id, job } => {
+            let job = cognitive_career::JobPosting::parse_json(&std::fs::read_to_string(job)?)?;
+            if let Some(url) = &cli.controller_url {
+                let token = std::env::var(&cli.auth_token_env)
+                    .map_err(|_| anyhow!("missing env var '{}'", cli.auth_token_env))?;
+                let client = RemoteControllerClient::new(url, token, Duration::from_secs(15))?;
+                let res = client.prepare_career_application(&profile_id, job, false, now_ms)?;
+                println!("{}", serde_json::to_string_pretty(&res.prepared)?);
+                return Ok(());
+            }
+            let mut ctl = ControllerService::open(
+                &cli.database,
+                PolicyConfig::strict_local_slice(cli.sandbox_root, cli.allow_labeled_test_fake),
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&ctl.prepare_career_application(
+                    &profile_id,
+                    &job,
+                    now_ms
+                )?)?
+            );
+            return Ok(());
+        }
+        Subcommands::InterviewBrief { snapshot_id } => {
+            if let Some(url) = &cli.controller_url {
+                let token = std::env::var(&cli.auth_token_env)
+                    .map_err(|_| anyhow!("missing env var '{}'", cli.auth_token_env))?;
+                let client = RemoteControllerClient::new(url, token, Duration::from_secs(15))?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&client.prepare_interview_brief(&snapshot_id, now_ms)?)?
+                );
+                return Ok(());
+            }
+            let mut ctl = ControllerService::open(
+                &cli.database,
+                PolicyConfig::strict_local_slice(cli.sandbox_root, cli.allow_labeled_test_fake),
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&ctl.prepare_interview_brief(&snapshot_id, now_ms)?)?
+            );
+            return Ok(());
+        }
+        Subcommands::InterviewFollowup {
+            snapshot_id,
+            due_date,
+            title,
+        } => {
+            if let Some(url) = &cli.controller_url {
+                let token = std::env::var(&cli.auth_token_env)
+                    .map_err(|_| anyhow!("missing env var '{}'", cli.auth_token_env))?;
+                let client = RemoteControllerClient::new(url, token, Duration::from_secs(15))?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&client.record_interview_followup(
+                        &snapshot_id,
+                        title,
+                        &due_date,
+                        &cli.timezone,
+                        now_ms,
+                    )?)?
+                );
+                return Ok(());
+            }
+            let mut ctl = ControllerService::open(
+                &cli.database,
+                PolicyConfig::strict_local_slice(cli.sandbox_root, cli.allow_labeled_test_fake),
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&ctl.store_mut().record_interview_followup(
+                    &snapshot_id,
+                    title.as_deref(),
+                    &due_date,
+                    &cli.timezone,
+                    now_ms,
+                )?)?
+            );
+            return Ok(());
+        }
+        Subcommands::CareerDelete { profile_id } => {
+            let mut ctl = ControllerService::open(&cli.database,
+                PolicyConfig::strict_local_slice(cli.sandbox_root, cli.allow_labeled_test_fake))?;
+            ctl.store().candidate_profile(&profile_id)?;
+            let deleted = ctl.store_mut().delete_memory_cascade(&profile_id, "owner_delete_career_source", now_ms)?;
+            println!("{}", serde_json::json!({ "deleted_record_ids": deleted }));
+            return Ok(());
+        }
         Subcommands::Health => {
             if let Some(url) = &cli.controller_url {
                 let token = std::env::var(&cli.auth_token_env)

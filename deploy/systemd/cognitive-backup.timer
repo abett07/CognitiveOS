@@ -1,0 +1,13 @@
+# CognitiveOS v3 — Daily Online SQLite Backup Timer (Pi 4B)
+
+[Unit]
+Description=Daily CognitiveOS v3 Online SQLite Backup & Retention Verification
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+RandomizedDelaySec=10m
+Persistent=true
+Unit=cognitive-backup.service
+
+[Install]
+WantedBy=timers.target

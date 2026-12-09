@@ -14,6 +14,8 @@ pub struct PolicyConfig {
     pub allowed_scopes: BTreeSet<String>,
     pub allowed_actions: BTreeSet<String>,
     pub sandbox_root: PathBuf,
+    /// Optional expected sandbox root prefixes on remote workstation workers (e.g. `/home/gypsy/...`).
+    pub remote_worker_sandbox_roots: Vec<PathBuf>,
     pub approval_ttl_ms: i64,
     pub allow_labeled_test_fake: bool,
 }
@@ -30,9 +32,15 @@ impl PolicyConfig {
             allowed_scopes,
             allowed_actions,
             sandbox_root,
+            remote_worker_sandbox_roots: Vec::new(),
             approval_ttl_ms: 300_000,
             allow_labeled_test_fake,
         }
+    }
+
+    pub fn with_remote_worker_sandbox_root(mut self, root: PathBuf) -> Self {
+        self.remote_worker_sandbox_roots.push(root);
+        self
     }
 }
 
@@ -136,15 +144,23 @@ impl PolicyEngine {
         }
 
         let expected_lexical_dir = self.config.sandbox_root.join(task_id);
-        let within_canonical = self
-            .config
-            .sandbox_root
-            .canonicalize()
-            .ok()
-            .map(|root| target_path.starts_with(root.join(task_id)))
-            .unwrap_or(false);
+        let matches_root = |root: &Path| {
+            let within_canonical = root
+                .canonicalize()
+                .ok()
+                .map(|c| target_path.starts_with(c.join(task_id)))
+                .unwrap_or(false);
+            within_canonical || target_path.starts_with(root.join(task_id))
+        };
 
-        if !within_canonical && !target_path.starts_with(&expected_lexical_dir) {
+        let allowed = matches_root(&self.config.sandbox_root)
+            || self
+                .config
+                .remote_worker_sandbox_roots
+                .iter()
+                .any(|r| matches_root(r));
+
+        if !allowed {
             return Err(ContractError::SandboxViolation(format!(
                 "target '{}' escapes per-task sandbox '{}'",
                 target_path.display(),

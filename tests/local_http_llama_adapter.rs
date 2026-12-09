@@ -57,7 +57,12 @@ fn local_http_llama_backend_drives_production_policy_slice_with_http_repair() {
                 post(
                     |State(counter): State<Arc<AtomicUsize>>,
                      Json(body): Json<serde_json::Value>| async move {
-                        assert_eq!(body["response_format"]["type"], "json_object");
+                        assert_eq!(body["response_format"]["type"], "json_schema");
+                        assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
+                        assert_eq!(
+                            body["response_format"]["json_schema"]["schema"]["additionalProperties"],
+                            false
+                        );
                         let turn = counter.fetch_add(1, Ordering::SeqCst);
                         // First call emits malformed enum value to exercise 1-pass repair over HTTP;
                         // second call emits valid closed-enum JSON.

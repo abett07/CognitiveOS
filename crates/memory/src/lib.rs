@@ -1,8 +1,12 @@
 //! Single-writer SQLite WAL durable state, lease/approval/effect store, and §9 memory engine.
 
+pub mod budgets;
+pub mod career_ops;
 pub mod health_ops;
 pub mod inbox_today;
 pub mod review_ops;
+pub mod standing;
+pub mod world;
 
 use std::path::{Path, PathBuf};
 
@@ -53,7 +57,7 @@ pub struct DurableStore {
 
 impl DurableStore {
     pub fn open(path: &Path) -> Result<Self, ContractError> {
-        Self::open_up_to_version(path, 2)
+        Self::open_up_to_version(path, 6)
     }
 
     pub fn open_up_to_version(path: &Path, max_version: i64) -> Result<Self, ContractError> {
@@ -142,6 +146,51 @@ impl DurableStore {
                 .map_err(|e| ContractError::Storage(e.to_string()))?;
         }
 
+        if current_ver < 3 && max_version >= 3 {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| ContractError::Storage(e.to_string()))?;
+            // Another controller process may have upgraded while this connection waited.
+            let applied: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 3)",
+                [], |row| row.get(0),
+            ).map_err(|e| ContractError::Storage(e.to_string()))?;
+            if !applied {
+                tx.execute_batch(include_str!("../../../migrations/0003_standing_note_goals.sql"))
+                    .map_err(|e| ContractError::Storage(format!("apply migration 0003: {e}")))?;
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at_ms)
+                     VALUES (3, '0003_standing_note_goals', 0)",
+                    [],
+                ).map_err(|e| ContractError::Storage(e.to_string()))?;
+            }
+            tx.commit().map_err(|e| ContractError::Storage(e.to_string()))?;
+        }
+
+        if current_ver < 4 && max_version >= 4 {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(world::storage)?;
+            tx.execute_batch(include_str!("../../../migrations/0004_world_facts.sql"))
+                .map_err(world::storage)?;
+            tx.commit().map_err(world::storage)?;
+        }
+
+        if current_ver < 5 && max_version >= 5 {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(world::storage)?;
+            tx.execute_batch(include_str!("../../../migrations/0005_standing_note_events.sql"))
+                .map_err(world::storage)?;
+            tx.commit().map_err(world::storage)?;
+        }
+
+        if current_ver < 6 && max_version >= 6 {
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(world::storage)?;
+            tx.execute_batch(include_str!("../../../migrations/0006_goal_budgets.sql"))
+                .map_err(world::storage)?;
+            tx.commit().map_err(world::storage)?;
+        }
+
         Ok(Self {
             conn,
             db_path: path.to_path_buf(),
@@ -202,8 +251,10 @@ impl DurableStore {
         req: &SubmitGoalRequest,
         now_ms: i64,
     ) -> Result<GoalSummary, ContractError> {
+        if req.request_id.starts_with(standing::REQUEST_PREFIX) {
+            return Err(ContractError::InvalidState("standing goal request IDs are reserved".into()));
+        }
         let req_sha = req.canonical_request_sha256();
-        let input_sha = req.input_sha256();
 
         if let Some((existing_goal_id, existing_req_sha)) = self
             .conn
@@ -228,13 +279,30 @@ impl DurableStore {
         let goal_id = self.next_id("goal", now_ms, &req.request_id);
         let task_id = self.next_id("task", now_ms, &goal_id);
         let event_id = self.next_id("evt", now_ms, &task_id);
-        let corr_id = format!("corr-{goal_id}");
 
         let tx = self
             .conn
             .transaction()
             .map_err(|e| ContractError::Storage(e.to_string()))?;
 
+        Self::insert_queued_goal(&tx, req, &goal_id, &task_id, &event_id, now_ms)?;
+        tx.commit()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        self.get_goal_summary(&goal_id)
+    }
+
+    fn insert_queued_goal(
+        tx: &rusqlite::Transaction<'_>,
+        req: &SubmitGoalRequest,
+        goal_id: &str,
+        task_id: &str,
+        event_id: &str,
+        now_ms: i64,
+    ) -> Result<(), ContractError> {
+        let req_sha = req.canonical_request_sha256();
+        let input_sha = req.input_sha256();
+        let corr_id = format!("corr-{goal_id}");
         tx.execute(
             "INSERT INTO goals (
                 goal_id, request_id, request_sha256, owner, scope, goal_kind,
@@ -299,10 +367,7 @@ impl DurableStore {
         )
         .map_err(|e| ContractError::Storage(e.to_string()))?;
 
-        tx.commit()
-            .map_err(|e| ContractError::Storage(e.to_string()))?;
-
-        self.get_goal_summary(&goal_id)
+        Ok(())
     }
 
     /// Requeues tasks whose active worker lease expired without completion, preserving prior
@@ -1059,16 +1124,24 @@ impl DurableStore {
         entry: &MemoryEntryInput,
         now_ms: i64,
     ) -> Result<(), ContractError> {
+        let tx = self.conn.transaction().map_err(world::storage)?;
+        Self::insert_memory_rows(&tx, entry, now_ms)?;
+        tx.commit().map_err(world::storage)
+    }
+
+    fn insert_memory_rows(
+        tx: &rusqlite::Transaction<'_>, entry: &MemoryEntryInput, now_ms: i64,
+    ) -> Result<(), ContractError> {
         if entry.source_kind == "untrusted_external" && entry.memory_class == "procedural" {
-            return Err(ContractError::PolicyDenied {
-                reason: "untrusted_external content cannot create standing procedural instructions"
-                    .to_string(),
-            });
+            return Err(ContractError::PolicyDenied { reason: "untrusted procedural source".into() });
         }
-        let tx = self
-            .conn
-            .transaction()
-            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        let deleted: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM deletion_tombstones WHERE record_id=?1)",
+            [&entry.record_id], |row| row.get(0),
+        ).map_err(world::storage)?;
+        if deleted {
+            return Err(ContractError::InvalidState("source was deleted".into()));
+        }
         tx.execute(
             "INSERT INTO memory_records (
                 record_id, memory_class, scope, sensitivity, source_kind, source_ref,
@@ -1094,8 +1167,6 @@ impl DurableStore {
             params![entry.record_id, entry.statement],
         )
         .map_err(|e| ContractError::Storage(e.to_string()))?;
-        tx.commit()
-            .map_err(|e| ContractError::Storage(e.to_string()))?;
         Ok(())
     }
 
@@ -1124,20 +1195,18 @@ impl DurableStore {
         correction: &MemoryEntryInput,
         now_ms: i64,
     ) -> Result<(), ContractError> {
-        self.insert_memory(correction, now_ms)?;
-        let updated = self
-            .conn
-            .execute(
-                "UPDATE memory_records SET superseded_by_id = ?1 WHERE record_id = ?2",
-                params![correction.record_id, old_record_id],
-            )
-            .map_err(|e| ContractError::Storage(e.to_string()))?;
-        if updated == 0 {
-            return Err(ContractError::NotFound(format!(
-                "memory_record '{old_record_id}'"
-            )));
+        let tx = self.conn.transaction().map_err(world::storage)?;
+        Self::insert_memory_rows(&tx, correction, now_ms)?;
+        let changed = tx.execute(
+            "UPDATE memory_records SET superseded_by_id = ?1
+             WHERE record_id = ?2 AND record_id <> ?1 AND scope = ?3 AND sensitivity = ?4
+               AND superseded_by_id IS NULL",
+            params![correction.record_id, old_record_id, correction.scope, correction.sensitivity],
+        ).map_err(world::storage)?;
+        if changed != 1 {
+            return Err(ContractError::InvalidState("correction requires a current source of matching scope and sensitivity".into()));
         }
-        Ok(())
+        tx.commit().map_err(world::storage)
     }
 
     /// Filters by requesting scope, sensitivity allowance, validity window, and supersession
@@ -1150,56 +1219,41 @@ impl DurableStore {
         now_ms: i64,
         limit: usize,
     ) -> Result<Vec<RetrievedMemory>, ContractError> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT m.record_id, m.statement, m.source_kind, m.source_ref, m.sensitivity, m.scope
-                 FROM memory_fts f
-                 JOIN memory_records m ON m.record_id = f.record_id
-                 WHERE memory_fts MATCH ?1
-                   AND m.superseded_by_id IS NULL
-                   AND m.valid_from_ms <= ?2
-                   AND (m.expires_at_ms IS NULL OR m.expires_at_ms > ?2)
-                 ORDER BY bm25(memory_fts) ASC
-                 LIMIT ?3",
-            )
-            .map_err(|e| ContractError::Storage(e.to_string()))?;
-
-        let rows = stmt
-            .query_map(params![fts_query, now_ms, limit as i64 * 4], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                ))
-            })
-            .map_err(|e| ContractError::Storage(e.to_string()))?;
-
-        let mut results = Vec::new();
-        for row in rows {
-            let (record_id, statement, source_kind, source_ref, sensitivity, scope) =
-                row.map_err(|e| ContractError::Storage(e.to_string()))?;
-            if !allowed_scopes.contains(&scope.as_str()) {
-                continue;
-            }
-            if sensitivity == "private_career" && !allow_private_career {
-                continue;
-            }
-            results.push(RetrievedMemory {
-                record_id,
-                statement,
-                source_kind,
-                source_ref,
-                sensitivity,
-            });
-            if results.len() >= limit {
-                break;
-            }
+        if allowed_scopes.is_empty() || limit == 0 {
+            return Ok(Vec::new());
         }
-        Ok(results)
+        let scopes = serde_json::to_string(allowed_scopes)
+            .map_err(|e| ContractError::Serialization(e.to_string()))?;
+        let mut stmt = self.conn.prepare(
+            "SELECT m.record_id, m.statement, m.source_kind, m.source_ref, m.sensitivity
+             FROM memory_fts JOIN memory_records m ON m.record_id = memory_fts.record_id
+             WHERE memory_fts MATCH ?1 AND m.scope IN (SELECT value FROM json_each(?2))
+               AND (m.sensitivity IN ('public','personal') OR (?3 AND m.sensitivity = 'private_career'))
+               AND m.superseded_by_id IS NULL AND m.valid_from_ms <= ?4
+               AND (m.expires_at_ms IS NULL OR m.expires_at_ms > ?4)
+               AND NOT EXISTS (
+                   WITH RECURSIVE ancestors(id) AS (
+                       SELECT parent_record_id FROM memory_derivations
+                        WHERE derived_kind='memory_record' AND derived_ref=m.record_id
+                       UNION
+                       SELECT edge.parent_record_id FROM ancestors a JOIN memory_derivations edge
+                         ON edge.derived_kind='memory_record' AND edge.derived_ref=a.id
+                   )
+                   SELECT 1 FROM ancestors LEFT JOIN memory_records parent ON parent.record_id=ancestors.id
+                    WHERE parent.record_id IS NULL OR parent.superseded_by_id IS NOT NULL
+                       OR parent.valid_from_ms>?4 OR parent.expires_at_ms<=?4
+                       OR parent.scope NOT IN (SELECT value FROM json_each(?2))
+                       OR NOT (parent.sensitivity IN ('public','personal')
+                               OR (?3 AND parent.sensitivity='private_career'))
+               )
+             ORDER BY bm25(memory_fts), m.record_id LIMIT ?5"
+        ).map_err(world::storage)?;
+        let rows = stmt.query_map(params![fts_query, scopes, allow_private_career, now_ms,
+            i64::try_from(limit).unwrap_or(i64::MAX)], |r| Ok(RetrievedMemory {
+                record_id: r.get(0)?, statement: r.get(1)?, source_kind: r.get(2)?,
+                source_ref: r.get(3)?, sensitivity: r.get(4)?,
+            })).map_err(world::storage)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(world::storage)
     }
 
     /// Deletes a memory record, its FTS5 entries, and derived records/artifacts, recording an
@@ -1210,6 +1264,17 @@ impl DurableStore {
         reason_code: &str,
         now_ms: i64,
     ) -> Result<Vec<String>, ContractError> {
+        self.purge_memory(record_id, reason_code, now_ms, false)
+    }
+
+    fn purge_memory(
+        &mut self, record_id: &str, reason_code: &str, now_ms: i64, replay: bool,
+    ) -> Result<Vec<String>, ContractError> {
+        // Fence concurrent writers before discovering descendants, so a new derivation
+        // cannot appear between traversal and deletion.
+        let tx = self.conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
         let mut to_purge = vec![record_id.to_string()];
         let mut artifact_paths = Vec::new();
         let mut idx = 0;
@@ -1217,8 +1282,7 @@ impl DurableStore {
         while idx < to_purge.len() {
             let current = to_purge[idx].clone();
             idx += 1;
-            let mut stmt = self
-                .conn
+            let mut stmt = tx
                 .prepare(
                     "SELECT derived_kind, derived_ref
                      FROM memory_derivations
@@ -1240,14 +1304,9 @@ impl DurableStore {
             }
         }
 
-        let tx = self
-            .conn
-            .transaction()
-            .map_err(|e| ContractError::Storage(e.to_string()))?;
-
         for id in to_purge.iter().rev() {
             tx.execute(
-                "UPDATE memory_records SET superseded_by_id = NULL WHERE superseded_by_id = ?1",
+                "UPDATE memory_records SET superseded_by_id = record_id WHERE superseded_by_id = ?1",
                 params![id],
             )
             .map_err(|e| ContractError::Storage(e.to_string()))?;
@@ -1275,13 +1334,25 @@ impl DurableStore {
             .map_err(|e| ContractError::Storage(e.to_string()))?;
         }
 
-        tx.commit()
-            .map_err(|e| ContractError::Storage(e.to_string()))?;
-
-        for path in &artifact_paths {
-            let _ = std::fs::remove_file(path);
+        // Retain the graph on failure, so retry can finish outstanding file removals.
+        // A backup can name a file on a different machine or a reused live path.
+        for path in artifact_paths {
+            if replay {
+                match std::fs::symlink_metadata(&path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Ok(_) => return Err(ContractError::Storage(
+                        "restored source references an existing artifact; reconcile the archive before retrieval".into()
+                    )),
+                    Err(e) => return Err(ContractError::Storage(format!("inspect archived derivative: {e}"))),
+                }
+            }
+            match std::fs::remove_file(&path) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(ContractError::Storage(format!("remove derived artifact: {e}"))),
+            }
         }
-
+        tx.commit().map_err(world::storage)?;
         Ok(to_purge)
     }
 
@@ -1307,7 +1378,7 @@ impl DurableStore {
         let mut purged = 0;
         for (record_id, reason) in tombstones {
             purged += self
-                .delete_memory_cascade(record_id, reason, now_ms)?
+                .purge_memory(record_id, reason, now_ms, true)?
                 .len();
         }
         Ok(purged)

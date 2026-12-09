@@ -389,10 +389,30 @@ pub trait ControllerEndpoint {
         reason: &str,
         now_ms: i64,
     ) -> Result<GoalSummary, ContractError>;
+
+    /// Reports step, token, and wall-clock consumption for per-goal budget enforcement (§8, §13).
+    /// Returns `Err(ContractError::PolicyDenied)` and blocks the task if any configured limit is exceeded.
+    #[allow(clippy::too_many_arguments)]
+    fn record_budget_usage(
+        &mut self,
+        _task_id: &str,
+        _lease_generation: i64,
+        _steps_delta: u32,
+        _prompt_tokens_delta: u32,
+        _completion_tokens_delta: u32,
+        _wall_ms_delta: u64,
+        _now_ms: i64,
+    ) -> Result<(), ContractError> {
+        Ok(())
+    }
 }
 
 /// Full controller administration + worker RPC surface exposed by `ControllerService` to `cognitive-api`.
 pub trait ControllerHost: ControllerEndpoint + Send + 'static {
+    fn consolidate_world(&mut self, now_ms: i64) -> Result<usize, ContractError>;
+
+    fn tick_standing_notes(&mut self, now_ms: i64) -> Result<Vec<String>, ContractError>;
+
     fn submit_goal_request(
         &mut self,
         req: &SubmitGoalRequest,

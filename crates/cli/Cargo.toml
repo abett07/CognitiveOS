@@ -9,12 +9,17 @@ name = "cogctl"
 path = "src/main.rs"
 
 [dependencies]
+cognitive-career.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 cognitive-api.workspace = true
 cognitive-contracts.workspace = true
 cognitive-controller.workspace = true
 cognitive-inference.workspace = true
+cognitive-memory.workspace = true
 cognitive-policy.workspace = true
 cognitive-worker.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

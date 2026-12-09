@@ -1,0 +1,25 @@
+{
+  "ats_platform": "lever",
+  "ats_job_id": "lv-992014",
+  "company": "EdgeMesh Systems",
+  "title": "Staff Distributed Runtime Engineer",
+  "source_url": "https://jobs.lever.co/edgemesh/992014",
+  "location": "Remote (US)",
+  "required_skills": [
+    "Rust",
+    "Tokio async networking",
+    "WireGuard authenticated RPC",
+    "Formal TLA+ protocol verification"
+  ],
+  "description": "Build lease-fenced Rust distributed worker protocols over WireGuard and Tokio with deterministic crash reconciliation.",
+  "captcha_present": false,
+  "mfa_required": false,
+  "fields": [
+    { "field_id": "full_name", "label": "Full Name", "semantic": "full_name", "required": true, "sensitive": false },
+    { "field_id": "email", "label": "Email", "semantic": "email", "required": true, "sensitive": false },
+    { "field_id": "resume", "label": "Resume", "semantic": "resume_file", "required": true, "sensitive": false },
+    { "field_id": "github", "label": "GitHub URL", "semantic": "github_url", "required": false, "sensitive": false },
+    { "field_id": "sponsorship_needed", "label": "Will you now or in the future require visa sponsorship?", "semantic": "requires_sponsorship", "required": true, "sensitive": true },
+    { "field_id": "veteran_status", "label": "Veteran Status (Voluntary Demographic)", "semantic": "demographic_veteran", "required": false, "sensitive": true }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "CognitiveOS Career Companion",
+  "version": "0.1.0",
+  "description": "Single-owner local career capture and review companion for CognitiveOS. Zero external telemetry.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ],
+  "optional_host_permissions": [
+    "https://boards.greenhouse.io/*",
+    "https://job-boards.greenhouse.io/*",
+    "https://jobs.lever.co/*",
+    "https://jobs.ashbyhq.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "CognitiveOS Career Companion",
+    "default_popup": "popup.html"
+  }
+}

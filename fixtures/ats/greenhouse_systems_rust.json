@@ -1,0 +1,28 @@
+{
+  "ats_platform": "greenhouse",
+  "ats_job_id": "gh-482910",
+  "company": "Sovereign Compute Labs",
+  "title": "Principal Rust Systems Engineer",
+  "source_url": "https://boards.greenhouse.io/sovereigncompute/jobs/482910",
+  "location": "Remote (US Central)",
+  "required_skills": [
+    "Rust",
+    "SQLite WAL",
+    "Linux systemd",
+    "CUDA local inference",
+    "Kubernetes multi-tenant operators"
+  ],
+  "description": "Design and build durable Rust single-writer SQLite WAL orchestration, hardened Linux systemd services, and bounded CUDA local inference adapters.",
+  "captcha_present": false,
+  "mfa_required": false,
+  "fields": [
+    { "field_id": "first_name", "label": "First Name", "semantic": "first_name", "required": true, "sensitive": false },
+    { "field_id": "last_name", "label": "Last Name", "semantic": "last_name", "required": true, "sensitive": false },
+    { "field_id": "email", "label": "Email", "semantic": "email", "required": true, "sensitive": false },
+    { "field_id": "location_city", "label": "Location", "semantic": "location", "required": true, "sensitive": false },
+    { "field_id": "resume_upload", "label": "Resume/CV", "semantic": "resume_file", "required": true, "sensitive": false },
+    { "field_id": "work_auth_us", "label": "Are you legally authorized to work in the United States?", "semantic": "work_authorization_us", "required": true, "sensitive": true },
+    { "field_id": "eeo_gender", "label": "Gender (Optional EEO)", "semantic": "demographic_gender", "required": false, "sensitive": true },
+    { "field_id": "privacy_consent", "label": "Acknowledge Applicant Privacy Notice", "semantic": "privacy_consent", "required": true, "sensitive": true }
+  ]
+}

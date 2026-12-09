@@ -4,36 +4,98 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
-## Current task
+## Latest verified slices — T-020 & T-021
 
-- **Goal / acceptance case:**
-  1. **If owner approves `T-007` download:** Execute live RTX 4050 Mobile smoke test via `sh scripts/run-t007-rtx4050-smoke.sh` (`LocalHttpLlamaBackend` against real `Ternary-Bonsai-2-4B-PTQ1_0.gguf` on CUDA 13.3 `llama-server`).
-  2. **Next unblocked local slice (no downloads or packages needed):** Implement Phase 8 / §12 / §16.4 Career Mock ATS Engine & Interview Brief workflow (`crates/career`, `extension/`, `fixtures/ats/`).
-- **Branch / last known commit:** `main` @ `39bf277` (plus this `HANDOFF.md` refresh commit) in `/home/gypsy/Documents/Projects/CognitiveOS`.
-- **Files touched in latest verified milestone:**
-  - `AGENTS.md`, `models.lock`, `migrations/0002_health_inbox_today_review.sql`, `scripts/run-t007-rtx4050-smoke.sh`
-  - `crates/contracts/src/{lib.rs,ops.rs}`, `crates/memory/src/{lib.rs,health_ops.rs,inbox_today.rs,review_ops.rs}`
-  - `crates/dashboard/{Cargo.toml,src/lib.rs}`, `crates/controller/src/lib.rs`, `crates/api/{Cargo.toml,src/lib.rs}`, `crates/cli/src/main.rs`
-  - `tests/{local_http_llama_adapter.rs,degraded_health_and_upgrade.rs,inbox_and_today_workflow.rs,review_queue_and_dashboard.rs}`, `docs/task-board.md`
-- **Last commands actually run and observed results (`[Host: Ubuntu 26.04.1 Workstation]`):**
-  1. `cargo test --workspace` -> **exit 0 (`18 passed; 0 failed`, 0 warnings)**:
-     - `slice_note_classification` (`7 passed`, `[Fixture: Synthetic]`)
-     - `authenticated_http_protocol` (`2 passed`, `[Fixture: Synthetic]`)
-     - `local_http_llama_adapter` (`2 passed`, `[Fixture: Loopback HTTP Wire Test — production policy allow_labeled_test_fake=false, no model weights]`)
-     - `degraded_health_and_upgrade` (`3 passed`, §10.1 asleep worker, protocol mismatch, storage reserve/floor retry, `v1 -> v2` upgrade, failed-`v3` snapshot retention)
-     - `inbox_and_today_workflow` (`2 passed`, §16.1 offline `"next Friday"` capture/confirm/restart/complete + §16.2 US DST skipped/repeated local hours, snooze, quiet hours, 2-day outage catch-up digest)
-     - `review_queue_and_dashboard` (`1 passed`, §16.3 all 4 review situations, 2-tab optimistic version lock, live `/dashboard` HTML parity)
-     - `cognitive-memory` unit suite (`1 passed`, §9.1 scoped FTS5, supersession, cascade delete, backup tombstone replay)
-  2. `./target/debug/cogctl` separate-process CLI verification (`inbox-capture`, `inbox-confirm`, `today`, `health`, `needs-review`) -> **exit 0**.
-- **Partial work or running jobs to inspect:** None (`0` background tasks, clean `git status --short --branch`).
-- **Next command and expected observation:**
-  - Verify clean baseline on takeover:
-    `cd /home/gypsy/Documents/Projects/CognitiveOS && git status --short --branch && cargo test --workspace` -> expect clean `## main` and `18 passed; 0 failed`.
-  - Once owner approves `T-007` download:
-    `cd /home/gypsy/Documents/Projects/CognitiveOS && sh scripts/run-t007-rtx4050-smoke.sh` -> downloads & SHA-256-verifies PrismML `prism-b12335-2a9effa` CUDA 13.3 runtime + `Ternary-Bonsai-2-4B-PTQ1_0.gguf`, logs `nvidia-smi` VRAM before/during load, and executes cold + warm `cogctl` / `cognitive-worker` runs with `allow_labeled_test_fake=false`.
-- **Pending owner decision or external effect:**
-  1. **`T-007` User-Space Download Approval (No `sudo` / No APT Packages Required):**
-     - Runtime archive: `llama-prism-b12335-2a9effa-bin-linux-cuda-13.3-x64.tar.gz` (`230,546,672` bytes, SHA-256 `d036d094772a0e9c43b8c83781363b656a527f02e79b61a698482bf33dbe9782`) from official `PrismML-Eng/llama.cpp`.
-     - Model weights: `Ternary-Bonsai-2-4B-PTQ1_0.gguf` (`949,549,920` bytes, SHA-256 `56711263ec9a9ffeaa74a3a0e58dece8127cf9268404746c721113ca76994d60`) from `prism-ml/Ternary-Bonsai-2-4B-gguf` (locked in [`models.lock`](models.lock)).
-  2. **`T-008` Cross-Stdlib Package Approval (For Live Pi Deployment):**
-     - `sudo apt-get install -y rustup musl-tools rustfmt rust-clippy` followed by `rustup target add aarch64-unknown-linux-musl` so `cognitive-controller` links statically without hitting `pi@raspberrypi`'s `Debian GLIBC 2.41` vs Ubuntu `2.43` mismatch.
+- **`T-020` §13.3 Antigravity ↔ Codex Single-Writer Quota Failover Launcher (`[Host: Ubuntu 26.04.1 Workstation]` `[Fixture: Synthetic]`):**
+  - Added `scripts/agent-failover-launcher.py` enforcing an exclusive non-blocking OS `flock` (`var/agent-worktree.lock`, exit `73` `LOCK_HELD` on concurrent writer), bidirectional quota/rate-limit failover (`antigravity` ↔ `codex`) with `HANDOFF.md` SHA-256 verification and JSONL audit log, and fail-closed behavior on non-quota errors.
+  - Verified via `cargo test --test agent_failover_launcher --offline` (`2 passed; 0 failed`).
+- **`T-021` Phase 12 Hardened `systemd` Templates & Online SQLite Backup/Retention Drill (`[Host: Ubuntu 26.04.1 Workstation]` `[Fixture: Synthetic]`):**
+  - Added reviewable, hardened `systemd` unit/timer templates under `deploy/systemd/` (`cognitive-controller.service`, `cognitive-worker.service`, `cognitive-backup.service`, `cognitive-backup.timer`) with `NoNewPrivileges=yes`, `PrivateTmp=yes`, `ProtectSystem=strict`, `UMask=0077`, `EnvironmentFile=` secret separation, and zero inline tokens/IPs. Not installed on host or Pi (awaits owner approval).
+  - Added `scripts/backup-and-verify.sh` enforcing ext4-only online `sqlite3.backup()`, `PRAGMA integrity_check`, SHA-256 manifest verification, disposable restore drill, and `--keep N` retention pruning.
+  - Verified via `cargo test --test backup_retention_and_deploy --offline` (`2 passed; 0 failed`).
+- **Full workspace verification (`[Host: Ubuntu 26.04.1 Workstation]`):**
+  - `cargo test --workspace --offline`: **exit 0 (`46 passed; 0 failed`, 0 warnings)**.
+  - `cargo check --workspace --all-targets --offline`: **exit 0**.
+  - `git diff --check`: **exit 0**.
+
+## Latest verified slices — T-018 & T-019
+
+- **`T-018` Per-Goal Step, Token & Wall-Clock Budgets (`[Host: Ubuntu 26.04.1 Workstation]` `[Fixture: Synthetic]`):**
+  - Added closed-schema `GoalBudget` & `GoalBudgetUsage` (`crates/cognition/src/lib.rs`), `TokenUsage` parsing from `llama-server` `/usage` with deterministic fallback (`crates/inference/src/lib.rs`), migration `0006_goal_budgets.sql` (`goal_budgets` + `standing_goal_budgets`), and durable atomic budget enforcement (`crates/memory/src/budgets.rs`).
+  - Wired `ControllerEndpoint::record_budget_usage` across `crates/contracts`, `crates/controller`, and `crates/worker`, plus defense-in-depth budget exhaustion checks in `ControllerService::authorize_action` and atomic standing-goal budget inheritance in `DurableStore::tick_standing_notes`.
+  - Verified via `cargo test --test goal_budgets --offline` (`3 passed; 0 failed`): v5 -> v6 upgrade, closed-schema validation, restart persistence, step-cap & token-cap fail-closed blocking (`TaskStatus::Blocked`, `goals.status='suspended'`, zero artifacts written), and standing-goal budget inheritance.
+- **`T-019` Sandboxed Engineering & Craft Anything Patch/Test Workflow (`[Host: Ubuntu 26.04.1 Workstation]` `[Fixture: Synthetic]` + Real `git worktree` & `bubblewrap 0.11.1`):**
+  - Added workspace crate `crates/engineering` (`IsolatedWorktree`, `run_in_bwrap_sandbox`, `evaluate_patch_proposal`) executing verification commands inside real `bwrap --unshare-net --unshare-ipc --unshare-uts --unshare-pid --die-with-parent --new-session --clearenv` with writable bind restricted strictly to the detached worktree at `/work` (zero host secrets, zero host `$HOME`, zero network, never auto-merges).
+  - Verified via `cargo test --test engineering_sandbox --offline` (`3 passed; 0 failed`): end-to-end patch verification + canonical SHA-256 diff with untouched primary repo and pruned worktree; env/file/loopback-network isolation + timeout kill; path-traversal and `.git/` write rejection.
+- **Full workspace verification (`[Host: Ubuntu 26.04.1 Workstation]`):**
+  - `cargo test --workspace --offline`: **exit 0 (`42 passed; 0 failed`, 0 warnings)**.
+  - `cargo check --workspace --all-targets --offline`: **exit 0**.
+  - `git diff --check`: **exit 0**.
+
+## T-017 standing review events
+
+[Host: Ubuntu 26.04.1 Workstation] [Fixture: Synthetic] Migration 0005 adds durable local review events and debounced pending dispatch. The complete offline workspace suite passed (36 tests), including the standing-note suite (3 tests). The offline all-targets check and whitespace check passed. A separate-process CLI smoke on ext4 verified closed-schema rejection, exact replay, pending status, debounce, one dispatch and clearing pending work on stop. The integration test verified worker classification using the labeled synthetic backend. Next Phase 9 case is per-goal step and token budgets.
+
+## T-016 Phase 6 memory acceptance verified
+
+- [Host: Ubuntu 26.04.1 Workstation] [Fixture: Synthetic] All 35 offline workspace tests passed, including four world-model regressions. They cover conflicting claims, scope and validity before ranking, derived-source visibility, cache expiry and invalidation, artifact cleanup retries and deletion replay against an older backup. The offline all-targets check and whitespace check passed.
+- [Target: Pi 4B Debian 13.6] [Fixture: Synthetic] Ran the cross-built native CLI against a fresh ext4 database under the Pi owner's home in `cognitive-p6.KDJFOA74/`. Separate invocations verified conflict abstention, correction, agreement with two sources, idle consolidation, bounded FTS5 search and deletion through reopen. The directory contains a disposable CLI, database and synthetic input.
+- Migration 0004 adds indexed subject/relation claims and an incrementally refreshed context cache. Owner operations and backup limits are documented in the README. Persistent backup expiry, archive reconciliation and reviewed encryption remain operational follow-ups.
+
+## T-008 live two-node acceptance verified
+
+- Owner approved T-008. [Host: Ubuntu 26.04.1 Workstation] `sh scripts/build-t008-pi-controller.sh` exited 0. The cached, SHA-256-verified Rust 1.93.1 toolchain and existing GNU cross linker produced ARM64 controller and CLI binaries requiring glibc through 2.39. [Target: Pi 4B Debian 13.6] Both ran natively with glibc 2.41. No musl toolchain installation was needed.
+- [Target: Pi 4B Debian 13.6] + [Host: Ubuntu 26.04.1 Workstation] `sh scripts/run-t008-two-node-tailscale-test.sh` exited 0. The Pi accepted authenticated Tailscale RPC and rejected anonymous health requests with HTTP 401. A workstation worker with live RTX 4050 Vulkan inference classified the synthetic note as `project` on its first attempt. The Pi query returned the identical goal after controller restart. The workstation independently checked the resulting artifact digest and the artifact's production backend flag.
+- [Target: Pi 4B Debian 13.6] Created an online SQLite backup on ext4 and verified the goal with the native CLI against a separate restore. The copy transferred to the workstation matched the Pi SHA-256, passed SQLite integrity checking, and contained the expected Inbox row. Pi reported `throttled=0x0` at 33.6 °C during this short check.
+- Evidence: `var/t008-ws-run-bG60bX91/` on the workstation and `cognitive-t008.ASWBSQFB/` under the Pi owner's home. These directories contain synthetic data. Both test listeners were stopped. Rollback/cleanup is to remove those exact run directories if evidence is no longer needed.
+- The updated runner allocates a private stage, sends an ephemeral bearer secret over trusted SSH stdin, stops only its own controller and model processes, and fails the run on missing or inconsistent verification. No packages, boot settings or services changed. This is the live smoke and one backup transfer/restore drill. A persistent hardened service, scheduled backup synchronization and a 24-hour soak are Phase 12 operational work.
+
+## Latest verified slice — T-015 standing note classification
+
+- [Host: Ubuntu 26.04.1 Workstation] [Fixture: Synthetic] `cargo test --workspace --offline` passed (31 tests), including the two standing-note tests. `cargo check --workspace --all-targets --offline` and `git diff --check` passed.
+- A separate-process smoke run registered a standing note through `cogctl`, automatically queued one goal through `cognitive-controller --standing-tick-seconds 1` on loopback, and verified the checkpoint after shutdown. The worker integration test used the labeled fixture backend and verified the note artifact. No live inference was measured in this slice.
+- Migration 0003 persists owner-configured intervals and their run counters. The occurrence, goal, task, history and outbox commit together. The scheduler collapses missed runs to the latest eligible occurrence, honors UTC quiet hours, expiry, run caps and global pause, and waits while the previous task remains active or suspended. All scheduled actions are fixed to `classify_note` under `notes.local`.
+- Owner commands are local. The automatic timer is opt-in. Stop blocks future occurrences and leaves already queued tasks in place. Typed non-timer events, general budgets and other System 0/System 2 routes are still open.
+- Existing career and T-008 edits were present before this slice and preserved. An existing T-008 test child exited before edits. Its outcome was not verified here.
+
+## Latest verified slices — T-007 & T-014
+
+1. **`T-007` Live RTX 4050 GPU Smoke Test (`[Host: Ubuntu 26.04.1 Workstation]` — Real Model Weights):**
+   - Command: `sh scripts/run-t007-rtx4050-smoke.sh` (exit `0`).
+   - Runtime & Model: `PrismML-Eng/llama.cpp` `prism-b12335-2a9effa` (`llama-prism-b12335-2a9effa-bin-ubuntu-vulkan-x64.tar.gz`, SHA-256 `d541a4f4...`) pinned to `Vulkan1` (**NVIDIA GeForce RTX 4050 Laptop GPU**), running `Ternary-Bonsai-2-4B-PTQ1_0.gguf` (SHA-256 `56711263...`) under strict production policy (`allow_labeled_test_fake=false`).
+   - Fix applied in `crates/inference/src/lib.rs`: disabled template thinking (`"chat_template_kwargs": { "enable_thinking": false }`) and constrained output via `"response_format": { "type": "json_schema", "json_schema": { "strict": true, ... } }` after discovering Bonsai-2's reasoning template otherwise exhausted `max_tokens` inside `reasoning_content` with empty `content`.
+   - Observed measurements (`var/t007-cache/llama-server.log` + `smoke-run-tygwre`):
+     - VRAM: `10 MiB` baseline -> `1181 MiB` resident -> `1235 MiB` peak (`4588 MiB` free).
+     - Throughput: `346.85 tok/s` prefill (cold), `74.75–77.04 tok/s` decode; cold end-to-end `537 ms`, warm `223 ms` / `224 ms`.
+     - Verified artifact (`goal-43ffe8c5c5a826c2`, `task-6ead5560859203ec`): `category="project"`, `backend_id="llama_http:ternary-bonsai-2-4b-ptq1_0"`, `is_test_fake=false`, SHA-256 `cacf00fc49ab3b2202e5488933a254db60bd3fb4fbf14c96d953136c60cad61a`.
+
+2. **`T-014` Scoped Career HTTP API, HTML Mock ATS Multipart Upload, Dashboard Controls & §16.4 Interview Follow-up (`[Host: Ubuntu 26.04.1 Workstation]` `[Fixture: Synthetic]`):**
+   - Added `crates/career/src/html_ats.rs` + `fixtures/ats/{greenhouse_mock,lever_mock,ashby_mock}.html` (deterministic HTML DOM extractor matching canonical `JobPosting` fixtures, atomic per-draft frozen résumé staging on `ext4`, and RFC 7578 `multipart/form-data` builder).
+   - Added `CareerHost` trait (`crates/career/src/lib.rs`), `FullControllerHost` + `/v1/career/*` endpoints + interactive `POST /dashboard/*` handlers (`crates/api/src/lib.rs`), interactive Needs Review / Mock ATS / Career Snapshot Follow-up / Inbox HTML forms (`crates/dashboard/src/lib.rs`), and `DurableStore::record_interview_followup` (`crates/memory/src/career_ops.rs`) delegating through the same Inbox capture + commitment confirmation workflow (§16.4).
+   - Wired `cogctl interview-followup` and remote `--controller-url` support for `career-prepare`, `career-mock`, `interview-brief`, and `interview-followup` while keeping `career-profile-import` and `career-delete` strictly local-owner CLI only.
+   - Aligned `extension/{extractor,background,popup}.{js,html}` to emit `JobPosting` JSON and target `GET /v1/career/profiles` + `POST /v1/career/prepare` (`start_mock: true`) with zero credentials exposed to page DOM and zero auto-submit.
+
+---
+
+## Verified commands and observations
+
+All executed on `[Host: Ubuntu 26.04.1 Workstation]` after final edits:
+- `cargo test --workspace --offline`: **exit 0 (`29 passed; 0 failed`, 0 warnings)**:
+  - `career_cli` (`3 passed`), `cognitive-memory` (`1 passed`), `authenticated_http_protocol` (`2 passed`), `career_browser_and_dashboard` (`2 passed`), `career_snapshots_and_briefs` (`6 passed`), `degraded_health_and_upgrade` (`3 passed`), `inbox_and_today_workflow` (`2 passed`), `local_http_llama_adapter` (`2 passed`, loopback HTTP wire test), `review_queue_and_dashboard` (`1 passed`), `slice_note_classification` (`7 passed`).
+- `cargo check --workspace --all-targets --offline`: **exit 0**.
+- `git diff --check`: **exit 0**.
+- Note: `cargo fmt --check` and `cargo clippy` are not installed on host (no package install attempted).
+
+---
+
+## Current task & next unblocked step
+
+- **Branch / last commit:** `main` @ `e23fcf1`; current `T-007` fix + `T-012`/`T-013`/`T-014` work is in the working tree awaiting owner review/commit or next slice.
+- **Running jobs:** `0` background tasks; `0` running `llama-server`, `cargo`, `cognitive-*`, or `cogctl` processes.
+- **Next unblocked / owner-gated steps:**
+  1. **Git Commit Checkpoint**: Review and commit the verified working tree (`T-007`, `T-008`, `T-012`–`T-021`) cleanly on `main`.
+  2. **Phase 12 Live Service Installation (Approval-Gated)**: Owner approval to install `deploy/systemd/*` units on Pi 4B / workstation and run the 24-hour Pi soak.
+- **Next command on takeover:**
+  `cd /home/gypsy/Documents/Projects/CognitiveOS && git status --short --branch && cargo test --workspace --offline` -> expect **46 passed; 0 failed**.
+- **Pending owner decisions:**
+  1. **Optional Phase 7/11:** Install `chromium` if full headless CDP browser execution (`chromiumoxide`) is desired beyond the local HTTP HTML/multipart harness; optionally test `Ternary-Bonsai-2-9B` (`Q2_0`/`PTQ1_0`) on RTX 4050 (`1181 MiB` used by 4B leaves `>4.5 GiB` free VRAM!).

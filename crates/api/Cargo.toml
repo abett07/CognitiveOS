@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 axum.workspace = true
+cognitive-career.workspace = true
 cognitive-contracts.workspace = true
 cognitive-dashboard.workspace = true
 reqwest.workspace = true

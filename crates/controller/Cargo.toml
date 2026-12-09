@@ -9,6 +9,7 @@ name = "cognitive-controller"
 path = "src/main.rs"
 
 [dependencies]
+cognitive-career.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 clap.workspace = true

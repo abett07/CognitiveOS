@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>CognitiveOS Career Companion</title>
+  <style>
+    body { font-family: system-ui, sans-serif; width: 350px; margin: 0; padding: 12px; color: #111; }
+    h1 { font-size: 15px; margin: 0 0 8px; }
+    section { border-top: 1px solid #e4e4e7; padding-top: 8px; margin-top: 8px; }
+    label { display: block; font-size: 12px; font-weight: 600; margin-bottom: 2px; }
+    input, select { width: 100%; box-sizing: border-box; padding: 5px; margin-bottom: 6px; font-size: 12px; }
+    button { padding: 6px 10px; margin: 3px 4px 3px 0; font-size: 12px; cursor: pointer; }
+    #status { font-size: 12px; background: #f4f4f5; padding: 6px; border-radius: 4px; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h1>CognitiveOS Career Companion</h1>
+  <div id="status" role="status" aria-live="polite">Ready. Click Extract on a job page.</div>
+
+  <section aria-label="Job Actions">
+    <div id="job-summary" style="font-size:12px;margin-bottom:6px;">No job extracted yet.</div>
+    <label for="profile-select">Verified Candidate Profile</label>
+    <select id="profile-select"></select>
+    <button id="btn-extract" type="button">Extract Active Tab</button>
+    <button id="btn-inbox" type="button" disabled>Save Reference</button>
+    <button id="btn-prepare" type="button" disabled>Prepare Application</button>
+    <button id="btn-status" type="button">Refresh Approvals</button>
+  </section>
+
+  <section aria-label="Local Controller Connection">
+    <label for="controller-url">Controller URL (Loopback Default)</label>
+    <input id="controller-url" type="url" value="http://127.0.0.1:8787">
+    <label for="bearer-token">Scoped Controller Token</label>
+    <input id="bearer-token" type="password" placeholder=">=24 byte local bearer token">
+    <button id="btn-save-cfg" type="button">Save Connection</button>
+  </section>
+
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -264,7 +264,7 @@ fn schema_v1_to_v2_upgrade_preserves_records_and_failed_v3_retains_snapshot() {
     }
 
     // 2. Reopen with full v2 migration -> verify all 3 v1 records & separate backup/drill timestamps
-    let mut v2 = DurableStore::open(&db_path).unwrap();
+    let mut v2 = DurableStore::open_up_to_version(&db_path, 2).unwrap();
     assert_eq!(v2.current_schema_version().unwrap(), 2);
 
     let rem_hits = v2

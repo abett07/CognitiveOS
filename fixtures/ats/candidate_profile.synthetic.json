@@ -1,0 +1,14 @@
+{
+  "facts": [
+    {"key":"full_name","value":"Synthetic Candidate","source_kind":"owner_confirmed","source_ref":"fixture:owner-name"},
+    {"key":"email","value":"candidate@example.invalid","source_kind":"owner_confirmed","source_ref":"fixture:owner-email"},
+    {"key":"work_arrangement_preference","value":"Remote","source_kind":"owner_confirmed","source_ref":"fixture:owner-preference"},
+    {"key":"demographic_gender","value":"PRIVATE_DEMOGRAPHIC_SENTINEL","source_kind":"owner_confirmed","source_ref":"fixture:private-answer"}
+  ],
+  "experience": [
+    {"item_id":"storage","role":"Storage Engineer","organization":"Synthetic Storage","start":"2020","end":"2022","skills":["Rust","SQLite WAL","Linux systemd"],"summary":"Built durable storage recovery.","source_kind":"owner_confirmed"},
+    {"item_id":"network","role":"Runtime Engineer","organization":"Synthetic Network","start":"2022","end":"2024","skills":["Rust","Tokio async networking","WireGuard authenticated RPC"],"summary":"Built authenticated worker protocols.","source_kind":"owner_confirmed"},
+    {"item_id":"unverified","role":"Kubernetes Expert","organization":"Unverified Claim","start":"2019","end":"2020","skills":["Kubernetes multi-tenant operators"],"summary":"UNVERIFIED_EXPERIENCE_SENTINEL","source_kind":"model_inferred"}
+  ],
+  "confirmed_sensitive_answers": {"demographic_gender":"PRIVATE_DEMOGRAPHIC_SENTINEL"}
+}

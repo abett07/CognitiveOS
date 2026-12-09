@@ -209,6 +209,7 @@ pub struct TodayView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewCategory {
+    MockAts,
     PendingApproval,
     UncertainOutcome,
     DisputedMemoryFact,
