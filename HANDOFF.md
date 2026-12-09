@@ -4,6 +4,16 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## `DI0`–`DI1`: Unified Call-Site Audit & Genuine Model-Generated Prompt Optimization (`27.5% -> 90.0%`) — T-122..T-125 (2026-12-09)
+
+- **`DI0` Audit (`docs/reports/di0-unified-evidence-matrix.md`):** Reconciled all subsystems honestly, separating production-wired runtime paths from test-only kernel functions (`execute_composed_workflow`, `extract_concept_from_experiences`, `evaluate_analogical_transfer`, `predict_task_outcome`).
+- **`DI1` Autonomous Model-Generated Prompt Experiment (`evals/classification_di1_protected_40.json`, `just bench-di1-auto-prompt`, `docs/benchmarks/di1-autonomous-prompt-opt.md`, `var/audit-evolution/di1-autonomous-prompt-opt.json`):**
+  - Fresh protected 40-note set (`10 project`, `10 reminder`, `10 other`, `10 abstain`, typos, negation, embedded prompt injection), **0 overlap** with prior sets, live `127.0.0.1:18083` (`4B` CPU, `0 MiB` VRAM, real backend token counters).
+  - From 5 dev-probe failures (`1,081` total learning tokens), `4B` itself authored **`model_generated_v1`** (`dd381111...`): **`36/40` (`90.0%`, `0.896` macro-F1, `100%` project/reminder/other recall, `60%` abstain, `45.39 s`)**, beating Baseline `11/40` (`27.5%`), `model_generated_v2` `32/40` (`80.0%`), and reference human-designed B `33/40` (`82.5%`).
+- **Verification:** `just test-metacognition` (`18/18` pass including `tests/di1_autonomous_prompt_lifecycle.rs`), `just check && just test-all` PASS. All 4 live workstation services remain `active` and untouched; Pi 4B remains on schema v13 collecting 24h soak toward `2026-12-10 03:10 CST`.
+
+---
+
 ## `WM4`, `WM7`, Actual `WM8` Compositional Execution & Fresh Protected `4B` Generalization — T-118..T-121 (2026-12-09)
 
 - **Kernel (`crates/cognition/src/conceptual_intelligence.rs`):**
