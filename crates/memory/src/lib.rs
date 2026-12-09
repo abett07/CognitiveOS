@@ -9,7 +9,9 @@ pub mod ingestion;
 pub mod inbox_today;
 pub mod review_ops;
 pub mod standing;
+pub mod sync_assistant;
 pub mod world;
+pub mod workspace_ui;
 
 use std::path::{Path, PathBuf};
 
@@ -60,7 +62,7 @@ pub struct DurableStore {
 
 impl DurableStore {
     pub fn open(path: &Path) -> Result<Self, ContractError> {
-        Self::open_up_to_version(path, 8)
+        Self::open_up_to_version(path, 9)
     }
 
     pub fn open_up_to_version(path: &Path, max_version: i64) -> Result<Self, ContractError> {
@@ -211,6 +213,17 @@ impl DurableStore {
                 .map_err(world::storage)?;
             tx.execute_batch(include_str!(
                 "../../../migrations/0008_compartments_connectors_ingestion.sql"
+            ))
+            .map_err(world::storage)?;
+            tx.commit().map_err(world::storage)?;
+        }
+
+        if current_ver < 9 && max_version >= 9 {
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(world::storage)?;
+            tx.execute_batch(include_str!(
+                "../../../migrations/0009_increment_b_complete.sql"
             ))
             .map_err(world::storage)?;
             tx.commit().map_err(world::storage)?;

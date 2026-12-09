@@ -8,8 +8,12 @@
 //! - CAPTCHA/MFA pages pause; there is no bypass path.
 //! - Application snapshots are immutable and content-addressed (SHA-256).
 
+pub mod extensions;
 pub mod html_ats;
 pub mod mock_ats;
+pub use extensions::{
+    discover_and_filter_jobs, draft_evidence_linked_cover_letter, CoverLetterDraft,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 
