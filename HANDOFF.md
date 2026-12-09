@@ -4,6 +4,15 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Section 5–6 Inference Lab: Strata / Qwen4-35B-A3B Hardware Feasibility Audit — T-066 (2026-12-09)
+
+- **Workstation Envelope Measured:** AMD Ryzen 5 7535HS (6c/12t), **`14.0 GiB` usable RAM** (`9.9 GiB` avail, `<= 6.9 GiB` safe inference budget after `>= 3 GiB` OS/GNOME reserve), NVIDIA RTX 4050 Mobile (`6141 MiB` VRAM, driver `620.73.04`, CUDA UMD `13.5`, PCIe x8), `152 GiB` free NVMe.
+- **Upstream Strata `v0.2.29` Verified (`~/inference-lab/strata/`):** Downloaded and SHA-256 verified `strata-control-0.1.78-linux-x86_64.tar.gz` against `SHA256SUMS.txt` (`OK`).
+- **Stage B1 Capacity Gate Result (`strata_control.qwen4_fit.advise`):** Even Strata's smallest Qwen4-35B-A3B build (`Compact` + `Q4` PLE, `4K` ctx, `q4_0` KV, vision off, MTP off, `ple_on_ssd=True`) requires **`12.29 GiB` VRAM / `23.01 GiB` RAM+VRAM** (`23.01 GB` disk), triggers Strata's own warning `"Compact needs about 23 GB; this PC has 20 GB"`, and forces `mode="drive"` (NVMe/swap paging). `GSQ-RCO-IQ2_S` (`36.0 GB`, `14 GiB` VRAM min) and `GSQ-RCO-IQ3_XXS` (`38.2 GB`, `16 GiB` VRAM min) exceed capacity further.
+- **Decision (Fail-Closed per §6.3):** Skipped `23–38 GB` Qwen4 downloads to protect desktop responsiveness and avoid swap-disguised OOM. Stage B0 `Ternary-Bonsai-2-9B-PTQ1_0` (`Vulkan1`, `2167 MiB` VRAM, `50.10 tok/s`, `100/100` schema, `0 OOM`) remains the verified Pareto winner for unattended RTX 4050 operation. Full report: [`docs/benchmarks/qwen4-strata-vs-llamacpp.md`](docs/benchmarks/qwen4-strata-vs-llamacpp.md).
+
+---
+
 ## Full Dashboard Sweep, P0 Security Hardening & Live Rollout — T-063..T-065 (2026-12-09)
 
 - **`T-063` Full `/dashboard/*` Action Sweep & CLI Inventory (`tests/dashboard_full_action_sweep.rs`):**
