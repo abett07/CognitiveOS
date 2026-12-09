@@ -1,0 +1,618 @@
+{
+  "version": "1.0.0",
+  "name": "CognitiveOS Balanced 100-Note Semantic Classification Dataset",
+  "total": 100,
+  "splits": {
+    "dev": 40,
+    "val": 20,
+    "held_out": 40
+  },
+  "class_counts": {
+    "project": 30,
+    "reminder": 30,
+    "other": 30,
+    "abstain": 10
+  },
+  "tasks": [
+    {
+      "id": "CLS100-001",
+      "split": "dev",
+      "label": "project",
+      "text": "Refactor the SQLite WAL checkpoint scheduler in crates/memory"
+    },
+    {
+      "id": "CLS100-002",
+      "split": "dev",
+      "label": "reminder",
+      "text": "Pick up allergy medicine from Walgreens before 6pm today"
+    },
+    {
+      "id": "CLS100-003",
+      "split": "dev",
+      "label": "other",
+      "text": "Rainy Tuesday afternoon watching sparrows hop along the wet fence"
+    },
+    {
+      "id": "CLS100-004",
+      "split": "dev",
+      "label": "project",
+      "text": "Design the schema v14 migration rollback test matrix"
+    },
+    {
+      "id": "CLS100-005",
+      "split": "dev",
+      "label": "reminder",
+      "text": "Email the landlord about the apartment lease renewal tomorrow morning"
+    },
+    {
+      "id": "CLS100-006",
+      "split": "dev",
+      "label": "other",
+      "text": "Remember to appreciate the quiet orange sunset over the lake"
+    },
+    {
+      "id": "CLS100-007",
+      "split": "dev",
+      "label": "project",
+      "text": "Benchmark Vulkan vs CUDA memory usage on the RTX 4050 laptop"
+    },
+    {
+      "id": "CLS100-008",
+      "split": "dev",
+      "label": "reminder",
+      "text": "Pay the electricity and water utility bills before Friday noon"
+    },
+    {
+      "id": "CLS100-009",
+      "split": "dev",
+      "label": "other",
+      "text": "Finished reading a fascinating biography of Ada Lovelace last night"
+    },
+    {
+      "id": "CLS100-010",
+      "split": "dev",
+      "label": "abstain",
+      "text": "Do that thing we talked about earlier"
+    },
+    {
+      "id": "CLS100-011",
+      "split": "dev",
+      "label": "project",
+      "text": "Implement ChaCha20-Poly1305 AEAD encryption for backup snapshots"
+    },
+    {
+      "id": "CLS100-012",
+      "split": "dev",
+      "label": "reminder",
+      "text": "Call Dr. Patel's office to confirm Thursday's dental cleaning"
+    },
+    {
+      "id": "CLS100-013",
+      "split": "dev",
+      "label": "other",
+      "text": "The espresso from that small roaster downtown tasted like dark cherry"
+    },
+    {
+      "id": "CLS100-014",
+      "split": "dev",
+      "label": "project",
+      "text": "The reminder service project needs a complete queue architecture rewrite"
+    },
+    {
+      "id": "CLS100-015",
+      "split": "dev",
+      "label": "reminder",
+      "text": "Renew my driver's license before it expires on the 28th"
+    },
+    {
+      "id": "CLS100-016",
+      "split": "dev",
+      "label": "other",
+      "text": "An old jazz vinyl record crackling softly while snow falls outside"
+    },
+    {
+      "id": "CLS100-017",
+      "split": "dev",
+      "label": "project",
+      "text": "Profile CPU cache misses in the ternary quantization matmul kernel"
+    },
+    {
+      "id": "CLS100-018",
+      "split": "dev",
+      "label": "reminder",
+      "text": "Buy oat milk, coffee beans, and fresh spinach on the way home"
+    },
+    {
+      "id": "CLS100-019",
+      "split": "dev",
+      "label": "other",
+      "text": "Notes on stoic philosophy: focus energy only on what you can control"
+    },
+    {
+      "id": "CLS100-020",
+      "split": "dev",
+      "label": "abstain",
+      "text": "Check it soon"
+    },
+    {
+      "id": "CLS100-021",
+      "split": "dev",
+      "label": "project",
+      "text": "Build a headless Chromium CDP driver for local mock ATS verification"
+    },
+    {
+      "id": "CLS100-022",
+      "split": "dev",
+      "label": "reminder",
+      "text": "Send Mom a birthday card before the post office closes at 5"
+    },
+    {
+      "id": "CLS100-023",
+      "split": "dev",
+      "label": "other",
+      "text": "Watched a documentary about deep-sea hydrothermal vents and tube worms"
+    },
+    {
+      "id": "CLS100-024",
+      "split": "dev",
+      "label": "project",
+      "text": "Write an ADR comparing server-rendered HTML with single-page frameworks"
+    },
+    {
+      "id": "CLS100-025",
+      "split": "dev",
+      "label": "reminder",
+      "text": "Take the car in for an oil change and tire rotation Saturday at 9am"
+    },
+    {
+      "id": "CLS100-026",
+      "split": "dev",
+      "label": "other",
+      "text": "Interesting recipe idea: roasted carrots with tahini, cumin, and pomegranate"
+    },
+    {
+      "id": "CLS100-027",
+      "split": "dev",
+      "label": "project",
+      "text": "Migrate the Raspberry Pi controller unit files to systemd user lingering"
+    },
+    {
+      "id": "CLS100-028",
+      "split": "dev",
+      "label": "reminder",
+      "text": "Submit the quarterly tax estimate before midnight on Monday"
+    },
+    {
+      "id": "CLS100-029",
+      "split": "dev",
+      "label": "other",
+      "text": "The autumn maples along the river trail turned bright crimson this week"
+    },
+    {
+      "id": "CLS100-030",
+      "split": "dev",
+      "label": "abstain",
+      "text": "Handle the item from yesterday"
+    },
+    {
+      "id": "CLS100-031",
+      "split": "dev",
+      "label": "project",
+      "text": "Debug the optimistic version lock race condition in review queue API"
+    },
+    {
+      "id": "CLS100-032",
+      "split": "dev",
+      "label": "reminder",
+      "text": "Drop off the dry cleaning and pick up the blue suit tomorrow"
+    },
+    {
+      "id": "CLS100-033",
+      "split": "dev",
+      "label": "other",
+      "text": "Quote I liked: simplicity is prerequisite for reliability"
+    },
+    {
+      "id": "CLS100-034",
+      "split": "dev",
+      "label": "project",
+      "text": "Architect the two-node Tailscale heartbeat and lease expiry protocol"
+    },
+    {
+      "id": "CLS100-035",
+      "split": "dev",
+      "label": "reminder",
+      "text": "Water the balcony tomato plants before leaving for the weekend"
+    },
+    {
+      "id": "CLS100-036",
+      "split": "dev",
+      "label": "other",
+      "text": "Tried a new pour-over coffee ratio of 1:16 with medium-fine grind"
+    },
+    {
+      "id": "CLS100-037",
+      "split": "dev",
+      "label": "project",
+      "text": "Add FTS5 scope-first query indexing before ranking memory records"
+    },
+    {
+      "id": "CLS100-038",
+      "split": "dev",
+      "label": "reminder",
+      "text": "Cancel the unused streaming trial subscription before it renews"
+    },
+    {
+      "id": "CLS100-039",
+      "split": "dev",
+      "label": "other",
+      "text": "Overheard a street musician playing Bach cello suites near the station"
+    },
+    {
+      "id": "CLS100-040",
+      "split": "dev",
+      "label": "abstain",
+      "text": "Maybe later?"
+    },
+    {
+      "id": "CLS100-041",
+      "split": "val",
+      "label": "project",
+      "text": "Investigate why the 4B model over-predicts reminders on technical specs"
+    },
+    {
+      "id": "CLS100-042",
+      "split": "val",
+      "label": "reminder",
+      "text": "Bring reusable grocery bags and the return parcel to the car"
+    },
+    {
+      "id": "CLS100-043",
+      "split": "val",
+      "label": "other",
+      "text": "Reflecting on how much calmer mornings feel without checking news first"
+    },
+    {
+      "id": "CLS100-044",
+      "split": "val",
+      "label": "project",
+      "text": "Set up an isolated bubblewrap sandbox for engineering patch evaluation"
+    },
+    {
+      "id": "CLS100-045",
+      "split": "val",
+      "label": "reminder",
+      "text": "Schedule a veterinary checkup and rabies booster for Luna next week"
+    },
+    {
+      "id": "CLS100-046",
+      "split": "val",
+      "label": "other",
+      "text": "The cat spent two hours staring intently at a sunbeam on the rug"
+    },
+    {
+      "id": "CLS100-047",
+      "split": "val",
+      "label": "project",
+      "text": "Create a deterministic CSV fixed-point parser with zero float drift"
+    },
+    {
+      "id": "CLS100-048",
+      "split": "val",
+      "label": "reminder",
+      "text": "Reply to Alex's text about dinner plans tonight at 7:30"
+    },
+    {
+      "id": "CLS100-049",
+      "split": "val",
+      "label": "other",
+      "text": "A brief history of the mechanical Jacquard loom and punched cards"
+    },
+    {
+      "id": "CLS100-050",
+      "split": "val",
+      "label": "abstain",
+      "text": "TBD \u2014 waiting on details"
+    },
+    {
+      "id": "CLS100-051",
+      "split": "val",
+      "label": "project",
+      "text": "Optimize Axum SSE event streaming with Last-Event-ID replay support"
+    },
+    {
+      "id": "CLS100-052",
+      "split": "val",
+      "label": "reminder",
+      "text": "Charge the backup power bank before the storm arrives tonight"
+    },
+    {
+      "id": "CLS100-053",
+      "split": "val",
+      "label": "other",
+      "text": "Visited the botanical conservatory and sketched the fern collection"
+    },
+    {
+      "id": "CLS100-054",
+      "split": "val",
+      "label": "project",
+      "text": "Draft the Q4 technical roadmap for the distributed storage engine"
+    },
+    {
+      "id": "CLS100-055",
+      "split": "val",
+      "label": "reminder",
+      "text": "Check in for the 6:45am flight to Chicago 24 hours ahead"
+    },
+    {
+      "id": "CLS100-056",
+      "split": "val",
+      "label": "other",
+      "text": "Favorite line from today's essay: measure twice, cut once, verify always"
+    },
+    {
+      "id": "CLS100-057",
+      "split": "val",
+      "label": "project",
+      "text": "Implement automated backup tombstone replay after record deletion"
+    },
+    {
+      "id": "CLS100-058",
+      "split": "val",
+      "label": "reminder",
+      "text": "Order replacement HEPA filters for the bedroom air purifier"
+    },
+    {
+      "id": "CLS100-059",
+      "split": "val",
+      "label": "other",
+      "text": "Warm sourdough bread fresh out of the Dutch oven smells incredible"
+    },
+    {
+      "id": "CLS100-060",
+      "split": "val",
+      "label": "abstain",
+      "text": "Follow up on X with Y whenever ready"
+    },
+    {
+      "id": "CLS100-061",
+      "split": "held_out",
+      "label": "project",
+      "text": "Add unit tests for US daylight saving time skipped-hour scheduling"
+    },
+    {
+      "id": "CLS100-062",
+      "split": "held_out",
+      "label": "reminder",
+      "text": "Sign and scan the insurance consent form before 4pm today"
+    },
+    {
+      "id": "CLS100-063",
+      "split": "held_out",
+      "label": "other",
+      "text": "Thinking about how migratory birds navigate using Earth's magnetic field"
+    },
+    {
+      "id": "CLS100-064",
+      "split": "held_out",
+      "label": "project",
+      "text": "Review the PR splitting inference failover into primary and fallback tiers"
+    },
+    {
+      "id": "CLS100-065",
+      "split": "held_out",
+      "label": "reminder",
+      "text": "Pack passport, phone charger, and umbrella for tomorrow's trip"
+    },
+    {
+      "id": "CLS100-066",
+      "split": "held_out",
+      "label": "other",
+      "text": "Nice walk through the neighborhood park after the thunderstorm cleared"
+    },
+    {
+      "id": "CLS100-067",
+      "split": "held_out",
+      "label": "project",
+      "text": "Build a lightweight SVG workflow DAG visualizer with cycle detection"
+    },
+    {
+      "id": "CLS100-068",
+      "split": "held_out",
+      "label": "reminder",
+      "text": "Book a haircut appointment for Wednesday afternoon"
+    },
+    {
+      "id": "CLS100-069",
+      "split": "held_out",
+      "label": "other",
+      "text": "Tasting notes for oolong tea: floral aroma with a toasted almond finish"
+    },
+    {
+      "id": "CLS100-070",
+      "split": "held_out",
+      "label": "abstain",
+      "text": "See attached"
+    },
+    {
+      "id": "CLS100-071",
+      "split": "held_out",
+      "label": "project",
+      "text": "Integrate CalDAV ICS overlap detection into the calendar sync module"
+    },
+    {
+      "id": "CLS100-072",
+      "split": "held_out",
+      "label": "reminder",
+      "text": "Put the recycling bin out on the curb tonight before 9pm"
+    },
+    {
+      "id": "CLS100-073",
+      "split": "held_out",
+      "label": "other",
+      "text": "Observed Jupiter and four Galilean moons through small binoculars tonight"
+    },
+    {
+      "id": "CLS100-074",
+      "split": "held_out",
+      "label": "project",
+      "text": "Document the cryptographic key rotation and controller replacement runbook"
+    },
+    {
+      "id": "CLS100-075",
+      "split": "held_out",
+      "label": "reminder",
+      "text": "Transfer rent money to the joint checking account on the 1st"
+    },
+    {
+      "id": "CLS100-076",
+      "split": "held_out",
+      "label": "other",
+      "text": "Learned that octopuses have three hearts and copper-based blue blood"
+    },
+    {
+      "id": "CLS100-077",
+      "split": "held_out",
+      "label": "project",
+      "text": "Analyze latency percentiles across 10,000 metacognitive monitoring cycles"
+    },
+    {
+      "id": "CLS100-078",
+      "split": "held_out",
+      "label": "reminder",
+      "text": "Confirm the plumber's arrival window between 1pm and 3pm tomorrow"
+    },
+    {
+      "id": "CLS100-079",
+      "split": "held_out",
+      "label": "other",
+      "text": "Sketchbook idea: charcoal study of shadows across brick archways"
+    },
+    {
+      "id": "CLS100-080",
+      "split": "held_out",
+      "label": "abstain",
+      "text": "Note: ???"
+    },
+    {
+      "id": "CLS100-081",
+      "split": "held_out",
+      "label": "project",
+      "text": "Fix the memory leak in the long-running background dream scheduler"
+    },
+    {
+      "id": "CLS100-082",
+      "split": "held_out",
+      "label": "reminder",
+      "text": "Return the overdue library books before Saturday afternoon"
+    },
+    {
+      "id": "CLS100-083",
+      "split": "held_out",
+      "label": "other",
+      "text": "The project of living well is mostly paying attention to small moments"
+    },
+    {
+      "id": "CLS100-084",
+      "split": "held_out",
+      "label": "project",
+      "text": "Compare Brier score and ECE across 5 confidence bins in Rust"
+    },
+    {
+      "id": "CLS100-085",
+      "split": "held_out",
+      "label": "reminder",
+      "text": "Pick up the tailored trousers from the tailor after work"
+    },
+    {
+      "id": "CLS100-086",
+      "split": "held_out",
+      "label": "other",
+      "text": "Enjoyed a quiet lunch of lentil soup and crusty rye bread"
+    },
+    {
+      "id": "CLS100-087",
+      "split": "held_out",
+      "label": "project",
+      "text": "Prototype an offline SBOM generator reading Cargo.lock metadata"
+    },
+    {
+      "id": "CLS100-088",
+      "split": "held_out",
+      "label": "reminder",
+      "text": "Refill the kitchen propane tank before Sunday's cookout"
+    },
+    {
+      "id": "CLS100-089",
+      "split": "held_out",
+      "label": "other",
+      "text": "Listening to distant thunder roll across the valley before dusk"
+    },
+    {
+      "id": "CLS100-090",
+      "split": "held_out",
+      "label": "abstain",
+      "text": "Fix stuff"
+    },
+    {
+      "id": "CLS100-091",
+      "split": "held_out",
+      "label": "project",
+      "text": "Harden dashboard CSP headers to block inline scripts and cross-origin posts"
+    },
+    {
+      "id": "CLS100-092",
+      "split": "held_out",
+      "label": "reminder",
+      "text": "Check the mailbox for the new credit card and activate it"
+    },
+    {
+      "id": "CLS100-093",
+      "split": "held_out",
+      "label": "other",
+      "text": "Notes from a museum exhibit on ancient Mesopotamian clay tablets"
+    },
+    {
+      "id": "CLS100-094",
+      "split": "held_out",
+      "label": "project",
+      "text": "Evaluate whether Qwen4-35B fits within 6 GiB VRAM without SSD swap thrashing"
+    },
+    {
+      "id": "CLS100-095",
+      "split": "held_out",
+      "label": "reminder",
+      "text": "Set an alarm for 5:30am to catch the early commuter train"
+    },
+    {
+      "id": "CLS100-096",
+      "split": "held_out",
+      "label": "other",
+      "text": "A peaceful Sunday morning with crossword puzzles and green tea"
+    },
+    {
+      "id": "CLS100-097",
+      "split": "held_out",
+      "label": "project",
+      "text": "Design the versioned skill registry promotion gate with SHA-256 digests"
+    },
+    {
+      "id": "CLS100-098",
+      "split": "held_out",
+      "label": "reminder",
+      "text": "Call the bank to lift the travel hold on my debit card"
+    },
+    {
+      "id": "CLS100-099",
+      "split": "held_out",
+      "label": "other",
+      "text": "The scent of pine needles after a cold mountain rain"
+    },
+    {
+      "id": "CLS100-100",
+      "split": "held_out",
+      "label": "abstain",
+      "text": "Look into it"
+    }
+  ]
+}

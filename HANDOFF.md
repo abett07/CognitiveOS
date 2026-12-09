@@ -4,6 +4,20 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## `WM0`–`WM2`: Genuine `4B` Classification Recovery (`35.0% -> 92.5%`) & Bound Telemetry (`DEF-010`) — T-108..T-110 (2026-12-09)
+
+- **`WM0` Audit (`docs/reports/wm0-4b-failure-and-grounding-audit.md`):** Diagnosed the `T-107` `4B` `"reminder"` collapse and identified `DEF-010` (telemetry forgery on genuinely completed tasks).
+- **`WM2` Bound Trusted Telemetry (`crates/memory/src/metacognition_store.rs`):** Added `TrustedTelemetryBinding` + `record_verified_telemetry_bound` verifying `status='completed'`, exact `scope`, exact `lease_generation`, exact `worker_id`, exact `backend_id`, exact `result_digest_sha256`, non-negative resource counters, and duplicate prevention against SQLite `tasks`. Covered by `tests/wm0_wm2_telemetry_and_4b_evolution.rs` (`9/9` in `just test-metacognition`).
+- **`WM1` Real `4B` Held-Out Experiment (`evals/classification_100.json`, `just bench-wm1-4b`, `docs/benchmarks/wm1-4b-classification-experiment.md`, `var/audit-evolution/wm1-4b-classification-experiment.json`):**
+  - Target: live `127.0.0.1:18083` (`ternary-bonsai-2-4b-ptq1_0`, CPU-only, `0 MiB` VRAM, real backend token counters) on independent 40-example `held_out` partition (`12 project`, `12 reminder`, `12 other`, `4 abstain`).
+  - Real `4B` `DRM-04` Deep Dream over 4 `Config A` failures diagnosed the `"reminder"` bias citing all 4 episode IDs (`270` prompt / `154` completion tokens).
+  - **Config A (Terse Baseline):** `14/40` (`35.0%`, `0.192` macro-F1; `project` `16.7%`, `other` `0.0%`).
+  - **Config B (Explicit Class Defs + Strict JSON):** **`37/40` (`92.5%`, `0.877` macro-F1, `+57.5 pp`)** — `project` **`100%`**, `reminder` **`100%`**, `other` **`91.7%`**, `abstain` `50.0%` (`pass`, `becda28b...`).
+  - **Config C (Few-Shot without Defs):** `28/40` (`70.0%`, `0.557` macro-F1); **Config F (Hybrid Abstain + C):** `32/40` (`80.0%`, `0.838` macro-F1, `abstain` **`100%`**).
+- **Live Services Untouched:** All 4 workstation services remain `active`; Pi 4B remains on schema v13 collecting 24h soak toward `2026-12-10 03:10 CST`.
+
+---
+
 ## Independent Benchmark Audit, `DEF-009` Forged-Telemetry Fix & Genuine `4B` Ablation — T-105..T-107 (2026-12-09)
 
 - **Honest Audit (`docs/reports/benchmark-100-and-architecture-audit.md`):** Documented that `bench_intelligence_100.rs` is a deterministic control-flow regression check (not proof of general intelligence) due to simulated outcomes, circular prompt prefixes, and estimated tokens.

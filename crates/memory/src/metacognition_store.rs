@@ -21,6 +21,24 @@ pub fn trusted_evaluator_criteria_sha256() -> String {
     sha256_hex(b"cognitiveos-trusted-metacognitive-evaluator-v1:min_samples=3,no_accuracy_regression=true,require_cost_or_acc_gain=true")
 }
 
+/// Cryptographic/relational binding proving a metacognitive outcome originated from an actual
+/// controller-authorized, verifier-completed task execution (`WM2`, `DEF-010`, `§4`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrustedTelemetryBinding {
+    pub task_id: String,
+    pub scope: String,
+    pub lease_generation: i64,
+    pub worker_id: String,
+    pub model_id: String,
+    pub artifact_digest_sha256: String,
+    pub task_category: String,
+    pub strategy: String,
+    pub predicted_confidence: f64,
+    pub verified_correct: bool,
+    pub tokens_used: i64,
+    pub latency_ms: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecordMetacognitiveOutcomeRequest {
     pub task_id: String,
@@ -167,6 +185,113 @@ impl DurableStore {
             }
         }
         self.record_metacognitive_outcome_with_dream_bridge(req, true, now_ms)
+    }
+
+    /// Strict `WM2` (`§4`) bound telemetry recorder: validates EVERY binding field against the
+    /// authoritative SQLite `tasks` row (status, scope, lease_generation, worker_id, backend_id,
+    /// result_digest_sha256, non-negative tokens, and duplicate prevention).
+    pub fn record_verified_telemetry_bound(
+        &mut self,
+        b: &TrustedTelemetryBinding,
+        now_ms: i64,
+    ) -> Result<MetacognitiveRecordView, ContractError> {
+        if b.tokens_used < 0 || b.latency_ms < 0 {
+            return Err(ContractError::PolicyDenied {
+                reason: "fabricated_negative_resource_counters_denied".into(),
+            });
+        }
+        let row: Option<(String, String, i64, Option<String>, Option<String>, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT status, scope, lease_generation, lease_worker_id, backend_id, result_digest_sha256
+                 FROM tasks WHERE task_id = ?1",
+                params![b.task_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .optional()
+            .map_err(world::storage)?;
+
+        let Some((status, scope, lease_gen, worker_id, backend_id, digest)) = row else {
+            return Err(ContractError::PolicyDenied {
+                reason: format!("forged_telemetry_unknown_task: '{}'", b.task_id),
+            });
+        };
+        if status != "completed" {
+            return Err(ContractError::PolicyDenied {
+                reason: format!("forged_telemetry_uncompleted_task: status='{status}'"),
+            });
+        }
+        if scope != b.scope {
+            return Err(ContractError::PolicyDenied {
+                reason: format!(
+                    "forged_telemetry_cross_scope_denied: expected '{scope}', got '{}'",
+                    b.scope
+                ),
+            });
+        }
+        if lease_gen != b.lease_generation {
+            return Err(ContractError::PolicyDenied {
+                reason: format!(
+                    "forged_telemetry_stale_lease_denied: expected {lease_gen}, got {}",
+                    b.lease_generation
+                ),
+            });
+        }
+        if worker_id.as_deref() != Some(b.worker_id.as_str()) {
+            return Err(ContractError::PolicyDenied {
+                reason: format!(
+                    "forged_telemetry_worker_mismatch: expected {:?}, got '{}'",
+                    worker_id, b.worker_id
+                ),
+            });
+        }
+        if backend_id.as_deref() != Some(b.model_id.as_str()) {
+            return Err(ContractError::PolicyDenied {
+                reason: format!(
+                    "forged_telemetry_model_id_mismatch: expected {:?}, got '{}'",
+                    backend_id, b.model_id
+                ),
+            });
+        }
+        if digest.as_deref() != Some(b.artifact_digest_sha256.as_str()) {
+            return Err(ContractError::PolicyDenied {
+                reason: "forged_telemetry_artifact_digest_mismatch".into(),
+            });
+        }
+
+        // Duplicate prevention: reject if a non-deleted verified record already exists for this task.
+        let existing: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM metacognitive_records
+                 WHERE task_id = ?1 AND deleted_at_ms IS NULL AND revision_outcome = 'bound_verified'",
+                params![b.task_id],
+                |r| r.get(0),
+            )
+            .map_err(world::storage)?;
+        if existing > 0 {
+            return Err(ContractError::PolicyDenied {
+                reason: format!("duplicate_bound_telemetry_denied for task '{}'", b.task_id),
+            });
+        }
+
+        self.record_metacognitive_outcome_with_dream_bridge(
+            &RecordMetacognitiveOutcomeRequest {
+                task_id: b.task_id.clone(),
+                scope: b.scope.clone(),
+                task_category: b.task_category.clone(),
+                model_id: b.model_id.clone(),
+                strategy: b.strategy.clone(),
+                predicted_confidence: b.predicted_confidence,
+                verified_correct: b.verified_correct,
+                tokens_used: b.tokens_used,
+                latency_ms: b.latency_ms,
+                revision_outcome: "bound_verified".into(),
+                error_class: if b.verified_correct { "none".into() } else { "misclassification".into() },
+            },
+            false,
+            now_ms,
+        )
     }
 
     /// Persists a verified metacognitive outcome without emitting a duplicate Experience Reservoir
