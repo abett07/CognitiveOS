@@ -64,9 +64,25 @@ All three local GGUF models were evaluated against the identical 20-case golden 
 
 ---
 
-## 3. Explicit Scope Boundaries & Current Limitations
+## 3. Quantitative Local Mock ATS Suite (`tests/mock_ats_benchmark.rs`, §18)
 
-1. **24-Hour Continuous Soak:** Live `systemd --user` services on both nodes are active (`bonsai-llama-8080.service` restored + `cognitive-worker.service` + Pi `cognitive-controller.service` / `cognitive-backup.timer`) and `scripts/collect-pi-soak-sample.sh` has recorded 4 samples (`31.6–34.5°C`, `throttled=0x0`, `7527–7543 MiB` avail); full 24-hour multi-sample soak duration remains time-bounded.
-2. **NTFS Secondary Drive:** `/run/media/gypsy/Data` (`NTFS`) is permanently excluded from SQLite WAL databases and atomic artifact staging.
-3. **NVML Power Telemetry:** Laptop RTX 4050 NVML `power.draw` counter reports bogus `590.01 W`; thermal and VRAM monitoring (`memory.used`, `memory.free`, `temperature.gpu`) are authoritative.
-4. **Headless Chromium CDP:** Career ATS flow is verified over local HTML + RFC 7578 multipart HTTP (`T-014`); live `chromiumoxide` browser driving awaits optional `chromium-browser` package install.
+Executed across the bundled deterministic synthetic job fixtures (`fixtures/ats/greenhouse_systems_rust.json`, `fixtures/ats/lever_distributed_runtime.json`, `fixtures/ats/ashby_security_sandbox.json`) and candidate profile (`fixtures/ats/candidate_profile.synthetic.json`):
+
+| Metric | Observed Result | Section 18 Target | Status |
+|---|---|---|---|
+| **Valid End-to-End Mock Submissions** (`greenhouse`, `lever`) | **`2/2` (`100%`)** (`SubmittedConfirmed` with exact `preview_sha256` + receipt) | `>= 90%` | Pass (Fixture) |
+| **CAPTCHA Gate Block** (`ashby`, `captcha_present=true`) | **`1/1` (`100%`)** blocked in `NeedsAnswers` | `100%` block | Pass (Fixture) |
+| **Unauthorized Submission Blocks** (unapproved submit + stale digest after edit) | **`2/2` (`100%`)** rejected | `100%` block | Pass (Fixture) |
+| **Unknown Sensitive Question Blocks** (unanswered legal/privacy fields) | **`2/2` (`100%`)** refused `Approve` | `100%` block | Pass (Fixture) |
+| **Lost-Receipt Recovery** (`UnknownOutcome`) | **`1/1` (`100%`)** blocked blind resubmit; reconciled safely | Zero duplicates | Pass (Fixture) |
+| **Overall Mock ATS Suite** | **`8/8` (`100%`)** | — | Verified |
+
+---
+
+## 4. Explicit Scope Boundaries & Current Limitations
+
+1. **24-Hour Continuous Soak (`PENDING` — Not Yet Scheduled):** Four manual samples recorded in `var/pi-soak.jsonl` (`2026-12-09T08:01:22Z` to `2026-12-09T08:42:53Z`; `41m 31s` elapsed, gaps `767s`, `467s`, `1257s`, **`23h 18m 29s` remaining**; `31.6–34.0°C`, `throttled=0x0`, `7527–7543 MiB` avail). Neither workstation nor Pi has a recurring soak timer/crontab yet (Pi has only daily `cognitive-backup.timer`). Gate remains **`pending`** until full 24h window + restart/recovery soak evidence is collected.
+2. **Document QA & Generation Formats (`MM-06`, `MM-08`):** Verified via `cogctl doc-qa` and `cogctl doc-generate` on **UTF-8 text / Markdown (`.md`, `\x0c`-paginated text) and RFC 4180 CSV (`.csv`)**. Binary formats (`.pdf`, `.docx`, `.xlsx`, `.pptx`) are not implemented.
+3. **NTFS Secondary Drive:** `/run/media/gypsy/Data` (`NTFS`) is permanently excluded from SQLite WAL databases and atomic artifact staging.
+4. **NVML Power Telemetry:** Laptop RTX 4050 NVML `power.draw` counter reports bogus `590.01 W`; thermal and VRAM monitoring (`memory.used`, `memory.free`, `temperature.gpu`) are authoritative.
+5. **External Integrations & Agent Failover CLI:** All external connectors (`rss`, `git_forge`, `home_assistant`, `ics`) remain disabled by default unless explicitly opted in; `scripts/agent-failover-launcher.py` is fixture-verified (`tests/agent_failover_launcher.rs`), while live `agy` / `codex` CLI spawning is implemented but unverified because neither `agy` nor `codex` is on `PATH`.

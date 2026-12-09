@@ -292,6 +292,7 @@ dependencies = [
  "cognitive-inference",
  "cognitive-memory",
  "cognitive-policy",
+ "cognitive-tools",
  "cognitive-worker",
  "serde_json",
  "tempfile",

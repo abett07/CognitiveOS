@@ -4,6 +4,24 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Release Verification Matrix & Audit — `T-050` (`2026-12-09`)
+
+- **`live-verified`:**
+  - Deployed `HEAD`: commit `ea4808d` on `main` (recompiled cleanly on Pi & workstation before `T-050`).
+  - Live Pi -> Workstation -> Pi end-to-end synthetic workflow: `goal-90c176c5b3862db8` / `task-0255ce4757dca7f0` submitted via `cogctl` -> leased by `workstation-nitro-anv15` -> classified via `llama_http:bonsai-2.5-27b` (`http://127.0.0.1:8080/v1/chat/completions`, model `bonsai-2.5-27b`) -> SHA-256 `1285edde...` verified at `~/.local/share/cognitive-os-worker/artifacts/task-0255ce4757dca7f0/classification.json` (`attempt=1`).
+  - `MM-06` & `MM-08` via `cogctl`: added `cogctl doc-qa` and `cogctl doc-generate` (`crates/cli/src/main.rs`) and verified live on synthetic Markdown (`.md`) and RFC 4180 CSV (`.csv`) in `var/audit-mm/` (section-2 provenance answer, abstention on `"Mars rover"`, generated `.md` & `.csv` reopened & re-queried).
+  - Phase 11 GPU benchmark JSONs (`var/phase11-results/{4b,9b,27b}.json`): `4B` `100/100` schema (`73.53 tok/s`, `30/60` golden); `9B` `100/100` schema (`50.10 tok/s`, `45/60` golden, zero OOM); `27B` `5/5` short schema / `17/20` golden (sustained batch hit CUDA graph OOM at call ~20 on 6 GB VRAM).
+  - **Shared `HANDOFF.md` workflow:** `live-verified` across parallel Antigravity sessions (`HANDOFF.md` + `docs/task-board.md`).
+- **`fixture-verified`:**
+  - Quantitative Mock ATS Suite (`tests/mock_ats_benchmark.rs`): `8/8` (`2/2` valid end-to-end submissions `greenhouse` & `lever` = `100%`; `1/1` `ashby` CAPTCHA block; `2/2` unauthorized submission blocks; `2/2` unknown sensitive question blocks; `1/1` lost-receipt `UnknownOutcome` block & reconcile).
+  - All offline unit & integration suites across Phases 0–12 + Addendum A–E (`tests/*.rs`), loopback HTTP connector mocks (`tests/live_connectors_and_full_ui.rs`), `bwrap` engineering sandbox (`tests/engineering_sandbox.rs`), and failover launcher fixture tests (`tests/agent_failover_launcher.rs`).
+- **`implemented but unverified`:**
+  - **Automatic Antigravity↔Codex CLI handoff (`scripts/agent-failover-launcher.py` live execution):** `fixture-verified` under simulated `flock` & quota exit codes, **unverified live** because neither `agy` nor `codex` is installed on `PATH`.
+- **`optional-disabled`:**
+  - External connectors (`rss`, `git_forge`, `home_assistant`, `ics`), voice/wake-word/screen capture (`MediaConsentConfig` defaults `false`), and binary Office/PDF document formats (`.pdf`/`.docx`/`.xlsx`/`.pptx` not implemented).
+- **`pending`:**
+  - **24-hour Pi soak & restart/recovery gate:** **Not yet scheduled** (zero soak timers/crontabs on workstation or Pi). `var/pi-soak.jsonl` holds `4` manual samples (`2026-12-09T08:01:22Z` -> `2026-12-09T08:42:53Z`, elapsed `41m 31s`, gaps `767s`/`467s`/`1257s`, **`23h 18m 29s` remaining**). Existing run preserved; gate kept pending.
+
 ## Latest verified batch — T-047, T-048 & T-049 (Live Connector Sync UI, Hybrid 27B+4B/9B Inference, & Real Headless Chromium 158 ATS Harness)
 
 - **`T-047` Live Connector Sync UI & API (`crates/api/src/workspace_api.rs`, `crates/controller/src/lib.rs`, `crates/dashboard/src/views.rs`):**

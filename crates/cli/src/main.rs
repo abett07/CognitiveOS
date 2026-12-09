@@ -235,6 +235,24 @@ enum Subcommands {
         #[arg(long, default_value = "personal")]
         scope: String,
     },
+    /// Bounded local document QA returning matched page/section provenance or abstaining (MM-06).
+    DocQa {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        query: String,
+        #[arg(long, default_value_t = 65536)]
+        max_bytes: usize,
+    },
+    /// Generate a validated editable Markdown or RFC 4180 CSV file from a JSON spec (MM-08).
+    DocGenerate {
+        #[arg(long)]
+        format: String,
+        #[arg(long)]
+        spec: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -927,6 +945,112 @@ fn main() -> Result<()> {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&ctl.store().list_decisions(&scope)?)?
+            );
+            return Ok(());
+        }
+        Subcommands::DocQa {
+            file,
+            query,
+            max_bytes,
+        } => {
+            let raw = std::fs::read_to_string(&file)?;
+            let sections = cognitive_tools::multimodal::parse_bounded_text_document(&raw, max_bytes)?;
+            let ans = cognitive_tools::multimodal::answer_from_document_sections(&sections, &query);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "file": file.display().to_string(),
+                    "sections_parsed": sections.len(),
+                    "query": query,
+                    "abstained": ans.abstained,
+                    "matched_sections": ans.matched_sections,
+                }))?
+            );
+            return Ok(());
+        }
+        Subcommands::DocGenerate { format, spec, out } => {
+            let spec_val: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&spec)?)?;
+            let rendered = match format.as_str() {
+                "markdown" | "md" => {
+                    let title = spec_val["title"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("markdown spec requires string 'title'"))?;
+                    let sec_arr = spec_val["sections"]
+                        .as_array()
+                        .ok_or_else(|| anyhow!("markdown spec requires array 'sections'"))?;
+                    let mut owned: Vec<(String, String)> = Vec::with_capacity(sec_arr.len());
+                    for s in sec_arr {
+                        owned.push((
+                            s["heading"]
+                                .as_str()
+                                .ok_or_else(|| anyhow!("section requires 'heading'"))?
+                                .to_string(),
+                            s["body"]
+                                .as_str()
+                                .ok_or_else(|| anyhow!("section requires 'body'"))?
+                                .to_string(),
+                        ));
+                    }
+                    let refs: Vec<(&str, &str)> = owned
+                        .iter()
+                        .map(|(h, b)| (h.as_str(), b.as_str()))
+                        .collect();
+                    cognitive_tools::multimodal::generate_validated_markdown_report(title, &refs)?
+                }
+                "csv" => {
+                    let hdr_arr = spec_val["headers"]
+                        .as_array()
+                        .ok_or_else(|| anyhow!("csv spec requires array 'headers'"))?;
+                    let hdrs: Vec<String> = hdr_arr
+                        .iter()
+                        .map(|v| {
+                            v.as_str()
+                                .map(ToOwned::to_owned)
+                                .ok_or_else(|| anyhow!("csv header must be string"))
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    let hdr_refs: Vec<&str> = hdrs.iter().map(String::as_str).collect();
+                    let row_arr = spec_val["rows"]
+                        .as_array()
+                        .ok_or_else(|| anyhow!("csv spec requires array 'rows'"))?;
+                    let rows: Vec<Vec<String>> = row_arr
+                        .iter()
+                        .map(|r| {
+                            r.as_array()
+                                .ok_or_else(|| anyhow!("csv row must be array"))?
+                                .iter()
+                                .map(|c| {
+                                    c.as_str()
+                                        .map(ToOwned::to_owned)
+                                        .ok_or_else(|| anyhow!("csv cell must be string"))
+                                })
+                                .collect::<Result<Vec<_>>>()
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    cognitive_tools::multimodal::generate_validated_csv(&hdr_refs, &rows)?
+                }
+                other => {
+                    return Err(anyhow!(
+                        "unsupported doc-generate format '{other}' (supported: markdown, csv)"
+                    ));
+                }
+            };
+            if let Some(parent) = out.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            std::fs::write(&out, rendered.as_bytes())?;
+            let digest = cognitive_contracts::sha256_hex(rendered.as_bytes());
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "format": format,
+                    "path": out.display().to_string(),
+                    "bytes": rendered.len(),
+                    "sha256": digest,
+                }))?
             );
             return Ok(());
         }

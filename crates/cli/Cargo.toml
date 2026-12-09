@@ -20,6 +20,7 @@ cognitive-controller.workspace = true
 cognitive-inference.workspace = true
 cognitive-memory.workspace = true
 cognitive-policy.workspace = true
+cognitive-tools.workspace = true
 cognitive-worker.workspace = true
 serde_json.workspace = true
 
