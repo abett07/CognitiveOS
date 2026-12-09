@@ -1131,4 +1131,62 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
         self.store
             .decide_learning_proposal(proposal_id, expected_version, approve, decided_by, now_ms)
     }
+
+    fn register_evolution_candidate(
+        &mut self,
+        input: &cognitive_memory::evolution_e3::CandidateInput,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::evolution_e3::EvolutionCandidateView, ContractError> {
+        self.store.register_evolution_candidate(input, now_ms)
+    }
+
+    fn evaluate_evolution_candidate(
+        &mut self,
+        candidate_id: &str,
+        eval: &cognitive_memory::evolution_e3::CandidateEvalInput,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::evolution_e3::EvolutionEvaluationView, ContractError> {
+        self.store
+            .evaluate_evolution_candidate(candidate_id, eval, now_ms)
+    }
+
+    fn promote_evolution_candidate(
+        &mut self,
+        candidate_id: &str,
+        expected_digest_sha256: &str,
+        eval_id: &str,
+        approval_expires_at_ms: i64,
+        decided_by: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::evolution_e3::EvolutionPromotionView, ContractError> {
+        self.store.promote_evolution_candidate(
+            candidate_id,
+            expected_digest_sha256,
+            eval_id,
+            approval_expires_at_ms,
+            decided_by,
+            now_ms,
+        )
+    }
+
+    fn rollback_evolution_promotion(
+        &mut self,
+        promotion_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::evolution_e3::EvolutionPromotionView, ContractError> {
+        self.store.rollback_evolution_promotion(promotion_id, now_ms)
+    }
+
+    fn list_evolution_candidates(
+        &self,
+        scope: Option<&str>,
+    ) -> Result<Vec<cognitive_memory::evolution_e3::EvolutionCandidateView>, ContractError> {
+        self.store.list_evolution_candidates(scope)
+    }
+
+    fn list_evolution_promotions(
+        &self,
+    ) -> Result<Vec<cognitive_memory::evolution_e3::EvolutionPromotionView>, ContractError> {
+        self.store.list_evolution_promotions()
+    }
 }

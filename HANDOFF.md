@@ -4,6 +4,19 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Phase E3: Versioned Prompt/Skill Learning, Held-Out Eval & Exact-Digest Promotion — T-071..T-074 (2026-12-09)
+
+- **Acceptance ID / source requirement:** Phase E3 (`EVO-T16`, `T18`, `T25`, `T26`, `T27`).
+- **Actual revision, branch, host and changed files:** `main` (based on `2c09a13`), Ubuntu 26.04.1 Workstation; added `migrations/0013_evolution_candidates_and_evals.sql`, `crates/memory/src/evolution_e3.rs`, `tests/evolution_learning_e3.rs`; updated `crates/memory/src/lib.rs`, `crates/api/src/workspace_api.rs`, `crates/controller/src/lib.rs`, `scripts/harness.py`, `tests/next_level_ui_and_sse.rs`.
+- **Implementation:** Immutable versioned `prompt`/`skill` candidates with SHA-256 digests, skill unbounded-loop & tool-allowlist validator (`EVO-T16`), independent dev + held-out cohort evaluation (`EVO-T18`), exact-digest + non-expired + single-winner promotion (`EVO-T25/T26/T27`), and transactional rollback restoring `prior_active_candidate_id` across controller restarts.
+- **Commands executed & results (synthetic fixture / development host):**
+  - `just test-evolution` -> exit `0` (`evolution_dream_e1_e2` + `evolution_learning_e3` PASS).
+  - `just test-all` -> exit `0` (`cargo test --workspace --offline` **89 passed; 0 failed**, `evals/run_eval.py --verify` PASS).
+  - `just verify-release` -> exit `0` (**6/7 gates PASS, 1/7 OPEN**: `pi_24h_soak_and_recovery_drill` at **23 samples**).
+- **Next smallest executable acceptance case:** Phase E5 (deterministic failure clustering & safe recovery runbook) or Phase E6 (isolated source self-rewrite on a synthetic pure-function fixture with protected evaluator & tamper/escape denial tests `EVO-T19..T24`).
+
+---
+
 ## Dream Engine & Controlled Evolution (Phases E1–E2) — T-067..T-070 (2026-12-09)
 
 - **Acceptance ID / source requirement:** Phases E1–E2 (`EVO-T01/02/03/07/08/09/10/12/15/32/33`, §18.1 first vertical slice).

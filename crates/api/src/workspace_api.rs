@@ -26,6 +26,10 @@ use cognitive_memory::evolution::{
     DreamRunView, EvolutionStatusView, ExperienceEpisodeInput, ExperienceEpisodeView,
     LearningProposalView, MicroDreamRequest, ProposalDecisionResult,
 };
+use cognitive_memory::evolution_e3::{
+    CandidateEvalInput, CandidateInput, EvolutionCandidateView, EvolutionEvaluationView,
+    EvolutionPromotionView,
+};
 use cognitive_memory::ingestion::UniversalSearchHit;
 use cognitive_memory::intelligence_d::DecisionJournalEntry;
 use cognitive_memory::research_and_projects::{
@@ -278,6 +282,38 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
         decided_by: &str,
         now_ms: i64,
     ) -> Result<ProposalDecisionResult, ContractError>;
+
+    // Phase E3: Versioned Prompt/Skill Candidates, Independent Evals & Exact-Digest Promotion
+    fn register_evolution_candidate(
+        &mut self,
+        input: &CandidateInput,
+        now_ms: i64,
+    ) -> Result<EvolutionCandidateView, ContractError>;
+    fn evaluate_evolution_candidate(
+        &mut self,
+        candidate_id: &str,
+        eval: &CandidateEvalInput,
+        now_ms: i64,
+    ) -> Result<EvolutionEvaluationView, ContractError>;
+    fn promote_evolution_candidate(
+        &mut self,
+        candidate_id: &str,
+        expected_digest_sha256: &str,
+        eval_id: &str,
+        approval_expires_at_ms: i64,
+        decided_by: &str,
+        now_ms: i64,
+    ) -> Result<EvolutionPromotionView, ContractError>;
+    fn rollback_evolution_promotion(
+        &mut self,
+        promotion_id: &str,
+        now_ms: i64,
+    ) -> Result<EvolutionPromotionView, ContractError>;
+    fn list_evolution_candidates(
+        &self,
+        scope: Option<&str>,
+    ) -> Result<Vec<EvolutionCandidateView>, ContractError>;
+    fn list_evolution_promotions(&self) -> Result<Vec<EvolutionPromotionView>, ContractError>;
 }
 
 // --- Route builders ---
@@ -396,6 +432,22 @@ pub(crate) fn extended_v1_routes() -> Router<ApiServerState> {
         .route(
             "/v1/evolution/proposals/decide",
             post(handle_v1_decide_proposal),
+        )
+        .route(
+            "/v1/evolution/candidates",
+            get(handle_v1_list_candidates).post(handle_v1_register_candidate),
+        )
+        .route(
+            "/v1/evolution/candidates/{id}/evaluate",
+            post(handle_v1_evaluate_candidate),
+        )
+        .route(
+            "/v1/evolution/promotions",
+            get(handle_v1_list_promotions).post(handle_v1_promote_candidate),
+        )
+        .route(
+            "/v1/evolution/promotions/{id}/rollback",
+            post(handle_v1_rollback_promotion),
         )
 }
 
@@ -2117,4 +2169,99 @@ async fn handle_v1_decide_proposal(
     )
     .map(Json)
     .map_err(map_error_response)
+}
+
+#[derive(Debug, Deserialize)]
+struct RegisterCandidateWire {
+    #[serde(flatten)]
+    input: CandidateInput,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EvaluateCandidateWire {
+    #[serde(flatten)]
+    eval: CandidateEvalInput,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PromoteCandidateWire {
+    candidate_id: String,
+    expected_digest_sha256: String,
+    eval_id: String,
+    approval_expires_at_ms: i64,
+    decided_by: Option<String>,
+    now_ms: Option<i64>,
+}
+
+async fn handle_v1_list_candidates(
+    State(state): State<ApiServerState>,
+    Query(q): Query<ScopeQuery>,
+) -> Result<Json<Vec<EvolutionCandidateView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.list_evolution_candidates(q.scope.as_deref())
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_register_candidate(
+    State(state): State<ApiServerState>,
+    Json(body): Json<RegisterCandidateWire>,
+) -> Result<Json<EvolutionCandidateView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(body.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.register_evolution_candidate(&body.input, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_evaluate_candidate(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<EvaluateCandidateWire>,
+) -> Result<Json<EvolutionEvaluationView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(body.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.evaluate_evolution_candidate(&id, &body.eval, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_list_promotions(
+    State(state): State<ApiServerState>,
+) -> Result<Json<Vec<EvolutionPromotionView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.list_evolution_promotions()
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_promote_candidate(
+    State(state): State<ApiServerState>,
+    Json(body): Json<PromoteCandidateWire>,
+) -> Result<Json<EvolutionPromotionView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(body.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.promote_evolution_candidate(
+        &body.candidate_id,
+        &body.expected_digest_sha256,
+        &body.eval_id,
+        body.approval_expires_at_ms,
+        body.decided_by.as_deref().unwrap_or("api_owner"),
+        now_ms,
+    )
+    .map(Json)
+    .map_err(map_error_response)
+}
+
+async fn handle_v1_rollback_promotion(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<EvolutionPromotionView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.rollback_evolution_promotion(&id, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
 }
