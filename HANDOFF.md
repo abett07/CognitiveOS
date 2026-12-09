@@ -4,6 +4,18 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Real-Hardware `DRM-04` Deep Dream & Autonomous Skill-Acquisition Speedup Benchmark — T-094 (2026-12-09)
+
+- **Executable Benchmark:** `examples/bench_dream_and_skill.rs` (`just bench-skill-speedup`), report at `docs/benchmarks/skill-acquisition-speedup.md`, raw JSON at `var/audit-evolution/real-dream-and-skill-speedup.json`.
+- **Target Hardware:** Live local `127.0.0.1:18083` (`ternary-bonsai-2-4b-ptq1_0`, CPU-only, **`0 MiB` VRAM overhead**, zero impact on live `8080` 27B server or Pi 4B).
+- **Measured Results:**
+  - **Phase A (Baseline 3 real LLM tasks via `WorkerRuntime`):** `2211.89 ms`, `1236.35 ms`, `1233.79 ms` -> **`1,560.68 ms` mean** (`llama_http:ternary-bonsai-2-4b-ptq1_0`), `3` auto-captured episodes.
+  - **Phase B (Real-Model `DRM-04` Deep Dream):** `15,069.39 ms` (`240` prompt / `123` completion tokens), `model_cited_valid_snapshot_ids=true`, persisted `prop-14d87cdfc46c3d87` (`requires_review`).
+  - **Phase C (`DRM-10` Autonomous Skill Discovery & Held-Out Eval):** `cand-44d3aa20929ea955` (`fast_note_classifier` v1, SHA-256 `28e25f46e564...`, `eval_verdict=pass`).
+  - **Phase D (3 real `WorkerRuntime` tasks via promoted skill):** `1.78 ms`, `2.85 ms`, `2.16 ms` -> **`2.26 ms` mean** (**`689.5×` speedup**, **`0` LLM tokens**), stamping exact `learned_skill:fast_note_classifier:v1:28e25f46e564` into SQLite `GoalSummary.backend_id` + verified artifact.
+
+---
+
 ## Complete Dream Intelligence & Autonomous Skill Acquisition — T-090..T-093 (2026-12-09)
 
 - **11-Cycle Audit (`docs/reports/dream-cycles-audit.md`):** Audited all 11 dream cycles (`DRM-01..DRM-11`).

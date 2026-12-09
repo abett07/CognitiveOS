@@ -79,6 +79,10 @@ bench-dream:
     cargo build --release --offline -p cognitive-controller
     python3 scripts/bench-dream-overhead.py
 
+# Real-hardware DRM-04 Deep Dream + Autonomous Skill-Acquisition Speedup benchmark (4B CPU, 0 VRAM)
+bench-skill-speedup:
+    cargo run --release --offline --example bench_dream_and_skill
+
 # Controlled performance benchmarks (inference table + real Chromium 158 UI benchmark)
 bench: bench-inference bench-ui
 
