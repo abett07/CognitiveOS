@@ -307,7 +307,7 @@ def scan_cli_subcommands() -> list[str]:
     if not p.exists():
         return []
     text = p.read_text(encoding="utf-8")
-    m = re.search(r"enum\s+Commands?\s*\{(.*?)\n\}", text, re.S)
+    m = re.search(r"enum\s+Subcommands\s*\{(.*?)\n\}", text, re.S)
     if not m:
         return []
     cmds = []
@@ -586,6 +586,8 @@ SUITE_COMMANDS: dict[str, list[list[str]]] = {
             "--test",
             "harness_e2e_matrix",
             "--test",
+            "dashboard_full_action_sweep",
+            "--test",
             "live_connectors_and_full_ui",
             "--test",
             "mock_ats_benchmark",
@@ -610,6 +612,8 @@ SUITE_COMMANDS: dict[str, list[list[str]]] = {
             "next_level_ui_and_sse",
             "--test",
             "harness_e2e_matrix",
+            "--test",
+            "p0_security_and_admission",
         ]
     ],
     "faults": [

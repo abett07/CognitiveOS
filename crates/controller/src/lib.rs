@@ -79,6 +79,34 @@ impl ControllerService {
         &mut self.store
     }
 
+    /// Production scheduling admission guard (`SEC-11`, `SEC-12`): fails closed before
+    /// dispatching work when worker clock drift exceeds budget or free storage drops below floor.
+    pub fn admit_worker_schedule(
+        &self,
+        reported_clock_ms: i64,
+        controller_now_ms: i64,
+        free_storage_bytes: u64,
+        min_storage_bytes: u64,
+        max_clock_drift_ms: i64,
+    ) -> Result<(), ContractError> {
+        let drift_ms = (reported_clock_ms - controller_now_ms).abs();
+        if drift_ms > max_clock_drift_ms {
+            return Err(ContractError::PolicyDenied {
+                reason: format!(
+                    "clock_drift_exceeds_budget: drift={drift_ms}ms > max={max_clock_drift_ms}ms"
+                ),
+            });
+        }
+        if free_storage_bytes < min_storage_bytes {
+            return Err(ContractError::PolicyDenied {
+                reason: format!(
+                    "storage_pressure_below_floor: free={free_storage_bytes}B < min={min_storage_bytes}B"
+                ),
+            });
+        }
+        Ok(())
+    }
+
     pub fn revoke_action(&mut self, action: ActionType) {
         self.policy.revoke_action(action);
     }

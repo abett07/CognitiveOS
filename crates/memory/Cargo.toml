@@ -8,9 +8,11 @@ license.workspace = true
 cognitive-cognition.workspace = true
 cognitive-career.workspace = true
 cognitive-contracts.workspace = true
+ring.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

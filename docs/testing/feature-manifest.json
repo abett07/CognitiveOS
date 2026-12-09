@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "generated_at_utc": "2026-12-09T12:58:27Z",
-  "git_commit": "37361f2",
+  "generated_at_utc": "2026-12-09T13:08:17Z",
+  "git_commit": "cefade0",
   "counts": {
-    "api_routes": 70,
-    "cli_subcommands": 0,
+    "api_routes": 71,
+    "cli_subcommands": 34,
     "sql_migrations": 11,
-    "integration_test_files": 28,
+    "integration_test_files": 30,
     "connector_modules": 4,
     "subsystems_total": 12,
     "subsystems_verified": 9,
@@ -16,143 +16,147 @@
   "api_routes": [
     {
       "path": "/dashboard",
-      "source": "crates/api/src/lib.rs:596"
-    },
-    {
-      "path": "/dashboard/mobile",
-      "source": "crates/api/src/lib.rs:597"
-    },
-    {
-      "path": "/dashboard/review/decide",
-      "source": "crates/api/src/lib.rs:598"
-    },
-    {
-      "path": "/dashboard/career/mock/decide",
-      "source": "crates/api/src/lib.rs:599"
-    },
-    {
-      "path": "/dashboard/career/followup",
-      "source": "crates/api/src/lib.rs:600"
-    },
-    {
-      "path": "/dashboard/inbox/capture",
-      "source": "crates/api/src/lib.rs:601"
-    },
-    {
-      "path": "/v1/health",
-      "source": "crates/api/src/lib.rs:608"
-    },
-    {
-      "path": "/v1/system/health",
-      "source": "crates/api/src/lib.rs:609"
-    },
-    {
-      "path": "/v1/workers/register",
-      "source": "crates/api/src/lib.rs:610"
-    },
-    {
-      "path": "/v1/goals",
-      "source": "crates/api/src/lib.rs:611"
-    },
-    {
-      "path": "/v1/goals/{goal_id}",
-      "source": "crates/api/src/lib.rs:612"
-    },
-    {
-      "path": "/v1/control/pause",
-      "source": "crates/api/src/lib.rs:613"
-    },
-    {
-      "path": "/v1/inbox",
-      "source": "crates/api/src/lib.rs:614"
-    },
-    {
-      "path": "/v1/inbox/confirm",
-      "source": "crates/api/src/lib.rs:615"
-    },
-    {
-      "path": "/v1/commitments/{commitment_id}/complete",
-      "source": "crates/api/src/lib.rs:616"
-    },
-    {
-      "path": "/v1/today",
-      "source": "crates/api/src/lib.rs:617"
-    },
-    {
-      "path": "/v1/review",
-      "source": "crates/api/src/lib.rs:618"
-    },
-    {
-      "path": "/v1/review/decide",
-      "source": "crates/api/src/lib.rs:619"
-    },
-    {
-      "path": "/v1/career/profiles",
-      "source": "crates/api/src/lib.rs:620"
-    },
-    {
-      "path": "/v1/career/snapshots",
-      "source": "crates/api/src/lib.rs:621"
-    },
-    {
-      "path": "/v1/career/mock",
-      "source": "crates/api/src/lib.rs:622"
-    },
-    {
-      "path": "/v1/career/prepare",
-      "source": "crates/api/src/lib.rs:623"
-    },
-    {
-      "path": "/v1/career/mock/start",
-      "source": "crates/api/src/lib.rs:624"
-    },
-    {
-      "path": "/v1/career/mock/{id}",
-      "source": "crates/api/src/lib.rs:625"
-    },
-    {
-      "path": "/v1/career/mock/{id}/decide",
-      "source": "crates/api/src/lib.rs:626"
-    },
-    {
-      "path": "/v1/career/briefs/{snapshot_id}",
-      "source": "crates/api/src/lib.rs:627"
-    },
-    {
-      "path": "/v1/career/briefs/{snapshot_id}/followup",
       "source": "crates/api/src/lib.rs:628"
     },
     {
-      "path": "/v1/leases/claim",
+      "path": "/dashboard/mobile",
       "source": "crates/api/src/lib.rs:629"
     },
     {
-      "path": "/v1/leases/heartbeat",
+      "path": "/dashboard/review/decide",
       "source": "crates/api/src/lib.rs:630"
     },
     {
-      "path": "/v1/approvals/authorize",
+      "path": "/dashboard/career/mock/decide",
       "source": "crates/api/src/lib.rs:631"
     },
     {
-      "path": "/v1/approvals/revalidate",
+      "path": "/dashboard/career/followup",
       "source": "crates/api/src/lib.rs:632"
     },
     {
-      "path": "/v1/tasks/complete",
+      "path": "/dashboard/inbox/capture",
       "source": "crates/api/src/lib.rs:633"
     },
     {
+      "path": "/v1/health",
+      "source": "crates/api/src/lib.rs:640"
+    },
+    {
+      "path": "/v1/auth/rotate",
+      "source": "crates/api/src/lib.rs:641"
+    },
+    {
+      "path": "/v1/system/health",
+      "source": "crates/api/src/lib.rs:642"
+    },
+    {
+      "path": "/v1/workers/register",
+      "source": "crates/api/src/lib.rs:643"
+    },
+    {
+      "path": "/v1/goals",
+      "source": "crates/api/src/lib.rs:644"
+    },
+    {
+      "path": "/v1/goals/{goal_id}",
+      "source": "crates/api/src/lib.rs:645"
+    },
+    {
+      "path": "/v1/control/pause",
+      "source": "crates/api/src/lib.rs:646"
+    },
+    {
+      "path": "/v1/inbox",
+      "source": "crates/api/src/lib.rs:647"
+    },
+    {
+      "path": "/v1/inbox/confirm",
+      "source": "crates/api/src/lib.rs:648"
+    },
+    {
+      "path": "/v1/commitments/{commitment_id}/complete",
+      "source": "crates/api/src/lib.rs:649"
+    },
+    {
+      "path": "/v1/today",
+      "source": "crates/api/src/lib.rs:650"
+    },
+    {
+      "path": "/v1/review",
+      "source": "crates/api/src/lib.rs:651"
+    },
+    {
+      "path": "/v1/review/decide",
+      "source": "crates/api/src/lib.rs:652"
+    },
+    {
+      "path": "/v1/career/profiles",
+      "source": "crates/api/src/lib.rs:653"
+    },
+    {
+      "path": "/v1/career/snapshots",
+      "source": "crates/api/src/lib.rs:654"
+    },
+    {
+      "path": "/v1/career/mock",
+      "source": "crates/api/src/lib.rs:655"
+    },
+    {
+      "path": "/v1/career/prepare",
+      "source": "crates/api/src/lib.rs:656"
+    },
+    {
+      "path": "/v1/career/mock/start",
+      "source": "crates/api/src/lib.rs:657"
+    },
+    {
+      "path": "/v1/career/mock/{id}",
+      "source": "crates/api/src/lib.rs:658"
+    },
+    {
+      "path": "/v1/career/mock/{id}/decide",
+      "source": "crates/api/src/lib.rs:659"
+    },
+    {
+      "path": "/v1/career/briefs/{snapshot_id}",
+      "source": "crates/api/src/lib.rs:660"
+    },
+    {
+      "path": "/v1/career/briefs/{snapshot_id}/followup",
+      "source": "crates/api/src/lib.rs:661"
+    },
+    {
+      "path": "/v1/leases/claim",
+      "source": "crates/api/src/lib.rs:662"
+    },
+    {
+      "path": "/v1/leases/heartbeat",
+      "source": "crates/api/src/lib.rs:663"
+    },
+    {
+      "path": "/v1/approvals/authorize",
+      "source": "crates/api/src/lib.rs:664"
+    },
+    {
+      "path": "/v1/approvals/revalidate",
+      "source": "crates/api/src/lib.rs:665"
+    },
+    {
+      "path": "/v1/tasks/complete",
+      "source": "crates/api/src/lib.rs:666"
+    },
+    {
       "path": "/v1/tasks/fail",
-      "source": "crates/api/src/lib.rs:634"
+      "source": "crates/api/src/lib.rs:667"
     },
     {
       "path": "/v1/tasks/ambiguous",
-      "source": "crates/api/src/lib.rs:635"
+      "source": "crates/api/src/lib.rs:668"
     },
     {
       "path": "/v1/auth/logout",
-      "source": "crates/api/src/lib.rs:646"
+      "source": "crates/api/src/lib.rs:679"
     },
     {
       "path": "/dashboard/search",
@@ -295,7 +299,42 @@
       "source": "crates/api/src/workspace_api.rs:325"
     }
   ],
-  "cli_subcommands": [],
+  "cli_subcommands": [
+    "Memory",
+    "StandingNote",
+    "CareerMock",
+    "CareerProfileImport",
+    "CareerPrepare",
+    "InterviewBrief",
+    "InterviewFollowup",
+    "CareerDelete",
+    "EngineeringEval",
+    "PlanPreview",
+    "PlanCreate",
+    "PlanStatus",
+    "WorkerRevoke",
+    "SubmitNote",
+    "GoalStatus",
+    "Health",
+    "InboxCapture",
+    "InboxConfirm",
+    "CommitmentComplete",
+    "Today",
+    "NeedsReview",
+    "Pause",
+    "Resume",
+    "RunWorkerOnce",
+    "Search",
+    "ConnectorList",
+    "ConnectorInstall",
+    "ConnectorEnable",
+    "ConnectorDisable",
+    "ConnectorRevoke",
+    "ProjectBoard",
+    "DecisionList",
+    "DocQa",
+    "DocGenerate"
+  ],
   "sql_migrations": [
     "0001_initial_durable_state.sql",
     "0002_health_inbox_today_review.sql",
@@ -316,6 +355,7 @@
     "career_browser_and_dashboard.rs",
     "career_snapshots_and_briefs.rs",
     "compartments_and_connectors.rs",
+    "dashboard_full_action_sweep.rs",
     "degraded_health_and_upgrade.rs",
     "engineering_sandbox.rs",
     "goal_budgets.rs",
@@ -334,6 +374,7 @@
     "memory_world_model.rs",
     "mock_ats_benchmark.rs",
     "next_level_ui_and_sse.rs",
+    "p0_security_and_admission.rs",
     "review_queue_and_dashboard.rs",
     "security_and_admission.rs",
     "slice_note_classification.rs",

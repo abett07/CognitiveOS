@@ -390,6 +390,7 @@ dependencies = [
  "cognitive-career",
  "cognitive-cognition",
  "cognitive-contracts",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

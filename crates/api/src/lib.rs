@@ -104,6 +104,12 @@ impl OwnerSessionStore {
     pub fn logout(&mut self, token: &str) -> bool {
         self.sessions.remove(token).is_some()
     }
+
+    pub fn revoke_all(&mut self) -> usize {
+        let count = self.sessions.len();
+        self.sessions.clear();
+        count
+    }
 }
 
 pub fn validate_bind_security(
@@ -136,7 +142,7 @@ impl<T: ControllerHost + CareerHost + ExtendedWorkspaceHost> FullControllerHost 
 #[derive(Clone)]
 pub struct ApiServerState {
     pub controller: Arc<Mutex<Box<dyn FullControllerHost>>>,
-    expected_token: Arc<Vec<u8>>,
+    expected_token: Arc<std::sync::RwLock<Vec<u8>>>,
     sessions: Arc<Mutex<OwnerSessionStore>>,
 }
 
@@ -144,9 +150,32 @@ impl ApiServerState {
     pub fn new<H: FullControllerHost>(controller: H, bearer_token: String) -> Self {
         Self {
             controller: Arc::new(Mutex::new(Box::new(controller))),
-            expected_token: Arc::new(bearer_token.into_bytes()),
+            expected_token: Arc::new(std::sync::RwLock::new(bearer_token.into_bytes())),
             sessions: Arc::new(Mutex::new(OwnerSessionStore::default())),
         }
+    }
+
+    /// Atomically rotates the active bearer credential (`SEC-03`) and revokes all active
+    /// browser sessions so revoked/stale credentials fail closed immediately.
+    pub fn rotate_bearer_token(&self, new_token: &str) -> Result<usize, ContractError> {
+        if new_token.trim().len() < MIN_AUTH_TOKEN_BYTES {
+            return Err(ContractError::PolicyDenied {
+                reason: format!(
+                    "rotated bearer token must be at least {MIN_AUTH_TOKEN_BYTES} bytes (got {})",
+                    new_token.trim().len()
+                ),
+            });
+        }
+        {
+            let mut guard = self.expected_token.write().expect("token rwlock");
+            *guard = new_token.as_bytes().to_vec();
+        }
+        let revoked_sessions = self
+            .sessions
+            .lock()
+            .expect("session mutex")
+            .revoke_all();
+        Ok(revoked_sessions)
     }
 }
 
@@ -197,13 +226,15 @@ async fn bearer_auth_middleware(
     req: Request,
     next: Next,
 ) -> Response {
-    let bearer_ok = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .map(|tok| constant_time_token_eq(&state.expected_token, tok.as_bytes()))
-        .unwrap_or(false);
+    let bearer_ok = {
+        let expected = state.expected_token.read().expect("token rwlock");
+        req.headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .map(|tok| constant_time_token_eq(&expected, tok.as_bytes()))
+            .unwrap_or(false)
+    };
 
     let session_ok = if bearer_ok {
         false
@@ -323,10 +354,11 @@ async fn handle_session_login(
 ) -> Response {
     let now_ms = clock_or_system_ms(body.now_ms);
     let result = {
+        let expected = state.expected_token.read().expect("token rwlock");
         let mut sessions = state.sessions.lock().expect("session mutex");
         sessions.login(
             body.secret.as_bytes(),
-            &state.expected_token,
+            &expected,
             now_ms,
             body.ttl_ms,
         )
@@ -606,6 +638,7 @@ pub fn build_authenticated_router(state: ApiServerState) -> Router {
         .merge(dashboard_routes)
         .merge(workspace_api::extended_v1_routes())
         .route("/v1/health", get(handle_health))
+        .route("/v1/auth/rotate", post(handle_auth_rotate))
         .route("/v1/system/health", get(handle_system_health))
         .route("/v1/workers/register", post(handle_register_worker))
         .route("/v1/goals", post(handle_submit_goal))
@@ -955,6 +988,24 @@ async fn handle_review_decide(
 
 async fn handle_health() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "status": "ok", "service": "cognitive-controller" }))
+}
+
+#[derive(Debug, Deserialize)]
+struct RotateTokenWire {
+    new_token: String,
+}
+
+async fn handle_auth_rotate(
+    State(state): State<ApiServerState>,
+    Json(body): Json<RotateTokenWire>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let revoked_sessions = state
+        .rotate_bearer_token(&body.new_token)
+        .map_err(map_error_response)?;
+    Ok(Json(serde_json::json!({
+        "rotated": true,
+        "revoked_sessions": revoked_sessions
+    })))
 }
 
 async fn handle_career_list_profiles(

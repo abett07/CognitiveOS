@@ -5,6 +5,7 @@ pub mod budgets;
 pub mod career_ops;
 pub mod compartments;
 pub mod dag;
+pub mod encrypted_backup;
 pub mod health_ops;
 pub mod inbox_today;
 pub mod ingestion;
