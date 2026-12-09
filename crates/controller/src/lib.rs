@@ -230,13 +230,14 @@ impl ControllerService {
             lease_generation,
             approval_id,
             expected_action_digest,
+            &self.policy.config().allowed_actions,
             now_ms,
         ) {
             Ok(()) => Ok(()),
             Err(err) => {
                 if matches!(
                     err,
-                    ContractError::GlobalPauseActive { .. } | ContractError::ApprovalInvalid { .. }
+                    ContractError::GlobalPauseActive { .. } | ContractError::ApprovalInvalid { .. } | ContractError::PolicyDenied { .. }
                 ) {
                     let reason = err.to_string();
                     let _ = self.store.transition_task_terminal_or_blocked(

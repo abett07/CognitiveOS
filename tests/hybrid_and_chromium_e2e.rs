@@ -127,6 +127,7 @@ fn hybrid_failover_backend_switches_to_fallback_on_primary_failure() {
     hybrid.health_check().unwrap();
     let res2 = classify_note_bounded(&hybrid, "Remind me tomorrow", 1).unwrap();
     assert_eq!(res2.output.category.as_str(), "reminder");
+    assert_eq!(res2.backend_id, "llama_http:ternary-bonsai-2-4b-ptq1_0");
 
     let _ = p_tx.send(());
     let _ = fb_tx.send(());

@@ -59,6 +59,13 @@ pub struct ValidatedClassification {
     pub token_usage: TokenUsage,
 }
 
+pub struct SourcedCompletion {
+    pub text: String,
+    pub usage: TokenUsage,
+    pub backend_id: String,
+    pub is_test_fake: bool,
+}
+
 pub trait InferenceBackend: Send + Sync {
     fn backend_id(&self) -> &str;
     fn is_test_fake(&self) -> bool;
@@ -68,6 +75,13 @@ pub trait InferenceBackend: Send + Sync {
         note_text: &str,
         repair_hint: Option<&str>,
     ) -> Result<String, ContractError>;
+
+    fn complete_with_source(&self, note: &str, repair: Option<&str>) -> Result<SourcedCompletion, ContractError> {
+        let (text, usage) = self.complete_structured_note_with_usage(note, repair)?;
+        Ok(SourcedCompletion {
+            text, usage, backend_id: self.backend_id().to_owned(), is_test_fake: self.is_test_fake(),
+        })
+    }
 
     /// Returns the raw completion text plus observed or deterministically estimated token usage.
     fn complete_structured_note_with_usage(
@@ -93,7 +107,7 @@ pub fn classify_note_bounded(
     max_repair_attempts: u32,
 ) -> Result<ValidatedClassification, ContractError> {
     let start = Instant::now();
-    let max_total = 1 + max_repair_attempts;
+    let max_total = 1 + max_repair_attempts.min(1);
     let mut last_err = String::new();
     let mut total_usage = TokenUsage::default();
 
@@ -103,20 +117,20 @@ pub fn classify_note_bounded(
         } else {
             Some(last_err.as_str())
         };
-        let (raw_json, attempt_usage) =
-            backend.complete_structured_note_with_usage(note_text, hint)?;
+        let completion = backend.complete_with_source(note_text, hint)?;
+        let attempt_usage = completion.usage;
         total_usage.prompt_tokens = total_usage
             .prompt_tokens
             .saturating_add(attempt_usage.prompt_tokens);
         total_usage.completion_tokens = total_usage
             .completion_tokens
             .saturating_add(attempt_usage.completion_tokens);
-        match serde_json::from_str::<NoteClassificationOutput>(raw_json.trim()) {
+        match serde_json::from_str::<NoteClassificationOutput>(completion.text.trim()) {
             Ok(parsed) => {
                 return Ok(ValidatedClassification {
                     output: parsed,
-                    backend_id: backend.backend_id().to_string(),
-                    is_test_fake: backend.is_test_fake(),
+                    backend_id: completion.backend_id,
+                    is_test_fake: completion.is_test_fake,
                     attempts_used: attempt,
                     elapsed_micros: start.elapsed().as_micros(),
                     token_usage: total_usage,
@@ -421,9 +435,13 @@ impl InferenceBackend for FailoverInferenceBackend {
         note_text: &str,
         repair_hint: Option<&str>,
     ) -> Result<(String, TokenUsage), ContractError> {
+        self.complete_with_source(note_text, repair_hint).map(|r| (r.text, r.usage))
+    }
+
+    fn complete_with_source(&self, note_text: &str, repair_hint: Option<&str>) -> Result<SourcedCompletion, ContractError> {
         match self
             .primary
-            .complete_structured_note_with_usage(note_text, repair_hint)
+            .complete_with_source(note_text, repair_hint)
         {
             Ok(ok) => Ok(ok),
             Err(primary_err) => {
@@ -434,7 +452,7 @@ impl InferenceBackend for FailoverInferenceBackend {
                     primary_err
                 );
                 self.fallback
-                    .complete_structured_note_with_usage(note_text, repair_hint)
+                    .complete_with_source(note_text, repair_hint)
                     .map_err(|fallback_err| {
                         ContractError::Storage(format!(
                             "primary '{}' failed ({primary_err}); fallback '{}' failed ({fallback_err})",

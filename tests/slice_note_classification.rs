@@ -322,6 +322,17 @@ fn case_5_permission_revocation_and_pause_before_dispatch_withhold_effect() {
         .unwrap_or_default()
         .contains("owner_revoked_prior_to_effect"));
 
+    let revoked = ctl
+        .submit_note_goal("req-perm-after-approval", "owner", "notes.local", &note_path, 2_500)
+        .unwrap();
+    let denial = worker.process_next_task_with_pre_dispatch_hook(&mut ctl, 2_510, |c, _, _| {
+        c.revoke_action(ActionType::WriteClassificationArtifact);
+    }).unwrap_err();
+    assert!(matches!(denial, ContractError::PolicyDenied { .. }));
+    assert_eq!(ctl.query_goal(&revoked.goal_id).unwrap().task_status, TaskStatus::Blocked);
+    assert!(!WriteClassificationArtifactTool::canonical_target_path(&sandbox_root, &revoked.task_id).exists());
+    ctl.grant_action(ActionType::WriteClassificationArtifact);
+
     // Subcase 5c: Emergency global pause activated immediately before effect boundary
     let g3 = ctl
         .submit_note_goal("req-perm-pause-midflight", "owner", "notes.local", &note_path, 3_000)

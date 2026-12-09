@@ -859,18 +859,22 @@ impl DurableStore {
         lease_generation: i64,
         approval_id: &str,
         expected_action_digest: &str,
+        allowed_actions: &std::collections::BTreeSet<String>,
         now_ms: i64,
     ) -> Result<(), ContractError> {
+        let status = self.verify_active_lease(task_id, lease_generation, now_ms)?;
+        if matches!(status.as_str(), "completed" | "cancelled" | "awaiting_approval" | "unknown_outcome") {
+            return Err(ContractError::InvalidState(format!("cannot dispatch a task in {status}")));
+        }
         if let Some(reason) = self.global_pause_reason()? {
             return Err(ContractError::GlobalPauseActive { reason });
         }
-        self.verify_active_lease(task_id, lease_generation, now_ms)?;
 
-        let row: (String, i64, i64, i64, Option<i64>, Option<String>) = self
+        let row: (String, i64, i64, i64, Option<i64>, Option<String>, String) = self
             .conn
             .query_row(
                 "SELECT action_digest_sha256, allowed_effects, consumed_effects,
-                        expires_at_ms, revoked_at_ms, revocation_reason
+                        expires_at_ms, revoked_at_ms, revocation_reason, action_type
                  FROM approvals
                  WHERE approval_id = ?1 AND task_id = ?2",
                 params![approval_id, task_id],
@@ -882,6 +886,7 @@ impl DurableStore {
                         r.get(3)?,
                         r.get(4)?,
                         r.get(5)?,
+                        r.get(6)?,
                     ))
                 },
             )
@@ -892,6 +897,9 @@ impl DurableStore {
                 reason: "approval_not_found".to_string(),
             })?;
 
+        if !allowed_actions.contains(&row.6) {
+            return Err(ContractError::PolicyDenied { reason: "action revoked before dispatch".into() });
+        }
         if let Some(_revoked_at) = row.4 {
             return Err(ContractError::ApprovalInvalid {
                 approval_id: approval_id.to_string(),
@@ -919,16 +927,41 @@ impl DurableStore {
             });
         }
 
-        self.conn
+        let consumed = self.conn
             .execute(
                 "UPDATE approvals
                  SET consumed_effects = consumed_effects + 1
-                 WHERE approval_id = ?1",
-                params![approval_id],
+                 WHERE approval_id = ?1 AND approval_state='approved' AND consumed_effects<allowed_effects
+                   AND revoked_at_ms IS NULL AND expires_at_ms>=?2
+                   AND (SELECT global_pause FROM system_control WHERE singleton_id=1)=0
+                   AND EXISTS (SELECT 1 FROM tasks WHERE tasks.task_id=approvals.task_id
+                     AND status='executing' AND lease_generation=?3 AND lease_deadline_ms>=?2)",
+                params![approval_id, now_ms, lease_generation],
             )
             .map_err(|e| ContractError::Storage(e.to_string()))?;
 
+        if consumed != 1 {
+            return Err(ContractError::ApprovalInvalid { approval_id: approval_id.into(),
+                reason: "approval or task no longer dispatchable".into() });
+        }
         Ok(())
+    }
+
+    pub fn query_consumed_approval_for_task_audit(
+        &self,
+        task_id: &str,
+    ) -> Result<(String, i64, String), ContractError> {
+        self.conn
+            .query_row(
+                "SELECT a.approval_id, t.lease_generation, a.action_digest_sha256
+                 FROM approvals a
+                 JOIN tasks t ON t.task_id = a.task_id
+                 WHERE a.task_id = ?1 AND a.consumed_effects > 0
+                 ORDER BY a.issued_at_ms DESC LIMIT 1",
+                params![task_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))
     }
 
     pub fn complete_task_verified(

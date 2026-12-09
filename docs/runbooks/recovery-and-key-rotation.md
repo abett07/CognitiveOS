@@ -76,5 +76,5 @@ Steps:
    ```sh
    cogctl --database restored.db pause --reason "post-recovery reconciliation"
    ```
-5. **Inspect `unknown_outcome` / ambiguous effects in Needs Review (`cogctl review-list`)**: confirm or dismiss ambiguous local/external effects manually before resuming (`cogctl resume`). No previously ambiguous external action is retried automatically.
+5. Keep workers disconnected and run `cogctl --database restored.db needs-review`. Replay separately retained deletion records before serving reads. Reconcile every externally visible effect since the backup cutoff against independent receipts, including effects the snapshot still shows as queued or approved. A restored database alone cannot establish their outcome. Keep ambiguous work paused and retain the original receipt. Resume only after the old controller is fenced and reconciliation is complete.
 6. **Deploy via `scripts/deploy-pi-user-systemd.sh` or `deploy/systemd/*`** and verify `/v1/system/health` shows `schema_version >= 7`, valid `nodes`, and active worker connectivity.

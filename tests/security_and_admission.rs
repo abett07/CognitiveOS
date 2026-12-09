@@ -71,7 +71,7 @@ fn dashboard_security_headers_and_hostile_cross_origin_csrf_rejection() {
     assert_eq!(dash.status(), 200);
     assert_eq!(dash.headers().get("x-frame-options").unwrap(), "DENY");
     assert_eq!(dash.headers().get("x-content-type-options").unwrap(), "nosniff");
-    assert_eq!(dash.headers().get("referrer-policy").unwrap(), "no-referrer");
+    assert_eq!(dash.headers().get("referrer-policy").unwrap(), "same-origin");
     let csp = dash
         .headers()
         .get("content-security-policy")

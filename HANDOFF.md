@@ -4,23 +4,19 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
-## Release Verification Matrix & Audit — `T-050` (`2026-12-09`)
+## Daily-use release audit — T-051 / T-052
 
-- **`live-verified`:**
-  - Deployed `HEAD`: commit `ea4808d` on `main` (recompiled cleanly on Pi & workstation before `T-050`).
-  - Live Pi -> Workstation -> Pi end-to-end synthetic workflow: `goal-90c176c5b3862db8` / `task-0255ce4757dca7f0` submitted via `cogctl` -> leased by `workstation-nitro-anv15` -> classified via `llama_http:bonsai-2.5-27b` (`http://127.0.0.1:8080/v1/chat/completions`, model `bonsai-2.5-27b`) -> SHA-256 `1285edde...` verified at `~/.local/share/cognitive-os-worker/artifacts/task-0255ce4757dca7f0/classification.json` (`attempt=1`).
-  - `MM-06` & `MM-08` via `cogctl`: added `cogctl doc-qa` and `cogctl doc-generate` (`crates/cli/src/main.rs`) and verified live on synthetic Markdown (`.md`) and RFC 4180 CSV (`.csv`) in `var/audit-mm/` (section-2 provenance answer, abstention on `"Mars rover"`, generated `.md` & `.csv` reopened & re-queried).
-  - Phase 11 GPU benchmark JSONs (`var/phase11-results/{4b,9b,27b}.json`): `4B` `100/100` schema (`73.53 tok/s`, `30/60` golden); `9B` `100/100` schema (`50.10 tok/s`, `45/60` golden, zero OOM); `27B` `5/5` short schema / `17/20` golden (sustained batch hit CUDA graph OOM at call ~20 on 6 GB VRAM).
-  - **Shared `HANDOFF.md` workflow:** `live-verified` across parallel Antigravity sessions (`HANDOFF.md` + `docs/task-board.md`).
-- **`fixture-verified`:**
-  - Quantitative Mock ATS Suite (`tests/mock_ats_benchmark.rs`): `8/8` (`2/2` valid end-to-end submissions `greenhouse` & `lever` = `100%`; `1/1` `ashby` CAPTCHA block; `2/2` unauthorized submission blocks; `2/2` unknown sensitive question blocks; `1/1` lost-receipt `UnknownOutcome` block & reconcile).
-  - All offline unit & integration suites across Phases 0–12 + Addendum A–E (`tests/*.rs`), loopback HTTP connector mocks (`tests/live_connectors_and_full_ui.rs`), `bwrap` engineering sandbox (`tests/engineering_sandbox.rs`), and failover launcher fixture tests (`tests/agent_failover_launcher.rs`).
-- **`implemented but unverified`:**
-  - **Automatic Antigravity↔Codex CLI handoff (`scripts/agent-failover-launcher.py` live execution):** `fixture-verified` under simulated `flock` & quota exit codes, **unverified live** because neither `agy` nor `codex` is installed on `PATH`.
-- **`optional-disabled`:**
-  - External connectors (`rss`, `git_forge`, `home_assistant`, `ics`), voice/wake-word/screen capture (`MediaConsentConfig` defaults `false`), and binary Office/PDF document formats (`.pdf`/`.docx`/`.xlsx`/`.pptx` not implemented).
-- **`pending`:**
-  - **24-hour Pi soak & restart/recovery gate:** **Not yet scheduled** (zero soak timers/crontabs on workstation or Pi). `var/pi-soak.jsonl` holds `4` manual samples (`2026-12-09T08:01:22Z` -> `2026-12-09T08:42:53Z`, elapsed `41m 31s`, gaps `767s`/`467s`/`1257s`, **`23h 18m 29s` remaining**). Existing run preserved; gate kept pending.
+Working checkout: `main` based on `11c1375`. Continued the existing audit edits. The release matrix in `docs/task-board.md` and the base-spec/136-feature ledger in `docs/reports/daily-use-coverage.md` supersede earlier blanket completion claims.
+
+- [Target: Pi 4B Debian 13.6] [Host: Ubuntu 26.04.1 Workstation] Verified the existing workstation user timer against two actual automatic samples. Four earlier manual samples remain in `var/pi-soak.jsonl`. Timer cadence 15 minutes, accuracy 5 seconds. Samples at 09:10:46 and 09:25:49 UTC on Dec 9, 903 seconds apart. Full-series gaps 767, 467, 1257, 1673, 903 seconds. Both automatic rows showed active controller and backup timer and zero throttle flags. The 24-hour gate is open until at least 09:10:46 UTC on Dec 10 (03:10:46 CST) with valid telemetry. Sampling does not catch up while the workstation user timer is offline. Preserve all rows and check gaps before sign-off. Evidence: `var/audit-daily/soak.json`, `var/audit-daily/soak-journal.log`. Roll back collection alone with `systemctl --user disable --now cognitive-pi-soak.timer`.
+- [Host: Ubuntu 26.04.1 Workstation] [Fixture: Synthetic] Normal CLI and worker against private ext4 DB: primary route healthy at enqueue, dropped while queued, real 4B fallback completed once with one artifact and correct provenance; both down produced a failed task with zero new files. Four more golden notes yielded 1/4 correct. See `var/audit-daily/failover-audit.json`. Reuse the 9B/27B benchmark evidence under `var/phase11-results/`. Recommendation is limited to supervised note classification. Live GPU configuration was left in place.
+- [Host: Ubuntu 26.04.1 Workstation] [Fixture: Synthetic] Corrected fallback misattribution, restored pending approval consumption, permission checking at dispatch, and Chromium same-origin form rejection. Real Chromium 158 used the extension popup and service worker for 3/3 captures. After synthetic CLI answers, dashboard forms confirmed 2/2 eligible local drafts; Ashby required manual action. Reopening the backup rejected both repeat mock submissions. No browser case simulated receipt loss. Rust tests separately cover it. Evidence: `var/audit-daily/chromium.json`, `var/audit-daily/fixed-tests.log`, `var/audit-daily/workspace-final.log`. This exercises the mock application state machine via the browser; provider-native attachment upload and remote submissions remain outside the verified configuration.
+- [Host: Ubuntu 26.04.1 Workstation] [Fixture: Synthetic] Online backup restored in a separate ext4 directory, preserving completed task/digest and pending owner review. The test first observed the previously deleted fact in the older copy, replayed the retained tombstone, then verified exclusion. Recoveries predating external effects require independent receipts and reconciliation before resuming.
+- No packages or real connector credentials were used. No live worker/controller/model service was restarted, no model switch was made, and no owner deployment was performed. The updated isolated release binaries and sources require owner-present rollout. Codex is on PATH here; agy is absent. Real agent CLI handoff remains untested.
+- **06:33 CST Antigravity Follow-Up (`T-053`/`T-054`):**
+  - Re-checked `var/pi-soak.jsonl`: now **`18` samples** (`4` manual + `14` automatic `905s` cadence, `2026-12-09T08:01:22Z` -> `12:26:46Z`, **`4h 25m 24s` elapsed**, **`19h 34m 36s` remaining**, `throttled=0x0`, `7520–7543 MiB` free RAM, `controller_service=active`).
+  - Ran `scripts/run-chromium-extension-mock-ats.py` -> `var/audit-daily/chromium-extension-ats.json` driving real Chromium `158.0.8127.88` + MV3 `extension/` (`2/2` eligible completed, `6/6` blocked cases, `1/1` `lever` `unknown_outcome` blocked duplicate submit `422` & reconciled to `submitted_confirmed`).
+  - Published executive verdicts & owner-present drill list in [`docs/reports/daily-use-release-audit.md`](docs/reports/daily-use-release-audit.md) complementing [`docs/reports/daily-use-coverage.md`](docs/reports/daily-use-coverage.md).
 
 ## Latest verified batch — T-047, T-048 & T-049 (Live Connector Sync UI, Hybrid 27B+4B/9B Inference, & Real Headless Chromium 158 ATS Harness)
 
@@ -273,14 +269,6 @@ All executed on `[Host: Ubuntu 26.04.1 Workstation]` after final edits:
 
 ---
 
-## Current task & next unblocked step
+## Current task and next checks
 
-- **Branch / last commit:** `main` @ `e23fcf1`; current `T-007` fix + `T-012`/`T-013`/`T-014` work is in the working tree awaiting owner review/commit or next slice.
-- **Running jobs:** `0` background tasks; `0` running `llama-server`, `cargo`, `cognitive-*`, or `cogctl` processes.
-- **Next unblocked / owner-gated steps (All software increments A–E implemented!):**
-  1. **Phase 11 Benchmark (`sh scripts/run-phase11-9b-benchmark.sh`)**: Run when owner stops port-8080 `bonsai-2.5-27b` to benchmark staged `Ternary-Bonsai-2-9B-PTQ1_0.gguf`.
-  2. **Phase 12 24-Hour Soak (`sh scripts/collect-pi-soak-sample.sh`)**: Periodic telemetry collection across the live active Pi & workstation services.
-- **Next command on takeover:**
-  `cd /home/gypsy/Documents/Projects/CognitiveOS && git status --short --branch && cargo test --workspace --offline` -> expect **71 passed; 0 failed**.
-- **Pending owner decisions:**
-  1. **Optional Phase 7/11:** Install `chromium` if full headless CDP browser execution (`chromiumoxide`) is desired beyond the local HTTP HTML/multipart harness; optionally test `Ternary-Bonsai-2-9B` (`Q2_0`/`PTQ1_0`) on RTX 4050 (`1181 MiB` used by 4B leaves `>4.5 GiB` free VRAM!).
+Read the release matrix and feature ledger above. Verify the full 24-hour timer series and Pi logs after the earliest endpoint. Arrange the live controller restart, fenced replacement recovery and rollout of the corrected controller/worker with the owner present. Keep external connectors disabled. The next local P0 engineering work is scope-bound credentials, reviewed key recovery and production clock/pressure admission; see the individual ledger rows for entry points and outstanding tests.
