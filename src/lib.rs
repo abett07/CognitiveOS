@@ -2,6 +2,7 @@
 
 pub use cognitive_api as api;
 pub use cognitive_cli as cli;
+pub use cognitive_dashboard as dashboard;
 pub use cognitive_contracts as contracts;
 pub use cognitive_controller as controller;
 pub use cognitive_inference as inference;

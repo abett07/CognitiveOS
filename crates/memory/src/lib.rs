@@ -1,6 +1,10 @@
 //! Single-writer SQLite WAL durable state, lease/approval/effect store, and §9 memory engine.
 
-use std::path::Path;
+pub mod health_ops;
+pub mod inbox_today;
+pub mod review_ops;
+
+use std::path::{Path, PathBuf};
 
 use cognitive_contracts::{
     sha256_hex, ContractError, GoalSummary, IssuedApproval, LeasedTask, ProposedAction,
@@ -10,6 +14,10 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 const MIGRATION_0001: &str = include_str!("../../../migrations/0001_initial_durable_state.sql");
+const MIGRATION_0002: &str = include_str!("../../../migrations/0002_health_inbox_today_review.sql");
+
+const DEFAULT_SOFT_RESERVE_BYTES: u64 = 512 * 1024 * 1024;
+const DEFAULT_HARD_FLOOR_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryEntryInput {
@@ -35,34 +43,116 @@ pub struct RetrievedMemory {
 }
 
 pub struct DurableStore {
-    conn: Connection,
-    seq: u64,
+    pub(crate) conn: Connection,
+    pub(crate) db_path: PathBuf,
+    pub(crate) seq: u64,
+    pub(crate) soft_reserve_bytes: u64,
+    pub(crate) hard_floor_bytes: u64,
+    pub(crate) simulated_free_bytes: Option<u64>,
 }
 
 impl DurableStore {
     pub fn open(path: &Path) -> Result<Self, ContractError> {
+        Self::open_up_to_version(path, 2)
+    }
+
+    pub fn open_up_to_version(path: &Path, max_version: i64) -> Result<Self, ContractError> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| ContractError::Storage(format!("mkdir db parent: {e}")))?;
             }
         }
-        let conn = Connection::open(path)
+        let mut conn = Connection::open(path)
             .map_err(|e| ContractError::Storage(format!("open sqlite '{}': {e}", path.display())))?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = FULL;
              PRAGMA foreign_keys = ON;
-             PRAGMA busy_timeout = 5000;",
+             PRAGMA busy_timeout = 5000;
+             CREATE TABLE IF NOT EXISTS schema_migrations (
+                 version INTEGER PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 applied_at_ms INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS migration_failures (
+                 version INTEGER PRIMARY KEY,
+                 error_text TEXT NOT NULL,
+                 recorded_at_ms INTEGER NOT NULL
+             );",
         )
         .map_err(|e| ContractError::Storage(format!("sqlite pragmas: {e}")))?;
-        conn.execute_batch(MIGRATION_0001)
-            .map_err(|e| ContractError::Storage(format!("apply migration 0001: {e}")))?;
 
-        Ok(Self { conn, seq: 1 })
+        // Backfill version 1 marker if opening an existing pre-tracking v1 database.
+        let goals_exists: bool = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'goals'",
+                [],
+                |_| Ok(true),
+            )
+            .optional()
+            .map_err(|e| ContractError::Storage(e.to_string()))?
+            .unwrap_or(false);
+        if goals_exists {
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, name, applied_at_ms)
+                 VALUES (1, '0001_initial_durable_state', 0)",
+                [],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        }
+
+        let current_ver: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        if current_ver < 1 && max_version >= 1 {
+            let tx = conn
+                .transaction()
+                .map_err(|e| ContractError::Storage(e.to_string()))?;
+            tx.execute_batch(MIGRATION_0001)
+                .map_err(|e| ContractError::Storage(format!("apply migration 0001: {e}")))?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at_ms)
+                 VALUES (1, '0001_initial_durable_state', 0)",
+                [],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+            tx.commit()
+                .map_err(|e| ContractError::Storage(e.to_string()))?;
+        }
+
+        if current_ver < 2 && max_version >= 2 {
+            let tx = conn
+                .transaction()
+                .map_err(|e| ContractError::Storage(e.to_string()))?;
+            tx.execute_batch(MIGRATION_0002)
+                .map_err(|e| ContractError::Storage(format!("apply migration 0002: {e}")))?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at_ms)
+                 VALUES (2, '0002_health_inbox_today_review', 0)",
+                [],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+            tx.commit()
+                .map_err(|e| ContractError::Storage(e.to_string()))?;
+        }
+
+        Ok(Self {
+            conn,
+            db_path: path.to_path_buf(),
+            seq: 1,
+            soft_reserve_bytes: DEFAULT_SOFT_RESERVE_BYTES,
+            hard_floor_bytes: DEFAULT_HARD_FLOOR_BYTES,
+            simulated_free_bytes: None,
+        })
     }
 
-    fn next_id(&mut self, prefix: &str, now_ms: i64, entropy: &str) -> String {
+    pub(crate) fn next_id(&mut self, prefix: &str, now_ms: i64, entropy: &str) -> String {
         self.seq = self.seq.wrapping_add(1);
         let raw = format!("{prefix}:{now_ms}:{}:{entropy}", self.seq);
         let digest = sha256_hex(raw.as_bytes());
@@ -132,6 +222,8 @@ impl DurableStore {
                 request_id: req.request_id.clone(),
             });
         }
+
+        self.ensure_storage_writable()?;
 
         let goal_id = self.next_id("goal", now_ms, &req.request_id);
         let task_id = self.next_id("task", now_ms, &goal_id);

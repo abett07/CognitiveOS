@@ -10,16 +10,22 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::{Path as AxumPath, Request, State};
+use axum::extract::{Path as AxumPath, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use cognitive_contracts::ops::{
+    CaptureInboxRequest, CommitmentRecord, ConfirmCommitmentRequest, InboxItem, NeedsReviewView,
+    NodeHealthView, ReviewDecisionRequest, ReviewDecisionResult, SystemHealthSnapshot, TodayView,
+    WorkerRegistration,
+};
 use cognitive_contracts::{
     ContractError, ControllerEndpoint, ControllerHost, GoalSummary, IssuedApproval, LeasedTask,
     ProposedAction, SubmitGoalRequest, VerifiedEffectEvidence,
 };
+use cognitive_dashboard::{render_dashboard_html, DashboardModel};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
@@ -188,12 +194,67 @@ pub struct AmbiguousWire {
     pub now_ms: i64,
 }
 
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct ClockQuery {
+    pub now_ms: Option<i64>,
+    pub tz: Option<String>,
+    pub notice: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RegisterWorkerWire {
+    pub registration: WorkerRegistration,
+    pub now_ms: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CaptureInboxWire {
+    pub request: CaptureInboxRequest,
+    pub now_ms: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ConfirmCommitmentWire {
+    pub request: ConfirmCommitmentRequest,
+    pub now_ms: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CompleteCommitmentWire {
+    pub outcome_note: String,
+    pub now_ms: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ReviewDecisionWire {
+    pub decision: ReviewDecisionRequest,
+    pub now_ms: i64,
+}
+
+fn clock_or_system_ms(opt: Option<i64>) -> i64 {
+    opt.unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    })
+}
+
 pub fn build_authenticated_router(state: ApiServerState) -> Router {
     Router::new()
+        .route("/dashboard", get(handle_dashboard))
         .route("/v1/health", get(handle_health))
+        .route("/v1/system/health", get(handle_system_health))
+        .route("/v1/workers/register", post(handle_register_worker))
         .route("/v1/goals", post(handle_submit_goal))
         .route("/v1/goals/{goal_id}", get(handle_query_goal))
         .route("/v1/control/pause", post(handle_set_pause))
+        .route("/v1/inbox", get(handle_list_inbox).post(handle_capture_inbox))
+        .route("/v1/inbox/confirm", post(handle_confirm_commitment))
+        .route("/v1/commitments/{commitment_id}/complete", post(handle_complete_commitment))
+        .route("/v1/today", get(handle_today_view))
+        .route("/v1/review", get(handle_needs_review))
+        .route("/v1/review/decide", post(handle_review_decide))
         .route("/v1/leases/claim", post(handle_claim_lease))
         .route("/v1/leases/heartbeat", post(handle_heartbeat))
         .route("/v1/approvals/authorize", post(handle_authorize))
@@ -206,6 +267,121 @@ pub fn build_authenticated_router(state: ApiServerState) -> Router {
             bearer_auth_middleware,
         ))
         .with_state(state)
+}
+
+async fn handle_dashboard(
+    State(state): State<ApiServerState>,
+    Query(q): Query<ClockQuery>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(q.now_ms);
+    let tz = q.tz.as_deref().unwrap_or("America/Chicago");
+    let ctl = state.controller.lock().expect("controller mutex");
+    let health = ctl.health_snapshot(now_ms).map_err(map_error_response)?;
+    let today = ctl
+        .build_today_view(tz, now_ms)
+        .map_err(map_error_response)?;
+    let inbox = ctl.list_inbox_items().map_err(map_error_response)?;
+    let review = ctl
+        .build_needs_review_view(now_ms)
+        .map_err(map_error_response)?;
+
+    let html = render_dashboard_html(&DashboardModel {
+        health: &health,
+        today: &today,
+        inbox: &inbox,
+        review: &review,
+        status_announcement: q.notice.as_deref(),
+    });
+    Ok(Html(html))
+}
+
+async fn handle_system_health(
+    State(state): State<ApiServerState>,
+    Query(q): Query<ClockQuery>,
+) -> Result<Json<SystemHealthSnapshot>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.health_snapshot(clock_or_system_ms(q.now_ms))
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_register_worker(
+    State(state): State<ApiServerState>,
+    Json(body): Json<RegisterWorkerWire>,
+) -> Result<Json<NodeHealthView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.register_worker_heartbeat(&body.registration, body.now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_capture_inbox(
+    State(state): State<ApiServerState>,
+    Json(body): Json<CaptureInboxWire>,
+) -> Result<Json<InboxItem>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.capture_inbox_item(&body.request, body.now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_list_inbox(
+    State(state): State<ApiServerState>,
+) -> Result<Json<Vec<InboxItem>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.list_inbox_items().map(Json).map_err(map_error_response)
+}
+
+async fn handle_confirm_commitment(
+    State(state): State<ApiServerState>,
+    Json(body): Json<ConfirmCommitmentWire>,
+) -> Result<Json<CommitmentRecord>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.confirm_inbox_commitment(&body.request, body.now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_complete_commitment(
+    State(state): State<ApiServerState>,
+    AxumPath(commitment_id): AxumPath<String>,
+    Json(body): Json<CompleteCommitmentWire>,
+) -> Result<Json<CommitmentRecord>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.complete_commitment(&commitment_id, &body.outcome_note, body.now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_today_view(
+    State(state): State<ApiServerState>,
+    Query(q): Query<ClockQuery>,
+) -> Result<Json<TodayView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let tz = q.tz.as_deref().unwrap_or("America/Chicago");
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.build_today_view(tz, clock_or_system_ms(q.now_ms))
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_needs_review(
+    State(state): State<ApiServerState>,
+    Query(q): Query<ClockQuery>,
+) -> Result<Json<NeedsReviewView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.build_needs_review_view(clock_or_system_ms(q.now_ms))
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_review_decide(
+    State(state): State<ApiServerState>,
+    Json(body): Json<ReviewDecisionWire>,
+) -> Result<Json<ReviewDecisionResult>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.apply_review_decision(&body.decision, body.now_ms)
+        .map(Json)
+        .map_err(map_error_response)
 }
 
 async fn handle_health() -> Json<serde_json::Value> {
@@ -444,6 +620,92 @@ impl RemoteControllerClient {
         let _: serde_json::Value =
             self.post_json("/v1/control/pause", &SetPauseWire { paused, reason, now_ms })?;
         Ok(())
+    }
+
+    pub fn system_health(&self, now_ms: i64) -> Result<SystemHealthSnapshot, ContractError> {
+        self.get_json(&format!("/v1/system/health?now_ms={now_ms}"))
+    }
+
+    pub fn register_worker(
+        &self,
+        registration: WorkerRegistration,
+        now_ms: i64,
+    ) -> Result<NodeHealthView, ContractError> {
+        self.post_json(
+            "/v1/workers/register",
+            &RegisterWorkerWire {
+                registration,
+                now_ms,
+            },
+        )
+    }
+
+    pub fn capture_inbox(
+        &self,
+        request: CaptureInboxRequest,
+        now_ms: i64,
+    ) -> Result<InboxItem, ContractError> {
+        self.post_json("/v1/inbox", &CaptureInboxWire { request, now_ms })
+    }
+
+    pub fn confirm_commitment(
+        &self,
+        request: ConfirmCommitmentRequest,
+        now_ms: i64,
+    ) -> Result<CommitmentRecord, ContractError> {
+        self.post_json(
+            "/v1/inbox/confirm",
+            &ConfirmCommitmentWire { request, now_ms },
+        )
+    }
+
+    pub fn complete_commitment(
+        &self,
+        commitment_id: &str,
+        outcome_note: &str,
+        now_ms: i64,
+    ) -> Result<CommitmentRecord, ContractError> {
+        self.post_json(
+            &format!("/v1/commitments/{commitment_id}/complete"),
+            &CompleteCommitmentWire {
+                outcome_note: outcome_note.to_string(),
+                now_ms,
+            },
+        )
+    }
+
+    pub fn today_view(&self, tz: &str, now_ms: i64) -> Result<TodayView, ContractError> {
+        self.get_json(&format!("/v1/today?now_ms={now_ms}&tz={tz}"))
+    }
+
+    pub fn needs_review(&self, now_ms: i64) -> Result<NeedsReviewView, ContractError> {
+        self.get_json(&format!("/v1/review?now_ms={now_ms}"))
+    }
+
+    pub fn decide_review(
+        &self,
+        decision: ReviewDecisionRequest,
+        now_ms: i64,
+    ) -> Result<ReviewDecisionResult, ContractError> {
+        self.post_json("/v1/review/decide", &ReviewDecisionWire { decision, now_ms })
+    }
+
+    pub fn fetch_dashboard_html(&self, tz: &str, now_ms: i64) -> Result<String, ContractError> {
+        let url = format!("{}/dashboard?now_ms={now_ms}&tz={tz}", self.base_url);
+        let resp = self
+            .client
+            .get(&url)
+            .bearer_auth(&self.bearer_token)
+            .send()
+            .map_err(|e| ContractError::Storage(format!("dashboard fetch failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ContractError::Storage(format!(
+                "dashboard HTTP {}",
+                resp.status()
+            )));
+        }
+        resp.text()
+            .map_err(|e| ContractError::Storage(format!("dashboard body: {e}")))
     }
 }
 

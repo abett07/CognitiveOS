@@ -34,6 +34,14 @@ impl ControllerService {
         &self.policy
     }
 
+    pub fn store(&self) -> &DurableStore {
+        &self.store
+    }
+
+    pub fn store_mut(&mut self) -> &mut DurableStore {
+        &mut self.store
+    }
+
     pub fn revoke_action(&mut self, action: ActionType) {
         self.policy.revoke_action(action);
     }
@@ -348,5 +356,73 @@ impl ControllerHost for ControllerService {
         now_ms: i64,
     ) -> Result<(), ContractError> {
         Self::set_global_pause(self, paused, reason, now_ms)
+    }
+
+    fn health_snapshot(
+        &self,
+        now_ms: i64,
+    ) -> Result<cognitive_contracts::ops::SystemHealthSnapshot, ContractError> {
+        self.store.health_snapshot(now_ms)
+    }
+
+    fn register_worker_heartbeat(
+        &mut self,
+        reg: &cognitive_contracts::ops::WorkerRegistration,
+        now_ms: i64,
+    ) -> Result<cognitive_contracts::ops::NodeHealthView, ContractError> {
+        self.store.register_worker_heartbeat(reg, now_ms)
+    }
+
+    fn capture_inbox_item(
+        &mut self,
+        req: &cognitive_contracts::ops::CaptureInboxRequest,
+        now_ms: i64,
+    ) -> Result<cognitive_contracts::ops::InboxItem, ContractError> {
+        self.store.capture_inbox_item(req, now_ms)
+    }
+
+    fn list_inbox_items(&self) -> Result<Vec<cognitive_contracts::ops::InboxItem>, ContractError> {
+        self.store.list_inbox_items()
+    }
+
+    fn confirm_inbox_commitment(
+        &mut self,
+        req: &cognitive_contracts::ops::ConfirmCommitmentRequest,
+        now_ms: i64,
+    ) -> Result<cognitive_contracts::ops::CommitmentRecord, ContractError> {
+        self.store.confirm_inbox_commitment(req, now_ms)
+    }
+
+    fn complete_commitment(
+        &mut self,
+        commitment_id: &str,
+        outcome_note: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_contracts::ops::CommitmentRecord, ContractError> {
+        self.store
+            .complete_commitment(commitment_id, outcome_note, now_ms)
+    }
+
+    fn build_today_view(
+        &self,
+        owner_timezone: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_contracts::ops::TodayView, ContractError> {
+        self.store.build_today_view(owner_timezone, now_ms)
+    }
+
+    fn build_needs_review_view(
+        &self,
+        now_ms: i64,
+    ) -> Result<cognitive_contracts::ops::NeedsReviewView, ContractError> {
+        self.store.build_needs_review_view(now_ms)
+    }
+
+    fn apply_review_decision(
+        &mut self,
+        decision: &cognitive_contracts::ops::ReviewDecisionRequest,
+        now_ms: i64,
+    ) -> Result<cognitive_contracts::ops::ReviewDecisionResult, ContractError> {
+        self.store.apply_review_decision(decision, now_ms)
     }
 }

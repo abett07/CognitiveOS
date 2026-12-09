@@ -1,4 +1,5 @@
 /target/
+/var/
 *.db
 *.db-wal
 *.db-shm

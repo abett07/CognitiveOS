@@ -256,6 +256,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "cognitive-contracts",
+ "cognitive-dashboard",
  "reqwest",
  "serde",
  "serde_json",
@@ -307,6 +308,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognitive-dashboard"
+version = "0.1.0"
+dependencies = [
+ "cognitive-contracts",
+]
+
+[[package]]
 name = "cognitive-inference"
 version = "0.1.0"
 dependencies = [
@@ -337,6 +345,7 @@ dependencies = [
  "cognitive-cli",
  "cognitive-contracts",
  "cognitive-controller",
+ "cognitive-dashboard",
  "cognitive-inference",
  "cognitive-memory",
  "cognitive-policy",

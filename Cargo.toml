@@ -16,6 +16,7 @@ members = [
     "crates/inference",
     "crates/tools",
     "crates/api",
+    "crates/dashboard",
     "crates/controller",
     "crates/worker",
     "crates/cli",
@@ -50,12 +51,14 @@ cognitive-memory = { path = "crates/memory" }
 cognitive-inference = { path = "crates/inference" }
 cognitive-tools = { path = "crates/tools" }
 cognitive-api = { path = "crates/api" }
+cognitive-dashboard = { path = "crates/dashboard" }
 cognitive-controller = { path = "crates/controller" }
 cognitive-worker = { path = "crates/worker" }
 cognitive-cli = { path = "crates/cli" }
 
 [dependencies]
 cognitive-api.workspace = true
+cognitive-dashboard.workspace = true
 cognitive-contracts.workspace = true
 cognitive-policy.workspace = true
 cognitive-memory.workspace = true

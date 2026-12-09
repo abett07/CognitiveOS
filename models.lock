@@ -51,6 +51,21 @@ default_context_tokens = 2048
 status = "candidate_untested_on_pi"
 
 [[models]]
+id = "ternary-bonsai-2-4b-ptq1_0"
+tier = "system_2_light"
+target_node = "workstation_rtx4050"
+repository = "https://huggingface.co/prism-ml/Ternary-Bonsai-2-4B-gguf"
+revision = "50ebba61be85e5be07e8083db468ace0fc1bac43"
+filename = "Ternary-Bonsai-2-4B-PTQ1_0.gguf"
+format = "GGUF PTQ1_0 (PrismML packed ternary)"
+size_bytes = 949549920
+sha256 = "56711263ec9a9ffeaa74a3a0e58dece8127cf9268404746c721113ca76994d60"
+license = "Apache-2.0"
+required_runtime = "PrismML-Eng/llama.cpp >= prism-b12220-41c86f7 (CUDA 13.x)"
+default_context_tokens = 4096
+status = "smallest_gpu_smoke_candidate"
+
+[[models]]
 id = "ternary-bonsai-2-4b-q2_0"
 tier = "system_2_light"
 target_node = "workstation_rtx4050"

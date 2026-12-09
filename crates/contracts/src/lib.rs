@@ -1,5 +1,7 @@
 //! Shared typed contracts, state transitions, digests, and errors (§8, §9, §15).
 
+pub mod ops;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -405,6 +407,49 @@ pub trait ControllerHost: ControllerEndpoint + Send + 'static {
         reason: Option<&str>,
         now_ms: i64,
     ) -> Result<(), ContractError>;
+
+    fn health_snapshot(&self, now_ms: i64) -> Result<ops::SystemHealthSnapshot, ContractError>;
+
+    fn register_worker_heartbeat(
+        &mut self,
+        reg: &ops::WorkerRegistration,
+        now_ms: i64,
+    ) -> Result<ops::NodeHealthView, ContractError>;
+
+    fn capture_inbox_item(
+        &mut self,
+        req: &ops::CaptureInboxRequest,
+        now_ms: i64,
+    ) -> Result<ops::InboxItem, ContractError>;
+
+    fn list_inbox_items(&self) -> Result<Vec<ops::InboxItem>, ContractError>;
+
+    fn confirm_inbox_commitment(
+        &mut self,
+        req: &ops::ConfirmCommitmentRequest,
+        now_ms: i64,
+    ) -> Result<ops::CommitmentRecord, ContractError>;
+
+    fn complete_commitment(
+        &mut self,
+        commitment_id: &str,
+        outcome_note: &str,
+        now_ms: i64,
+    ) -> Result<ops::CommitmentRecord, ContractError>;
+
+    fn build_today_view(
+        &self,
+        owner_timezone: &str,
+        now_ms: i64,
+    ) -> Result<ops::TodayView, ContractError>;
+
+    fn build_needs_review_view(&self, now_ms: i64) -> Result<ops::NeedsReviewView, ContractError>;
+
+    fn apply_review_decision(
+        &mut self,
+        decision: &ops::ReviewDecisionRequest,
+        now_ms: i64,
+    ) -> Result<ops::ReviewDecisionResult, ContractError>;
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
