@@ -13,6 +13,12 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
   - Verified live over Tailscale: authenticated `GET /v1/health` returned `200 OK`, anonymous request returned `401 Unauthorized`.
   - Triggered first live `cognitive-backup.service` run: created verified ext4 online backup `cognitive-backup-20261209T062629Z-2780.db` + `.sha256` under `~/.local/share/cognitive-os/backups/`.
   - Pi thermal/power state: `throttled=0x0`, `35.0°C`.
+- **Active Workstation Inference Server (`[Host: Ubuntu 26.04.1 Workstation]` — Real Model Weights):**
+  - CognitiveOS worker template (`deploy/systemd/cognitive-worker.service`) and live production-policy smoke test verified against existing `http://127.0.0.1:8080/v1/chat/completions` (`model_id="bonsai-2.5-27b"`, `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`): `goal-6d6e47aae0ca9c7e`, `category="project"`, `backend_id="llama_http:bonsai-2.5-27b"`, `attempt_count=1`, `verified_artifact_digest`.
+  - **#218 A/B Speed & Quality Test (`sudoingX/Ternary-Bonsai-2-27B-PTQ1_0-MTP-GGUF`, `bonsai2-small-gpu-linux-x64-cuda12.4-sm86-sm89-285542d.tar.gz`, SHA-256 verified in `~/llama-218`):**
+    - Original `/home/gypsy/Bonsai-demo/bin/cuda/llama-server`: **mean `15.97 tok/s`** (`15.03 / 16.40 / 16.48 tok/s`), coding `3/3` passed (`merge_intervals`, `lru_cache`, `topological_sort`), CognitiveOS JSON `True`.
+    - `#218` (`commit 285542d98`) with identical config on port `8081`: **mean `4.12 tok/s`** (`3.91 / 4.11 / 4.33 tok/s`, ~3.9× slower) because layer 0 fell back to CPU (`resolve_fused_ops: layer 0 is assigned to device CPU` on Bonsai 2.5's hybrid Gated Delta Net).
+    - **Decision:** Kept and restored original binary on port `8080` (`bonsai-llama-8080.service`, `{"status":"ok"}`, `5586 MiB` VRAM). 9B model remains staged in `var/t007-cache/models/` for later benchmarking.
 - **Phase 11 9B Model Staged (`[Host: Ubuntu 26.04.1 Workstation]`):**
   - Downloaded & SHA-256 verified `var/t007-cache/models/Ternary-Bonsai-2-9B-PTQ1_0.gguf` (`3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b`, ~1.85 GiB, gitignored).
   - Live 9B GPU benchmark (`sh scripts/run-phase11-9b-benchmark.sh`) is ready to run as soon as the workstation's existing port-8080 `llama-server` frees VRAM (`5810/6141 MiB` currently in use; `13 MiB` free).

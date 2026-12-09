@@ -16,8 +16,8 @@ ExecStart=/usr/local/bin/cognitive-worker \
     --controller-url ${COGNITIVE_CONTROLLER_URL} \
     --sandbox-root /var/lib/cognitive-os-worker/artifacts \
     --worker-id workstation-rtx4050 \
-    --inference-endpoint http://127.0.0.1:18081/v1/chat/completions \
-    --model-id ternary-bonsai-2-4b-ptq1_0
+    --inference-endpoint http://127.0.0.1:8080/v1/chat/completions \
+    --model-id bonsai-2.5-27b
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=30
