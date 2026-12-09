@@ -4,6 +4,19 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Parallel `ASDA10` Browser Skill, `ASDA8` Classical Regression/Anomaly & `ASDA7` Genuine `9B` Self-Rewrite Retry — T-151..T-153 (2026-12-09)
+
+- **1. `ASDA10` Experiment 2 — Multi-Page Browser Workflow Acquisition (`crates/tools/src/browser_skill_acquisition.rs` `3/3`, `tests/asda10_browser_workflow_acquisition.rs` `2/2`):**
+  - Implemented selector-resilient `BrowserWorkflowSkill` (`primary_class` -> `fallback_data_attr` -> `fallback_label_prefix`, `next_page` pagination with cycle detection, zero cookies/credentials, `requires_llm_at_runtime = false`).
+  - Acquired & verified `mock_catalog_browser_skill:v1` on `v1` multi-page mock site (`4` items, `2` pages, `0` fallbacks), then reused on independently authored changed-layout `v2` (`4` items, `2` pages, `total_fallbacks_used > 0`, `missing_optional_fields = 1`, `0` LLM calls).
+- **2. `ASDA8` Expanded Classical ML Beyond Classification (`crates/cognition/src/classical_regression.rs`, `tests/asda8_classical_regression_and_anomaly.rs` `1/1`):**
+  - Pure-Rust zero-dep `LinearDurationRegressor` (OLS 4x4 Gaussian elimination, `mae_ms < 5.0`, calibrated OOD abstention), `ZScoreAnomalyDetector` (catches `450 ms` spike at `z > 3.0`), and `BayesianFailurePredictor` (Beta-Binomial 95% credible intervals, `sufficient_evidence = n >= 5`), 100% offline with `NoLlmInferenceBackend`.
+- **3. `ASDA7` Genuine `9B` Self-Rewrite Retry (`examples/bench_asda7_9b_self_rewrite.rs`, `docs/benchmarks/asda7-9b-self-rewrite.md`, `var/audit-evolution/asda7-9b-self-rewrite.json`):**
+  - Isolated CPU-only `9B` (`18084`, `0 MiB` VRAM, cleanly stopped) in detached `git worktree` + `bwrap --unshare-net --clearenv`: attempted a real char-scanning parser (`533290e2...`, `338` prompt / `420` completion tokens, `62.72 s`) unlike `4B`'s verbatim echo, hit `max_tokens = 420` with invalid Rust syntax + unclosed delimiter, and was deterministically `Rejected` (`exit_code = 1`, `fabricated_claim_detected = true`, `auto_activated = false`, main repo untouched).
+- **Verification:** `just check && just test-all` PASS (`0` failures); all 4 workstation services `active`; `18084` stopped.
+
+---
+
 ## `ASDA0`–`ASDA2`: Autonomous Capability-Gap Detection, Bounded Research & End-to-End Table-to-XLSX Vertical Slice — T-147..T-150 (2026-12-09)
 
 - **`ASDA0` Audit (`docs/reports/asda0-browser-research-skill-audit.md`):** Independently audited `extension/`, `crates/connectors/`, `crates/engineering/src/self_rewrite.rs`, `crates/memory/src/evolution_e3.rs`, and `crates/cognition/src/metacognition.rs` at `9cb234d`, explicitly recording what is implemented vs. deferred (Playwright/live public web browsing remains disabled pending ASDA2 expansion).

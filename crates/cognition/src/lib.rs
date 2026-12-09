@@ -1,6 +1,7 @@
 //! Deterministic System 0 scheduling for the local classification workflow.
 
 pub mod classical_ml;
+pub mod classical_regression;
 pub mod conceptual_intelligence;
 pub mod model_agnostic_eval;
 pub mod skill_acquisition;
