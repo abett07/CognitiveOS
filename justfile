@@ -85,13 +85,16 @@ bench-skill-speedup:
 
 # MC0-MC8 Metacognitive Architecture acceptance suites & benchmarks
 test-metacognition:
-    cargo test --offline --test metacognition_mc0_mc1 --test metacognition_mc6_mc8
+    cargo test --offline --test metacognition_mc0_mc1 --test metacognition_mc2_mc5 --test metacognition_mc6_mc8
 
 bench-metacognition:
     cargo run --release --offline --example bench_metacognition_mc1
 
 bench-metacognition-live:
     cargo run --release --offline --example bench_metacognition_live
+
+bench-intelligence-100:
+    cargo run --release --offline --example bench_intelligence_100
 
 # Controlled performance benchmarks (inference table + real Chromium 158 UI benchmark)
 bench: bench-inference bench-ui

@@ -335,6 +335,38 @@ impl ControllerService {
             &format!("Verified task completion (artifact={})", evidence.artifact_path),
             now_ms,
         );
+        // §13 Trusted execution provenance: automatically persist verified metacognitive telemetry
+        // from the controller's own verified completion rather than relying on manual HTTP POSTs.
+        let backend_id = summary
+            .backend_id
+            .clone()
+            .unwrap_or_else(|| "unknown".into());
+        let is_deterministic = backend_id.starts_with("deterministic_rule:")
+            || backend_id.starts_with("learned_skill:");
+        let strategy = if backend_id.starts_with("learned_skill:") {
+            "skill_reuse"
+        } else if backend_id.starts_with("deterministic_rule:") {
+            "deterministic_rule"
+        } else {
+            "lightweight_direct"
+        };
+        let _ = self.store.record_metacognitive_outcome_with_dream_bridge(
+            &cognitive_memory::metacognition_store::RecordMetacognitiveOutcomeRequest {
+                task_id: task_id.to_string(),
+                scope: summary.scope.clone(),
+                task_category: "note_classification".into(),
+                model_id: backend_id,
+                strategy: strategy.into(),
+                predicted_confidence: if is_deterministic { 0.99 } else { 0.85 },
+                verified_correct: true,
+                tokens_used: 0,
+                latency_ms: 0,
+                revision_outcome: "none".into(),
+                error_class: "none".into(),
+            },
+            false,
+            now_ms,
+        );
         Ok(summary)
     }
 

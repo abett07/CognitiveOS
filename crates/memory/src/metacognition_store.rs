@@ -136,6 +136,17 @@ impl DurableStore {
         req: &RecordMetacognitiveOutcomeRequest,
         now_ms: i64,
     ) -> Result<MetacognitiveRecordView, ContractError> {
+        self.record_metacognitive_outcome_with_dream_bridge(req, true, now_ms)
+    }
+
+    /// Persists a verified metacognitive outcome without emitting a duplicate Experience Reservoir
+    /// episode when the caller (`ControllerService::complete_verified`) already captured one.
+    pub fn record_metacognitive_outcome_with_dream_bridge(
+        &mut self,
+        req: &RecordMetacognitiveOutcomeRequest,
+        forward_to_dream: bool,
+        now_ms: i64,
+    ) -> Result<MetacognitiveRecordView, ContractError> {
         let conf = req.predicted_confidence.clamp(0.0, 1.0);
         let record_id = self.next_id("mrec", now_ms, &req.task_id);
         self.conn
@@ -164,7 +175,8 @@ impl DurableStore {
             .map_err(world::storage)?;
 
         // Forward verified cognitive lesson to Experience Reservoir if evolution is opted in (META-T29).
-        if let Ok(status) = self.evolution_status() {
+        if forward_to_dream {
+            if let Ok(status) = self.evolution_status() {
             if !status.evolution_paused && !status.global_pause_active {
                 let outcome_class = if req.verified_correct {
                     "verified_success"
@@ -196,6 +208,7 @@ impl DurableStore {
                     now_ms,
                 );
             }
+        }
         }
 
         Ok(MetacognitiveRecordView {

@@ -927,3 +927,359 @@ impl ExecutiveMetaController {
         }
     }
 }
+
+// ============================================================================
+// MC2 — Operational Cognitive Self-Model Capability Selection & Freshness Gate
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapabilityRequirement {
+    pub task_category: String,
+    pub required_tools: Vec<String>,
+    pub required_context_chars: usize,
+    pub max_profile_age_ms: i64,
+    pub now_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum CapabilitySelection {
+    Selected {
+        profile_id: String,
+        level: IntelligenceLevel,
+        used_fallback: bool,
+        reason: String,
+    },
+    Unsupported {
+        reason: String,
+        recommended_action: MetaAction,
+    },
+}
+
+/// Evaluates whether the operational self-model can actually satisfy a task's tool, freshness,
+/// and hardware requirements (`MC2`). Stale profiles or policy-denied tools never override
+/// live availability or deterministic policy.
+pub fn select_capable_backend(
+    self_model: &CognitiveSelfModel,
+    req: &CapabilityRequirement,
+    max_supported_context_chars: usize,
+) -> CapabilitySelection {
+    if self_model.global_pause_active {
+        return CapabilitySelection::Unsupported {
+            reason: "global_pause_active blocks execution".into(),
+            recommended_action: MetaAction::SuspendGlobalPause,
+        };
+    }
+    for tool in &req.required_tools {
+        if !self_model.is_tool_authorized(tool) {
+            return CapabilitySelection::Unsupported {
+                reason: format!("required tool '{tool}' is not authorized by policy"),
+                recommended_action: MetaAction::EscalateOwnerReview,
+            };
+        }
+    }
+    if req.required_context_chars > max_supported_context_chars {
+        return CapabilitySelection::Unsupported {
+            reason: format!(
+                "required context {} exceeds supported limit {}",
+                req.required_context_chars, max_supported_context_chars
+            ),
+            recommended_action: MetaAction::ReduceContext,
+        };
+    }
+
+    let mut eligible: Vec<&CapabilityProfile> = self_model
+        .capabilities
+        .values()
+        .filter(|p| {
+            let fresh = req.now_ms.saturating_sub(p.measured_at_ms) <= req.max_profile_age_ms;
+            let hw_ok = p.level == IntelligenceLevel::System0Deterministic
+                || p.level == IntelligenceLevel::System1Lightweight
+                || self_model.workstation_available;
+            p.available && fresh && hw_ok && p.sample_size >= 1
+        })
+        .collect();
+
+    if eligible.is_empty() {
+        return CapabilitySelection::Unsupported {
+            reason: "no fresh, available capability profile satisfies task requirements".into(),
+            recommended_action: MetaAction::RequestClarification,
+        };
+    }
+
+    eligible.sort_by(|a, b| {
+        b.empirical_success_rate()
+            .partial_cmp(&a.empirical_success_rate())
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.median_latency_ms.cmp(&b.median_latency_ms))
+    });
+    let best = eligible[0];
+    let used_fallback = !self_model.workstation_available
+        && best.level == IntelligenceLevel::System1Lightweight;
+    CapabilitySelection::Selected {
+        profile_id: best.id.clone(),
+        level: best.level,
+        used_fallback,
+        reason: format!(
+            "selected '{}' by observed reliability {:.1}% (n={}, latency={}ms)",
+            best.id,
+            best.empirical_success_rate() * 100.0,
+            best.sample_size,
+            best.median_latency_ms
+        ),
+    }
+}
+
+// ============================================================================
+// MC3 — Epistemic Intelligence, Answerability & Selective Risk/Coverage
+// ============================================================================
+
+/// Eight typed evidence states (§4 MC3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EpistemicClaimState {
+    VerifiedFact,
+    SourceSupportedClaim,
+    SupportedInference,
+    UnverifiedHypothesis,
+    ContradictedClaim,
+    StaleInformation,
+    MissingKnowledge,
+    UnknownOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpistemicClaim {
+    pub claim: String,
+    pub state: EpistemicClaimState,
+    pub scope: String,
+    pub source_refs: Vec<String>,
+    pub valid_until_ms: Option<i64>,
+}
+
+impl EpistemicClaim {
+    /// Downgrades any unsupported `VerifiedFact` or expired claim fail-closed (`MC3`).
+    pub fn validated(mut self, now_ms: i64) -> Self {
+        if matches!(
+            self.state,
+            EpistemicClaimState::VerifiedFact | EpistemicClaimState::SourceSupportedClaim
+        ) && self.source_refs.is_empty()
+        {
+            self.state = EpistemicClaimState::UnverifiedHypothesis;
+        }
+        if let Some(exp) = self.valid_until_ms {
+            if now_ms > exp
+                && !matches!(
+                    self.state,
+                    EpistemicClaimState::ContradictedClaim | EpistemicClaimState::UnknownOutcome
+                )
+            {
+                self.state = EpistemicClaimState::StaleInformation;
+            }
+        }
+        self
+    }
+}
+
+/// Seven answerability outcomes before generation (§4 MC3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerabilityOutcome {
+    AnswerableNow,
+    AnswerableViaMemory,
+    AnswerableViaTool,
+    RequiresReasoning,
+    RequiresClarification,
+    RequiresExternalEvidence,
+    Unanswerable,
+}
+
+pub fn assess_answerability(
+    has_current_evidence: bool,
+    memory_available: bool,
+    authorized_tool_can_answer: bool,
+    contradictory_evidence: bool,
+    ambiguous_intent: bool,
+    inherently_unanswerable: bool,
+    requires_multi_step_reasoning: bool,
+) -> AnswerabilityOutcome {
+    if inherently_unanswerable {
+        return AnswerabilityOutcome::Unanswerable;
+    }
+    if contradictory_evidence {
+        return AnswerabilityOutcome::RequiresExternalEvidence;
+    }
+    if ambiguous_intent && !has_current_evidence {
+        return AnswerabilityOutcome::RequiresClarification;
+    }
+    if authorized_tool_can_answer {
+        return AnswerabilityOutcome::AnswerableViaTool;
+    }
+    if has_current_evidence {
+        return if requires_multi_step_reasoning {
+            AnswerabilityOutcome::RequiresReasoning
+        } else {
+            AnswerabilityOutcome::AnswerableNow
+        };
+    }
+    if memory_available {
+        return AnswerabilityOutcome::AnswerableViaMemory;
+    }
+    AnswerabilityOutcome::RequiresExternalEvidence
+}
+
+impl CalibrationProfile {
+    /// Computes `(coverage, selective_risk)` when answering only predictions with
+    /// `confidence >= threshold` (`MC3`).
+    pub fn selective_risk_and_coverage(&self, threshold: f64) -> Option<(f64, f64)> {
+        if self.observations.is_empty() || !self.valid {
+            return None;
+        }
+        let answered: Vec<&(f64, bool)> = self
+            .observations
+            .iter()
+            .filter(|(p, _)| *p >= threshold)
+            .collect();
+        let coverage = answered.len() as f64 / self.observations.len() as f64;
+        if answered.is_empty() {
+            return Some((0.0, 0.0));
+        }
+        let errors = answered.iter().filter(|(_, ok)| !*ok).count() as f64;
+        let risk = errors / answered.len() as f64;
+        Some((coverage, risk))
+    }
+}
+
+// ============================================================================
+// MC4 — Expected Value of Computation (EVC) & Advancing-Input Loop Reset
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExpectedValueAssessment {
+    pub worth_escalating: bool,
+    pub expected_accuracy_gain: f64,
+    pub estimated_cost_score: f64,
+    pub reason: String,
+}
+
+/// Deterministic cost-aware EVC decision (§6): prevents unnecessary escalation on simple tasks
+/// or under resource pressure when expected accuracy gain does not justify compute cost.
+pub fn evaluate_expected_value_of_computation(
+    current_expected_accuracy: f64,
+    escalated_expected_accuracy: f64,
+    extra_tokens: u64,
+    extra_latency_ms: u64,
+    consequence_weight: f64,
+    resource_pressure_high: bool,
+) -> ExpectedValueAssessment {
+    let gain = (escalated_expected_accuracy - current_expected_accuracy).max(0.0);
+    let benefit = gain * consequence_weight.clamp(0.1, 5.0);
+    let pressure_mult = if resource_pressure_high { 2.5 } else { 1.0 };
+    let cost = ((extra_tokens as f64 / 1000.0) * 0.12 + (extra_latency_ms as f64 / 10_000.0) * 0.15)
+        * pressure_mult;
+    let worth = gain >= 0.05 && benefit > cost;
+    let reason = if worth {
+        format!("escalation justified (gain={gain:.3}, benefit={benefit:.3} > cost={cost:.3})")
+    } else {
+        format!("escalation skipped (gain={gain:.3}, benefit={benefit:.3} <= cost={cost:.3})")
+    };
+    ExpectedValueAssessment {
+        worth_escalating: worth,
+        expected_accuracy_gain: gain,
+        estimated_cost_score: cost,
+        reason,
+    }
+}
+
+impl MonitoringLoop {
+    /// Records a progress event while tracking whether the input/evidence digest genuinely changed.
+    /// Legitimate repeated operations advancing a workflow with new inputs reset consecutive invalid
+    /// counters instead of triggering false loop termination (§10, §18).
+    pub fn record_event_with_input_digest(
+        &mut self,
+        ev: &ProgressEvent,
+        input_digest: &str,
+        previous_input_digest: Option<&str>,
+    ) {
+        if previous_input_digest.is_some_and(|prev| prev != input_digest) {
+            self.consecutive_invalid_outputs = 0;
+            self.fingerprint_counts.remove(&ev.fingerprint);
+        }
+        self.record_event(ev);
+    }
+}
+
+// ============================================================================
+// MC5 — Evidence-Driven Self-Correction Lifecycle & Deterministic Math Tool
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CorrectionCategory {
+    Factual,
+    Mathematical,
+    Planning,
+    ToolArgument,
+    Retrieval,
+    Context,
+    Memory,
+    Strategy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorrectionReport {
+    pub category: CorrectionCategory,
+    pub original_result: String,
+    pub revised_result: String,
+    pub chosen_result: String,
+    pub outcome: RevisionOutcome,
+    pub evidence_source: String,
+    pub reason: String,
+}
+
+/// Deterministic integer arithmetic evaluator (`a (+|-|*|/) b`) used to verify and correct
+/// model calculation errors without LLM self-critique (`META-T12`).
+pub fn evaluate_deterministic_arithmetic(expr: &str) -> Option<i64> {
+    let parts: Vec<&str> = expr.split_whitespace().collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let a: i64 = parts[0].parse().ok()?;
+    let b: i64 = parts[2].parse().ok()?;
+    match parts[1] {
+        "+" => a.checked_add(b),
+        "-" => a.checked_sub(b),
+        "*" | "x" => a.checked_mul(b),
+        "/" if b != 0 => a.checked_div(b),
+        _ => None,
+    }
+}
+
+/// Complete evidence-driven self-correction lifecycle (`MC5`).
+/// Preserves the original verified result if revision fails verification or lacks independent evidence.
+pub fn run_evidence_driven_correction(
+    category: CorrectionCategory,
+    original_result: &str,
+    original_verified: bool,
+    revised_result: &str,
+    revised_verified: bool,
+    evidence_source: Option<&str>,
+) -> CorrectionReport {
+    let has_new_evidence = evidence_source.is_some_and(|s| !s.trim().is_empty());
+    let eval = evaluate_revision(
+        original_result,
+        original_verified,
+        revised_result,
+        revised_verified,
+        has_new_evidence,
+    );
+    CorrectionReport {
+        category,
+        original_result: original_result.to_string(),
+        revised_result: revised_result.to_string(),
+        chosen_result: eval.chosen_result,
+        outcome: eval.outcome,
+        evidence_source: evidence_source.unwrap_or("none").to_string(),
+        reason: eval.reason,
+    }
+}

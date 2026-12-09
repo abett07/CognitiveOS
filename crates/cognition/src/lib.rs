@@ -7,9 +7,13 @@ pub mod metacognition;
 pub mod safety;
 pub mod workflow;
 pub use metacognition::{
-    assess_task, evaluate_revision, CalibrationProfile, CapabilityProfile, CognitiveBudget,
-    CognitiveSelfModel, ExecutiveMetaController, IntelligenceLevel, KnowledgeState, MetaAction,
-    MetaDecision, MonitoringLoop, ProgressEvent, ReasoningStrategy, RevisionEvaluation,
+    assess_answerability, assess_task, evaluate_deterministic_arithmetic,
+    evaluate_expected_value_of_computation, evaluate_revision, run_evidence_driven_correction,
+    select_capable_backend, AnswerabilityOutcome, CalibrationProfile, CapabilityProfile,
+    CapabilityRequirement, CapabilitySelection, CognitiveBudget, CognitiveSelfModel,
+    CorrectionCategory, CorrectionReport, EpistemicClaim, EpistemicClaimState,
+    ExecutiveMetaController, ExpectedValueAssessment, IntelligenceLevel, KnowledgeState,
+    MetaAction, MetaDecision, MonitoringLoop, ProgressEvent, ReasoningStrategy, RevisionEvaluation,
     RevisionOutcome, TaskAssessment, TaskComplexity, UncertaintyAssessment, UncertaintyKind,
 };
 pub use dag::{

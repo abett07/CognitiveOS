@@ -4,6 +4,21 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Closing `MC2`–`MC5`, Trusted Provenance & 100-Task Intelligence Benchmark — T-101..T-104 (2026-12-09)
+
+- **Full `META-T01..T36` Audit:** `docs/reports/metacognition-full-audit.md`.
+- **MC2–MC5 Kernel Closure (`crates/cognition/src/metacognition.rs`):**
+  - **MC2:** `select_capable_backend` enforces policy tool authorization, context bounds, profile freshness TTL, and live hardware fallback (ranks by observed reliability, not parameter count).
+  - **MC3:** 8-state `EpistemicClaim::validated` (downgrades unsupported facts & expired claims fail-closed), 7-state `assess_answerability`, and `CalibrationProfile::selective_risk_and_coverage`.
+  - **MC4:** `evaluate_expected_value_of_computation` (cost-aware escalation gate) and `MonitoringLoop::record_event_with_input_digest` (legitimate advancing inputs reset repeat counters instead of false loop termination).
+  - **MC5:** `run_evidence_driven_correction` (8 error categories) + `evaluate_deterministic_arithmetic` (`META-T12`).
+- **§13 Trusted Execution Provenance (`crates/controller/src/lib.rs`):** `ControllerService::complete_verified` automatically persists verified `metacognitive_records` directly from trusted controller completion.
+- **100-Task Intelligence Benchmark (`evals/metacognition_100.json`, `just bench-intelligence-100`, `docs/benchmarks/intelligence-100-mc2-mc5.md`):**
+  - 20 distinct categories (`40 dev / 20 val / 40 held_out`), **Configs A–E**: `Config A` (`60/100`, `100` calls, `180.0` est. tok, risk@0.8 `0.400`) -> `Config C` (`90/100`, `65` calls, `109.5` tok, risk@0.8 `0.000`) -> `Config D` (`100/100`, `60` calls, `103.5` tok, `10` beneficial / `5` harmful blocked) -> `Config E` (`100/100`, **`55` calls `-45%`**, **`97.5` est. tok `-45.8%`**).
+- **Verification:** `just test-metacognition` (`6/6` pass across `mc0_mc1`, `mc2_mc5`, `mc6_mc8`), `just check && just test-all` PASS. Live services remain `active` and untouched pending 24h Pi soak completion (`2026-12-10 03:10 CST`) and `MC9` owner authorization.
+
+---
+
 ## Metacognitive Memory, Strategy Evolution, Meta-Audit & UI (`MC6`–`MC8`) — T-097..T-100 (2026-12-09)
 
 - **Schema v14 & Store (`migrations/0014_metacognition_memory.sql`, `crates/memory/src/metacognition_store.rs`):**
