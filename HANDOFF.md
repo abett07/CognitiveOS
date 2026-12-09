@@ -4,6 +4,20 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Parallel `MA7`–`MA8` Obsidian CLI/UI, `MA2`–`MA3` Model-Agnostic Eval & `MA5` Symbolic/GOAP Planner — T-141..T-143 (2026-12-09)
+
+- **1. `MA7`–`MA8` Obsidian CLI & Strict-CSP UI (`crates/cli/src/main.rs`, `crates/dashboard/src/views.rs`, `tests/ma7_obsidian_cli_and_ui.rs` `2/2`):**
+  - Added `cogctl obsidian export --db <path> --vault <dir> [--scope <scope>]` (exports SQLite `wm_observations` + `goals` into the 16-folder vault layout with `sqlite_authoritative: true`) and `cogctl obsidian import --vault <dir>` (returns reviewable proposals with `auto_applied: false` and prompt-injection detection).
+  - Added strict-CSP (zero `<script>`) **Obsidian Knowledge Bridge** card to `/dashboard/evolution`.
+- **2. `MA2`–`MA3` Model-Agnostic Eval Harness & Model-Specific Registry (`crates/cognition/src/model_agnostic_eval.rs`, `examples/bench_ma2_model_agnostic_eval.rs`, `tests/ma2_ma3_model_agnostic_eval.rs` `5/5`, `just bench-ma2-model-agnostic`):**
+  - Implemented `ModelAgnosticRegistry` (strict `(model_id, backend_id, task_category)` candidate binding, exact-digest promotion, rollback, and fail-closed `evaluate_cross_model_transfer`).
+  - Live benchmark (`var/audit-evolution/ma2-model-agnostic-eval.json`, `n=12` balanced slice, `127.0.0.1:18083`, `0 MiB` VRAM, real backend tokens): **#1 `Hybrid_NB_to_4B`** (`12/12`, `1,104` tok, `6.66 s`), **#2 `Level4_4B_CPU`** (`12/12`, `1,918` tok, `13.09 s`), **#3 `Level3_NaiveBayes`** (`9/12`, `0` tok, `0.08 ms`, LLM-independent), **#4 `NoLlm`** (`12/12` typed refusals, `0` crashes).
+- **3. `MA5` Deterministic Symbolic Rule Engine & GOAP/A* Planner (`crates/cognition/src/symbolic_planner.rs`, `tests/ma5_symbolic_and_goap_planner.rs` `5/5`):**
+  - Implemented bounded forward-chaining Datalog-style `SymbolicKnowledgeBase` (`?var` unification, scope isolation, `rule:<id>` provenance, cycle/fact bounds, and fail-closed `PolicyDenied` on policy-overriding rules) and deterministic `plan_goap_astar` + independent `validate_deterministic_plan` (permission filtering, admissible heuristic, SHA-256 plan digest).
+- **Verification:** `just check && just test-all` PASS (`0` failures); all 4 live workstation services `active`.
+
+---
+
 ## `MA10`: Production Hybrid Classical ML -> LLM Fast-Path & Real-Hardware Benchmark — T-139..T-140 (2026-12-09)
 
 - **Production Runtime Integration (`crates/worker/src/lib.rs`, `tests/ma10_hybrid_classical_llm_runtime.rs`):**

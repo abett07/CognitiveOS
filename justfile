@@ -120,6 +120,9 @@ bench-ma4-classical:
 bench-ma10-hybrid:
     cargo run --release --offline --example bench_ma10_hybrid_40
 
+bench-ma2-model-agnostic:
+    cargo run --release --offline --example bench_ma2_model_agnostic_eval
+
 # Controlled performance benchmarks (inference table + real Chromium 158 UI benchmark)
 bench: bench-inference bench-ui
 

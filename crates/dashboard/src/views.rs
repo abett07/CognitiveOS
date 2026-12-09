@@ -1231,6 +1231,17 @@ pub fn render_evolution_html(
         }
     }
     html.push_str("</tbody></table>\n</section>\n");
+
+    html.push_str("<section aria-labelledby=\"evo-obsidian\">\n<h2 id=\"evo-obsidian\">Obsidian Knowledge Bridge (Optional, SQLite-Authoritative)</h2>\n");
+    html.push_str("<div class=\"kpi-grid\">\n");
+    html.push_str("<div class=\"kpi-card\"><div class=\"kpi-label\">Source of Truth</div><div class=\"kpi-val\"><span class=\"pill-ok\">SQLite Authoritative</span></div></div>\n");
+    html.push_str("<div class=\"kpi-card\"><div class=\"kpi-label\">Vault Layout</div><div class=\"kpi-val\">16 Folders (Local-Only)</div></div>\n");
+    html.push_str("<div class=\"kpi-card\"><div class=\"kpi-label\">Import Policy</div><div class=\"kpi-val\"><span class=\"pill-info\">Review Proposals Only</span></div></div>\n");
+    html.push_str("</div>\n");
+    html.push_str("<p class=\"muted\">Optional local-only Markdown bridge across the 16-folder layout (<code>00-Inbox</code> through <code>15-Archive</code>). Exports use deterministic YAML frontmatter with secret redaction and conflict protection; owner edits scanned from the vault emit reviewable proposals and are never auto-applied.</p>\n");
+    html.push_str("<pre class=\"mono\">cogctl obsidian export --db ./var/controller/cognitive.db --vault ./var/obsidian-vault --scope personal\ncogctl obsidian import --vault ./var/obsidian-vault</pre>\n");
+    html.push_str("</section>\n");
+
     html.push_str(page_tail());
     html
 }

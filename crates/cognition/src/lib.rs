@@ -2,6 +2,8 @@
 
 pub mod classical_ml;
 pub mod conceptual_intelligence;
+pub mod model_agnostic_eval;
+pub mod symbolic_planner;
 pub use classical_ml::{ClassicalPrediction, NaiveBayesTextClassifier};
 pub mod dag;
 pub mod depth;

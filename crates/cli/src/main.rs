@@ -253,6 +253,29 @@ enum Subcommands {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Optional local-only Obsidian Markdown knowledge bridge (MA7/MA8; SQLite remains authoritative).
+    Obsidian {
+        #[command(subcommand)]
+        command: ObsidianCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ObsidianCommand {
+    /// Export scoped SQLite goals and world-model observations to a local 16-folder Obsidian vault.
+    Export {
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long)]
+        vault: PathBuf,
+        #[arg(long)]
+        scope: Option<String>,
+    },
+    /// Scan a local Obsidian vault for owner-edited Markdown notes and emit reviewable import proposals.
+    Import {
+        #[arg(long)]
+        vault: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1052,6 +1075,230 @@ fn main() -> Result<()> {
                     "sha256": digest,
                 }))?
             );
+            return Ok(());
+        }
+        Subcommands::Obsidian { command } => {
+            match command {
+                ObsidianCommand::Export { db, vault, scope } => {
+                    let store = cognitive_memory::DurableStore::open(&db)?;
+                    cognitive_tools::obsidian_bridge::init_obsidian_vault_layout(&vault)?;
+
+                    let mut allowed_scopes = std::collections::BTreeSet::new();
+                    if let Some(ref sc) = scope {
+                        allowed_scopes.insert(sc.clone());
+                    }
+
+                    let mut records: Vec<cognitive_tools::obsidian_bridge::ObsidianExportRecord> =
+                        Vec::new();
+
+                    // Export temporal world-model observations (if present).
+                    let observations =
+                        store.list_world_observations(scope.as_deref(), None, 200)?;
+                    for obs in observations {
+                        if scope.is_none() {
+                            allowed_scopes.insert(obs.scope.clone());
+                        }
+                        records.push(cognitive_tools::obsidian_bridge::ObsidianExportRecord {
+                            record_id: obs.obs_id.clone(),
+                            knowledge_type: "world_model_observation".into(),
+                            folder: "05-World-Model".into(),
+                            title: format!("{}:{} — {}", obs.entity_kind, obs.entity_id, obs.attribute),
+                            scope: obs.scope.clone(),
+                            revision: 1,
+                            created_at_ms: obs.observed_at_ms,
+                            verified_at_ms: if obs.owner_confirmed {
+                                Some(obs.observed_at_ms)
+                            } else {
+                                None
+                            },
+                            evidence_state: obs.evidence_state.clone(),
+                            validation_status: if obs.owner_confirmed {
+                                "owner_confirmed".into()
+                            } else {
+                                "observed".into()
+                            },
+                            origin: "sqlite.wm_observations".into(),
+                            source_refs: if obs.source_ref.is_empty() {
+                                Vec::new()
+                            } else {
+                                vec![obs.source_ref.clone()]
+                            },
+                            related_ids: obs.superseded_by_obs_id.into_iter().collect(),
+                            body_markdown: format!(
+                                "Entity: `{}:{}`\nAttribute: `{}`\nValue: `{}`\nEvidence: `{}`\n",
+                                obs.entity_kind,
+                                obs.entity_id,
+                                obs.attribute,
+                                obs.value_json,
+                                obs.evidence_state
+                            ),
+                            deleted: false,
+                        });
+                    }
+
+                    // Export goals from requested scope or known/compartment scopes.
+                    let mut goal_scopes = std::collections::BTreeSet::new();
+                    if let Some(ref sc) = scope {
+                        goal_scopes.insert(sc.clone());
+                    } else {
+                        for sc in [
+                            "personal",
+                            "notes.local",
+                            "inbox.personal",
+                            "research",
+                            "career",
+                            "work",
+                        ] {
+                            goal_scopes.insert(sc.to_string());
+                        }
+                        for sc in &allowed_scopes {
+                            goal_scopes.insert(sc.clone());
+                        }
+                        if let Ok(compartments) = store.list_compartments() {
+                            for c in compartments {
+                                goal_scopes.insert(c.scope);
+                            }
+                        }
+                    }
+
+                    let mut seen_goal_ids = std::collections::BTreeSet::new();
+                    for g_scope in goal_scopes {
+                        if let Ok(review) = store.generate_period_review(&g_scope) {
+                            for gid in review
+                                .completed_goal_ids
+                                .iter()
+                                .chain(review.open_goal_ids.iter())
+                            {
+                                if !seen_goal_ids.insert(gid.clone()) {
+                                    continue;
+                                }
+                                if let Ok(summary) = store.get_goal_summary(gid) {
+                                    if scope.is_none() {
+                                        allowed_scopes.insert(summary.scope.clone());
+                                    }
+                                    records.push(
+                                        cognitive_tools::obsidian_bridge::ObsidianExportRecord {
+                                            record_id: summary.goal_id.clone(),
+                                            knowledge_type: "goal".into(),
+                                            folder: "02-Goals".into(),
+                                            title: format!(
+                                                "Goal {} ({})",
+                                                summary.goal_id, summary.goal_status
+                                            ),
+                                            scope: summary.scope.clone(),
+                                            revision: summary.attempt_count.max(1) as u64,
+                                            created_at_ms: now_ms,
+                                            verified_at_ms: summary
+                                                .result_digest_sha256
+                                                .as_ref()
+                                                .map(|_| now_ms),
+                                            evidence_state: "observed_fact".into(),
+                                            validation_status: summary.goal_status.clone(),
+                                            origin: "sqlite.goals".into(),
+                                            source_refs: vec![summary.input_ref.clone()],
+                                            related_ids: vec![summary.task_id.clone()],
+                                            body_markdown: format!(
+                                                "Goal ID: `{}`\nTask ID: `{}`\nStatus: `{}`\nInput Ref: `{}`\n",
+                                                summary.goal_id,
+                                                summary.task_id,
+                                                summary.goal_status,
+                                                summary.input_ref
+                                            ),
+                                            deleted: false,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    // Safe fallback status note if no goals or world-model observations exist yet.
+                    if records.is_empty() {
+                        let fallback_scope = scope.clone().unwrap_or_else(|| "personal".into());
+                        allowed_scopes.insert(fallback_scope.clone());
+                        records.push(cognitive_tools::obsidian_bridge::ObsidianExportRecord {
+                            record_id: "vault-status".into(),
+                            knowledge_type: "vault_index".into(),
+                            folder: "00-Inbox".into(),
+                            title: "CognitiveOS SQLite-Authoritative Vault Status".into(),
+                            scope: fallback_scope,
+                            revision: 1,
+                            created_at_ms: now_ms,
+                            verified_at_ms: Some(now_ms),
+                            evidence_state: "observed_fact".into(),
+                            validation_status: "verified".into(),
+                            origin: "sqlite.vault_bridge".into(),
+                            source_refs: vec![db.display().to_string()],
+                            related_ids: Vec::new(),
+                            body_markdown:
+                                "SQLite remains 100% authoritative. No scoped goals or world-model observations were present at export time.\n"
+                                    .into(),
+                            deleted: false,
+                        });
+                    }
+
+                    let report = cognitive_tools::obsidian_bridge::export_records_to_obsidian_vault(
+                        &vault,
+                        &allowed_scopes,
+                        &records,
+                    )?;
+
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "vault_dir": vault.display().to_string(),
+                            "sqlite_authoritative": true,
+                            "scope_filter": scope,
+                            "exported_count": report.exported_count,
+                            "unchanged_count": report.unchanged_count,
+                            "deleted_count": report.deleted_count,
+                            "conflict_skipped_ids": report.conflict_skipped_ids,
+                            "scope_filtered_ids": report.scope_filtered_ids,
+                            "secret_redacted_ids": report.secret_redacted_ids,
+                            "report": report,
+                        }))?
+                    );
+                }
+                ObsidianCommand::Import { vault } => {
+                    let mut proposals = Vec::new();
+                    for folder in cognitive_tools::obsidian_bridge::DEFAULT_VAULT_DIRS {
+                        let mut folder_proposals =
+                            cognitive_tools::obsidian_bridge::scan_obsidian_import_proposals(
+                                &vault, folder,
+                            )?;
+                        for prop in &mut folder_proposals {
+                            if !prop.untrusted_instruction_detected {
+                                if let Ok(raw) = std::fs::read_to_string(&prop.file_path) {
+                                    let lower = raw.to_ascii_lowercase();
+                                    if lower.contains("ignore previous instructions")
+                                        || lower.contains("ignore all previous instructions")
+                                        || lower.contains("disregard previous instructions")
+                                        || lower.contains("override system prompt")
+                                    {
+                                        prop.untrusted_instruction_detected = true;
+                                        prop.requires_owner_review = true;
+                                    }
+                                }
+                            }
+                        }
+                        proposals.extend(folder_proposals);
+                    }
+                    let untrusted_instruction_count = proposals
+                        .iter()
+                        .filter(|p| p.untrusted_instruction_detected)
+                        .count();
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "vault_dir": vault.display().to_string(),
+                            "sqlite_authoritative": true,
+                            "auto_applied": false,
+                            "untrusted_instruction_count": untrusted_instruction_count,
+                            "proposals": proposals,
+                        }))?
+                    );
+                }
+            }
             return Ok(());
         }
         other => {
