@@ -10,6 +10,7 @@ use cognitive_memory::evolution::{
 };
 use cognitive_memory::evolution_e3::EvolutionCandidateView;
 use cognitive_memory::metacognition_store::MetacognitionDashboardSummary;
+use cognitive_memory::world_model_wm3::WorldModelDashboardSummary;
 use cognitive_memory::compartments::{CompartmentView, ConnectorView};
 use cognitive_memory::ingestion::UniversalSearchHit;
 use cognitive_memory::intelligence_d::DecisionJournalEntry;
@@ -927,6 +928,7 @@ pub fn render_evolution_html(
     candidates: &[EvolutionCandidateView],
     faults: &[FaultCluster],
     metacognition: &MetacognitionDashboardSummary,
+    world_model: &WorldModelDashboardSummary,
     announcement: Option<&str>,
 ) -> String {
     let mut html = page_head(
@@ -1175,6 +1177,56 @@ pub fn render_evolution_html(
                 ok = if r.verified_correct { "yes" } else { "no" },
                 tok = r.tokens_used,
                 rev = html_escape(&r.revision_outcome),
+            ));
+        }
+    }
+    html.push_str("</tbody></table>\n</section>\n");
+
+    html.push_str("<section aria-labelledby=\"evo-wm\">\n<h2 id=\"evo-wm\">Dynamic World Model &amp; Causal Hypotheses</h2>\n");
+    html.push_str("<div class=\"kpi-grid\">\n");
+    html.push_str(&format!(
+        "<div class=\"kpi-card\"><div class=\"kpi-label\">Active Facts / Planned / Contradicted</div><div class=\"kpi-val\">{} / {} / {}</div></div>\n",
+        world_model.total_active_observations,
+        world_model.planned_changes_count,
+        world_model.contradicted_count
+    ));
+    html.push_str(&format!(
+        "<div class=\"kpi-card\"><div class=\"kpi-label\">Causal Hypotheses (Verified / Total)</div><div class=\"kpi-val\">{} / {}</div></div>\n",
+        world_model.verified_causal_count,
+        world_model.causal_hypotheses_count
+    ));
+    html.push_str("</div>\n");
+
+    html.push_str("<table aria-label=\"World model observations\"><thead><tr><th>Entity</th><th>Attribute</th><th>Value</th><th>State</th><th>Source</th></tr></thead><tbody>\n");
+    if world_model.recent_observations.is_empty() {
+        html.push_str("<tr><td colspan=\"5\">No temporal world-model observations recorded yet.</td></tr>\n");
+    } else {
+        for o in &world_model.recent_observations {
+            html.push_str(&format!(
+                "<tr><td><code>{ek}:{eid}</code></td><td>{attr}</td><td><code>{val}</code></td><td>{st}</td><td><code>{src}</code></td></tr>\n",
+                ek = html_escape(&o.entity_kind),
+                eid = html_escape(&o.entity_id),
+                attr = html_escape(&o.attribute),
+                val = html_escape(&o.value_json),
+                st = html_escape(&o.evidence_state),
+                src = html_escape(&o.source_ref),
+            ));
+        }
+    }
+    html.push_str("</tbody></table>\n");
+
+    html.push_str("<table aria-label=\"Causal hypotheses\"><thead><tr><th>Cause</th><th>Effect</th><th>Strength</th><th>Status</th><th>Intervention</th></tr></thead><tbody>\n");
+    if world_model.causal_hypotheses.is_empty() {
+        html.push_str("<tr><td colspan=\"5\">No causal hypotheses recorded yet.</td></tr>\n");
+    } else {
+        for c in &world_model.causal_hypotheses {
+            html.push_str(&format!(
+                "<tr><td>{ca}</td><td>{ef}</td><td><code>{strn}</code></td><td>{st}</td><td><code>{iv}</code></td></tr>\n",
+                ca = html_escape(&c.cause_desc),
+                ef = html_escape(&c.effect_desc),
+                strn = html_escape(&c.relation_strength),
+                st = html_escape(&c.status),
+                iv = html_escape(c.intervention_evidence_ref.as_deref().unwrap_or("none")),
             ));
         }
     }

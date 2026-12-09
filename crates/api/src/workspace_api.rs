@@ -355,6 +355,9 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
         req: &cognitive_memory::metacognition_store::RecordMetacognitiveOutcomeRequest,
         now_ms: i64,
     ) -> Result<cognitive_memory::metacognition_store::MetacognitiveRecordView, ContractError>;
+    fn world_model_dashboard_summary(
+        &self,
+    ) -> Result<cognitive_memory::world_model_wm3::WorldModelDashboardSummary, ContractError>;
 }
 
 // --- Route builders ---
@@ -494,6 +497,10 @@ pub(crate) fn extended_v1_routes() -> Router<ApiServerState> {
         .route(
             "/v1/evolution/metacognition/record",
             post(handle_v1_record_metacognitive_outcome),
+        )
+        .route(
+            "/v1/evolution/world-model",
+            get(handle_v1_world_model_summary),
         )
         .route(
             "/v1/evolution/active/{kind}/{scope}/{name}",
@@ -2079,6 +2086,9 @@ fn render_evolution_page(
     let metacognition = ctl
         .metacognition_dashboard_summary()
         .map_err(map_error_response)?;
+    let world_model = ctl
+        .world_model_dashboard_summary()
+        .map_err(map_error_response)?;
     Ok(Html(render_evolution_html(
         &st,
         &eps,
@@ -2087,6 +2097,7 @@ fn render_evolution_page(
         &candidates,
         &faults,
         &metacognition,
+        &world_model,
         announcement,
     )))
 }
@@ -2534,4 +2545,14 @@ async fn handle_v1_record_metacognitive_outcome(
         .record_metacognitive_outcome(&body.req, now_ms)
         .map_err(map_error_response)?;
     Ok(Json(serde_json::json!(rec)))
+}
+
+async fn handle_v1_world_model_summary(
+    State(state): State<ApiServerState>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    let summary = ctl
+        .world_model_dashboard_summary()
+        .map_err(map_error_response)?;
+    Ok(Json(serde_json::json!(summary)))
 }

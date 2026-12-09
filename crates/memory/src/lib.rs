@@ -19,6 +19,7 @@ pub mod review_ops;
 pub mod standing;
 pub mod sync_assistant;
 pub mod world;
+pub mod world_model_wm3;
 pub mod workspace_ui;
 
 use std::path::{Path, PathBuf};
@@ -70,7 +71,7 @@ pub struct DurableStore {
 
 impl DurableStore {
     pub fn open(path: &Path) -> Result<Self, ContractError> {
-        Self::open_up_to_version(path, 14)
+        Self::open_up_to_version(path, 15)
     }
 
     pub fn open_up_to_version(path: &Path, max_version: i64) -> Result<Self, ContractError> {
@@ -287,6 +288,17 @@ impl DurableStore {
                 .map_err(world::storage)?;
             tx.execute_batch(include_str!(
                 "../../../migrations/0014_metacognition_memory.sql"
+            ))
+            .map_err(world::storage)?;
+            tx.commit().map_err(world::storage)?;
+        }
+
+        if current_ver < 15 && max_version >= 15 {
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(world::storage)?;
+            tx.execute_batch(include_str!(
+                "../../../migrations/0015_world_model_and_causal.sql"
             ))
             .map_err(world::storage)?;
             tx.commit().map_err(world::storage)?;

@@ -83,9 +83,9 @@ bench-dream:
 bench-skill-speedup:
     cargo run --release --offline --example bench_dream_and_skill
 
-# MC0-MC8 & WM0-WM2 Metacognitive / Grounding acceptance suites & benchmarks
+# MC0-MC8 & WM0-WM5 Metacognitive / World-Model / Causal acceptance suites & benchmarks
 test-metacognition:
-    cargo test --offline --test metacognition_mc0_mc1 --test metacognition_mc2_mc5 --test metacognition_mc6_mc8 --test adversarial_cognitive_eval --test wm0_wm2_telemetry_and_4b_evolution
+    cargo test --offline --test metacognition_mc0_mc1 --test metacognition_mc2_mc5 --test metacognition_mc6_mc8 --test adversarial_cognitive_eval --test wm0_wm2_telemetry_and_4b_evolution --test wm3_wm5_world_model_and_causal
 
 bench-metacognition:
     cargo run --release --offline --example bench_metacognition_mc1

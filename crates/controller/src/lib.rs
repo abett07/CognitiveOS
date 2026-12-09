@@ -1391,4 +1391,10 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
     ) -> Result<cognitive_memory::metacognition_store::MetacognitiveRecordView, ContractError> {
         self.store.record_metacognitive_outcome_checked(req, now_ms)
     }
+
+    fn world_model_dashboard_summary(
+        &self,
+    ) -> Result<cognitive_memory::world_model_wm3::WorldModelDashboardSummary, ContractError> {
+        self.store.world_model_dashboard_summary()
+    }
 }

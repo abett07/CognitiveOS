@@ -4,6 +4,18 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## `WM3` + `WM5`: Dynamic Temporal World Model, Cognitive Grounding & Bounded Causal Reasoning — T-111..T-114 (2026-12-09)
+
+- **Schema v15 & Store (`migrations/0015_world_model_and_causal.sql`, `crates/memory/src/world_model_wm3.rs`):**
+  - `wm_observations` & `wm_causal_hypotheses` with full provenance, temporal separation (`event_time_ms` vs `observed_at_ms`), `valid_from_ms`/`valid_until_ms` windows, and `deleted_at_ms` tombstones.
+  - `record_world_observation` & `query_world_state_as_of`: distinguishes yesterday's model, today's active model, and a `planned_change` (never returned as active reality); downgrades empty-source `observed_fact` fail-closed to `hypothesis`; blocks non-owner contradictions from silently overwriting `owner_confirmed` facts (`evidence_state='contradicted'`).
+  - `invalidate_world_records_by_source`: cascades source deletion to both dependent `wm_observations` and `wm_causal_hypotheses`.
+  - `record_causal_hypothesis`: enforces temporal ordering (`cause < effect`), distinguishes `correlation_only` vs `temporal_association` vs `intervention_supported`, and keeps claims with uncontrolled confounders or missing intervention evidence strictly as `hypothesis`.
+- **API & UI (`crates/api/src/workspace_api.rs`, `crates/dashboard/src/views.rs`):** Mounted `GET /v1/evolution/world-model` and added strict-CSP (`default-src 'none'`, zero `<script>`) **Dynamic World Model & Causal Hypotheses** panel to `/dashboard/evolution`.
+- **Verification:** `just test-metacognition` (`12/12` pass including `tests/wm3_wm5_world_model_and_causal.rs` `3/3`), `just check && just test-all` PASS. Live Pi 4B (schema v13) and all workstation services remain `active` and untouched pending 24h soak completion (`2026-12-10 03:10 CST`).
+
+---
+
 ## `WM0`–`WM2`: Genuine `4B` Classification Recovery (`35.0% -> 92.5%`) & Bound Telemetry (`DEF-010`) — T-108..T-110 (2026-12-09)
 
 - **`WM0` Audit (`docs/reports/wm0-4b-failure-and-grounding-audit.md`):** Diagnosed the `T-107` `4B` `"reminder"` collapse and identified `DEF-010` (telemetry forgery on genuinely completed tasks).
