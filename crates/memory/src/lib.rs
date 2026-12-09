@@ -3,6 +3,7 @@
 pub mod automation;
 pub mod budgets;
 pub mod career_ops;
+pub mod classical_dream;
 pub mod compartments;
 pub mod dag;
 pub mod dream_router;
@@ -21,6 +22,8 @@ pub mod sync_assistant;
 pub mod world;
 pub mod world_model_wm3;
 pub mod workspace_ui;
+
+pub use classical_dream::{ClassicalLearningDreamConfig, ClassicalLearningDreamOutcome};
 
 use std::path::{Path, PathBuf};
 

@@ -4,7 +4,12 @@
 use std::path::{Path, PathBuf};
 
 use cognitive_cognition::{
-    assess_task, CognitiveBudget, CognitiveSelfModel, ExecutiveMetaController, MetaAction,
+    assess_task,
+    symbolic_planner::{
+        plan_goap_astar, validate_deterministic_plan, DeterministicPlan, GoapPlanRequest,
+        SymbolicKnowledgeBase, TypedAction,
+    },
+    CognitiveBudget, CognitiveSelfModel, ExecutiveMetaController, MetaAction,
     NaiveBayesTextClassifier, ProgressEvent,
 };
 use cognitive_contracts::{
@@ -112,6 +117,16 @@ pub struct DurableComposedOutcome {
     pub normalized_input_sha256: String,
     pub goal_summary: GoalSummary,
     pub replayed_idempotently: bool,
+}
+
+/// Outcome of deterministic symbolic deduction + GOAP/A* planning in `WorkerRuntime` (`MA5`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoapRuntimeOutcome {
+    pub derived_facts_count: usize,
+    pub plan: DeterministicPlan,
+    pub backend_id: String,
+    pub llm_tokens_used: u64,
+    pub llm_calls: usize,
 }
 
 /// Structured output returned by a real local-model `DRM-04` Deep Dream worker call.
@@ -753,6 +768,43 @@ impl<'a> WorkerRuntime<'a> {
             normalized_input_sha256: norm_sha,
             goal_summary: summary,
             replayed_idempotently: replayed,
+        })
+    }
+
+    /// `MA5` Deterministic Symbolic Deduction + GOAP/A* Multi-Step Planning:
+    /// Runs bounded forward chaining over `kb` to enrich `req.initial_state` with derived
+    /// symbolic facts (`predicate(arg1,arg2)` format, or bare `predicate` for 0-ary facts),
+    /// plans via `plan_goap_astar`, and independently verifies the plan via
+    /// `validate_deterministic_plan` with zero LLM calls and zero LLM tokens.
+    pub fn execute_goap_symbolic_plan(
+        &self,
+        kb: &SymbolicKnowledgeBase,
+        actions: &[TypedAction],
+        req: &GoapPlanRequest,
+        max_rule_iters: usize,
+        max_rule_facts: usize,
+    ) -> Result<GoapRuntimeOutcome, ContractError> {
+        let report = kb.derive_fixpoint(max_rule_iters, max_rule_facts);
+        let mut enriched_req = req.clone();
+        for fact in &report.derived_facts {
+            let rendered = if fact.args.is_empty() {
+                fact.predicate.clone()
+            } else {
+                format!("{}({})", fact.predicate, fact.args.join(","))
+            };
+            enriched_req.initial_state.insert(rendered);
+        }
+
+        let plan = plan_goap_astar(actions, &enriched_req)?;
+        validate_deterministic_plan(actions, &enriched_req, &plan)?;
+
+        let short = &plan.plan_digest_sha256[..12.min(plan.plan_digest_sha256.len())];
+        Ok(GoapRuntimeOutcome {
+            derived_facts_count: report.derived_facts.len(),
+            backend_id: format!("goap_plan:{short}"),
+            plan,
+            llm_tokens_used: 0,
+            llm_calls: 0,
         })
     }
 }

@@ -4,6 +4,22 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Non-LLM Dream + GOAP Runtime, Real `4B` vs `9B` Cross-Model Transfer & Live Obsidian Vault — T-144..T-146 (2026-12-09)
+
+- **1. Non-LLM Dream Learning Loop & GOAP Runtime (`crates/memory/src/classical_dream.rs`, `crates/worker/src/lib.rs`, `tests/ma4_ma5_non_llm_dream_and_goap_runtime.rs` `2/2`):**
+  - `DurableStore::run_classical_ml_learning_dream`: trains `NaiveBayesTextClassifier` strictly from verified, non-deleted `experience_episodes` (`llm_tokens_used = 0`), evaluates on independent held-out data, rejects under-sampled or sub-threshold candidates, and returns exact-digest promoted classifier for `WorkerRuntime::with_classical_classifier`.
+  - `WorkerRuntime::execute_goap_symbolic_plan`: runs `SymbolicKnowledgeBase::derive_fixpoint` + `plan_goap_astar` + `validate_deterministic_plan` at `0` LLM calls (`goap_plan:<digest12>`), failing closed on missing permissions.
+- **2. Real `4B` vs `9B` Cross-Model Benchmark (`examples/bench_ma2_cross_model_4b_9b.rs`, `docs/benchmarks/ma2-cross-model-4b-vs-9b.md`, `var/audit-evolution/ma2-cross-model-4b-9b.json`):**
+  - Isolated CPU-only `9B` (`18084`, `0 MiB` VRAM, cleanly stopped after run) vs live `4B` (`18083`, `0 MiB` VRAM) on `n=12` balanced protected slice:
+    - **#1 `Level4_4B_CPU_DI1`:** `100.0%` (`12/12`, `1.000` F1, `1,918` tok, `12.97 s`) — empirically outperformed `9B`, validating observed-performance routing over parameter count.
+    - **#2 `Hybrid_NB_to_9B`:** `83.3%` (`10/12`, `0.804` F1, `1,100` tok **`-42.5%`**, `14.45 s` **`2.16×` faster** than `9B`-only).
+    - **#3 `Level4_9B_CPU_Transfer_DI1`:** `83.3%` (`10/12`, `+16.6 pp` over `9B` baseline `66.7%`, `evaluate_cross_model_transfer` **`approved`**).
+    - **#4 `Level3_NaiveBayes`:** `75.0%` (`9/12`, `0` tok, `0.12 ms` — beat `9B` baseline `66.7%`).
+- **3. Live Local Obsidian Vault:** Exported read-only Pi snapshot (`pi-live-v13.db`) into `/home/gypsy/Documents/CognitiveOS-Vault` (`5` live goals in `02-Goals/`, `sqlite_authoritative: true`, clean `cogctl obsidian import` round-trip with `untrusted_instruction_count: 0`, `auto_applied: false`).
+- **Verification:** `just check && just test-all` PASS (`0` failures); all 4 workstation services `active`; `18084` stopped.
+
+---
+
 ## Parallel `MA7`–`MA8` Obsidian CLI/UI, `MA2`–`MA3` Model-Agnostic Eval & `MA5` Symbolic/GOAP Planner — T-141..T-143 (2026-12-09)
 
 - **1. `MA7`–`MA8` Obsidian CLI & Strict-CSP UI (`crates/cli/src/main.rs`, `crates/dashboard/src/views.rs`, `tests/ma7_obsidian_cli_and_ui.rs` `2/2`):**
