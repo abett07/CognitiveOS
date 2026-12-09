@@ -12,9 +12,11 @@ pub mod extensions;
 pub mod html_ats;
 pub mod mock_ats;
 pub use extensions::{
-    discover_and_filter_jobs, draft_application_followup, draft_evidence_linked_cover_letter,
-    reconcile_application_correspondence, CorrespondenceMatch, CorrespondenceMessage,
-    CoverLetterDraft, FollowupDraft,
+    compare_job_offers, compute_career_funnel, discover_and_filter_jobs,
+    draft_application_followup, draft_evidence_linked_cover_letter,
+    generate_mock_interview_questions, reconcile_application_correspondence, CareerFunnelMetrics,
+    CorrespondenceMatch, CorrespondenceMessage, CoverLetterDraft, FollowupDraft, JobOfferInput,
+    OfferComparisonRow,
 };
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -1,6 +1,6 @@
 //! Career automation extensions: Job Discovery (`JOB-01`) & Evidence-Linked Cover Letters (`JOB-02`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cognitive_contracts::ContractError;
 use serde::{Deserialize, Serialize};
@@ -221,4 +221,110 @@ pub fn draft_application_followup(
             snapshot.company, snapshot.title, snapshot.snapshot_id
         ),
     })
+}
+
+/// Role-specific mock interview prompts grounded in saved application metadata (`JOB-07`).
+pub fn generate_mock_interview_questions(snapshot: &ApplicationSnapshotSummary) -> Vec<String> {
+    vec![
+        format!(
+            "Walk through the architecture choices behind your work relevant to {} at {} (snapshot {}).",
+            snapshot.title, snapshot.company, snapshot.snapshot_id
+        ),
+        format!(
+            "What trade-offs or failure modes would you highlight first for the {} team?",
+            snapshot.company
+        ),
+        format!(
+            "Verify consistency against pinned résumé SHA-256 {} before answering deep technical follow-ups.",
+            &snapshot.resume_sha256[..snapshot.resume_sha256.len().min(12)]
+        ),
+    ]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CareerFunnelMetrics {
+    pub total_applications: usize,
+    pub by_state: BTreeMap<String, usize>,
+    pub submitted_count: usize,
+    pub response_count: usize,
+    pub response_rate_bp: u32,
+}
+
+/// Aggregates funnel counts with exact denominators (`JOB-09`).
+pub fn compute_career_funnel(snapshots: &[ApplicationSnapshotSummary]) -> CareerFunnelMetrics {
+    let mut by_state: BTreeMap<String, usize> = BTreeMap::new();
+    let mut submitted_count = 0usize;
+    let mut response_count = 0usize;
+
+    for snap in snapshots {
+        *by_state.entry(snap.submission_state.clone()).or_insert(0) += 1;
+        if matches!(
+            snap.submission_state.as_str(),
+            "submitted" | "interview" | "rejected" | "offer"
+        ) {
+            submitted_count += 1;
+        }
+        if matches!(snap.submission_state.as_str(), "interview" | "rejected" | "offer") {
+            response_count += 1;
+        }
+    }
+
+    let response_rate_bp = if submitted_count == 0 {
+        0
+    } else {
+        ((response_count as u64 * 10_000) / submitted_count as u64) as u32
+    };
+
+    CareerFunnelMetrics {
+        total_applications: snapshots.len(),
+        by_state,
+        submitted_count,
+        response_count,
+        response_rate_bp,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobOfferInput {
+    pub offer_id: String,
+    pub company: String,
+    pub base_salary_usd: u64,
+    pub equity_annual_usd: Option<u64>,
+    pub remote_policy: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfferComparisonRow {
+    pub offer_id: String,
+    pub company: String,
+    pub known_annual_comp_usd: u64,
+    pub missing_terms: Vec<String>,
+}
+
+/// Compares offers while explicitly reporting missing/unconfirmed terms (`JOB-10`).
+pub fn compare_job_offers(offers: &[JobOfferInput]) -> Vec<OfferComparisonRow> {
+    let mut rows: Vec<OfferComparisonRow> = offers
+        .iter()
+        .map(|o| {
+            let mut missing_terms = Vec::new();
+            if o.equity_annual_usd.is_none() {
+                missing_terms.push("equity_annual_usd".to_string());
+            }
+            if o.remote_policy.is_none() {
+                missing_terms.push("remote_policy".to_string());
+            }
+            OfferComparisonRow {
+                offer_id: o.offer_id.clone(),
+                company: o.company.clone(),
+                known_annual_comp_usd: o.base_salary_usd.saturating_add(o.equity_annual_usd.unwrap_or(0)),
+                missing_terms,
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        b.known_annual_comp_usd
+            .cmp(&a.known_annual_comp_usd)
+            .then_with(|| a.offer_id.cmp(&b.offer_id))
+    });
+    rows
 }

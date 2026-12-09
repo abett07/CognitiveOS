@@ -1,18 +1,38 @@
-# CognitiveOS Repository Napkin (Verified Local Lessons)
+# CognitiveOS v3 Repository Napkin (§13.1)
 
-Keep concise, empirically verified repository lessons here (§13.1). Retire stale entries.
+Reusable, confirmed repository lessons across **Antigravity** and **Codex**. Update only after reproducing and verifying a fix; retire entries once superseded.
 
-1. **Ubuntu 26.04.1 `kdump-tools` / `cups` Purge Hazard (`2026-12-08`):**
-   - *Symptom:* Running `apt-get -s remove --purge kdump-tools` on Ubuntu 26.04.1 LTS marks `initramfs-tools-core`, `initramfs-tools-bin`, `busybox-initramfs`, and `klibc-utils` as auto-removable; purging `cups` installs `legacy-printer-app`.
-   - *Rule:* Never blind-purge system daemon packages during debloating. Disable unneeded units via `systemctl disable --now` (or `apt-mark manual initramfs-tools-core busybox-initramfs` first) and simulate `apt-get -s autoremove` separately.
+1. **Bonsai-2 / Qwen Reasoning Template (`crates/inference/src/lib.rs`)**
+   - *Symptom:* `llama-server` returns empty `/choices/0/message/content` while spending all `max_tokens` in `reasoning_content` (`EOF while parsing JSON`).
+   - *Cause:* Default chat template enters `<think>` mode unless explicitly suppressed.
+   - *Check & Scope:* Keep `"chat_template_kwargs": { "enable_thinking": false }` and strict `"response_format": { "type": "json_schema", ... }` in `LocalHttpLlamaBackend`.
 
-2. **Secondary NVMe (`nvme0n1p1` `/run/media/gypsy/Data`) Is `ntfs` (`2026-12-08`):**
-   - *Symptom:* Samsung 980 PRO 477 GiB partition is formatted `ntfs`, whereas `/` (`nvme1n1p2`, 207 GiB free) is `ext4`.
-   - *Rule:* Never place SQLite WAL databases, tool sandboxes, or atomic hardlink/rename staging directories on `ntfs`. Enforce POSIX filesystem / same-mount staging under ext4 paths.
+2. **Bonsai 2.5 Hybrid Gated Delta Net vs `#218` CUDA Binary (`docs/reports/benchmarks-and-limitations.md`)**
+   - *Symptom:* `sudoingX` `bonsai2-small-gpu-...-285542d` ran `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf` at `4.12 tok/s` (vs `15.97 tok/s` baseline on `/home/gypsy/Bonsai-demo/bin/cuda/llama-server`).
+   - *Cause:* `resolve_fused_ops: layer 0 is assigned to device CPU` for Gated Delta Net on that build.
+   - *Check & Scope:* Always inspect `journalctl` for CPU layer fallbacks before switching `llama-server` binaries.
 
-3. **PrismML Bonsai 2 Format Matrix (`2026-12-08`):**
-   - *Rule:* Official group-64 `Q2_0` (type 42) + Hadamard transforms work in mainline `llama.cpp >= b11556`; `PTQ1_0` and `PQ2_0` (type 142) require `PrismML-Eng/llama.cpp` (`prism-b12220-41c86f7+`). `Ternary-Bonsai-2.5-27B-PTQ1_0.gguf` (`5.58 GiB` packed) exceeds 100% GPU residency on the 6141 MiB RTX 4050 Mobile once CUDA context and KV cache are allocated; use `Ternary-Bonsai-2-9B` (`1.86 GiB` `PTQ1_0` / `2.38 GiB` `Q2_0`) or `Bonsai-8B-Q1_0` (`1.08 GiB`) as primary full-GPU System 2 candidates.
+3. **POSIX `sh` Heredoc + Pipe Collision (`scripts/*.sh`)**
+   - *Symptom:* `printf '%s\n' "$SECRET" | python3 - <<'PY'` feeds empty `sys.stdin` to Python.
+   - *Cause:* `<<'PY'` overrides `stdin`, discarding the left side of the pipe.
+   - *Check & Scope:* Pass secrets via `export` environment variables into `python3 - <<'PY'`, never print secrets to stdout/logs.
 
-4. **Pi 4B Confirmed `Debian 13.6 (glibc 2.41)` + `mmcblk0` MicroSD + Cortex-A72 ARMv8.0-A (`2026-12-08`):**
-   - *Observed:* Target Pi (`pi@raspberrypi`) runs Debian 13.6 (`glibc 2.41`, kernel `6.18.39+rpt-rpi-v8`), Cortex-A72 (`fp asimd crc32` — NO `dotprod`/`i8mm`), `7.4 GiB` free RAM, `2G zram0`, and `59.5G mmcblk0` microSD (`throttled=0x0`, `35.0°C`).
-   - *Rules:* (a) Ubuntu 26.04.1 workstation has `glibc 2.43`, so cross-compiled Pi binaries must either link statically (`aarch64-unknown-linux-musl`) or avoid `>2.41` glibc symbols; (b) when compiling native ARM inference kernels (`llama.cpp`/`bitnet.cpp`) for Pi 4B, target `-mcpu=cortex-a72` (do not emit ARMv8.2 `dotprod` instructions); (c) minimize microSD write amplification.
+4. **Remote `ssh` + `pkill -f` Self-Termination (`scripts/*.sh`)**
+   - *Symptom:* `ssh pi@raspberrypi "pkill -f '/path/cognitive-controller'"` exits with `255` immediately.
+   - *Cause:* `pkill -f` matches its own `sh -c` SSH shell command line.
+   - *Check & Scope:* Use exact PID files verified via `/proc/$pid/exe` or `systemctl --user` units instead of `pkill -f`.
+
+5. **Secondary NVMe Filesystem Hazard (`docs/hardware-inventory.md`)**
+   - *Symptom:* SQLite WAL `-wal`/`-shm` and atomic durability invariants fail or risk corruption if placed on `/run/media/gypsy/Data`.
+   - *Cause:* Secondary NVMe is formatted `NTFS`.
+   - *Check & Scope:* Keep all controller DBs, backups, and worker artifact staging strictly on `ext4` (`findmnt -T ... -no FSTYPE == ext4`).
+
+6. **Offline `cargo metadata` Platform Cache (`scripts/generate-sbom.py`)**
+   - *Symptom:* `cargo metadata --offline` errors trying to resolve Windows crates (`anstyle-wincon`).
+   - *Cause:* Local Cargo cache only contains Linux target dependencies.
+   - *Check & Scope:* Pass `--filter-platform x86_64-unknown-linux-gnu` for offline SBOM generation.
+
+7. **Schema Upgrade Test Guard (`crates/memory/src/dag.rs`)**
+   - *Symptom:* Older upgrade tests (`DurableStore::open_up_to_version(&db, 2)`) fail if `claim_next_task` unconditionally queries newer migration tables (e.g. `revoked_workers` from v7).
+   - *Cause:* Partial-version stores do not yet contain later tables.
+   - *Check & Scope:* Guard newer-table lookups inside `claim_next_task` with `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=...)`.

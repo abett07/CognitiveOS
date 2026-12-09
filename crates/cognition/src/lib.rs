@@ -1,11 +1,16 @@
 //! Deterministic System 0 scheduling for the local classification workflow.
 
 pub mod dag;
+pub mod depth;
 pub mod safety;
 pub mod workflow;
 pub use dag::{
     preview_plan, validate_dag, GoalNodeSpec, GoalNodeStatus, GoalNodeView, GoalPlanSpec,
     GoalPlanView, PlanPreview,
+};
+pub use depth::{
+    detect_goal_conflicts, detect_knowledge_gaps, GoalConflict, KnowledgeGapReport,
+    ScheduledGoalItem,
 };
 pub use safety::{
     check_clock_health, evaluate_admission, gate_durable_fact_promotion, AdmissionDecision,

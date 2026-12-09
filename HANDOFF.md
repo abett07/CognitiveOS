@@ -4,6 +4,16 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Latest verified phase — T-037, T-038 & T-039 (Increment D Complete! + §13.1 Napkin)
+
+- **§13.1 Repository Napkin (`.claude/napkin.md`):** Seeded with 7 confirmed repository lessons covering Bonsai-2 thinking-mode suppression, `#218` CUDA layer-0 CPU fallback, POSIX heredoc+pipe collision, `ssh pkill -f`, NTFS WAL exclusion, offline SBOM `--filter-platform`, and pre-v7 upgrade `sqlite_master` guards.
+- **`T-037` Executive Depth (`COG-03/05/06/07/09/10/15`):** Added `crates/cognition/src/depth.rs` (`detect_goal_conflicts`, `detect_knowledge_gaps`), migration `0011_increment_d_intelligence.sql`, and `crates/memory/src/intelligence_d.rs` (temporal as-of facts, belief revision stale flags, quiet/stale/budget/dismissed suggestion inhibition, and append-only decision journal).
+- **`T-038` Memory & Knowledge Graph Depth (`MEM-01/05/06/10/13`):** Added temporal entity relation queries, reversible alias merge/undo, scoped memory timeline, portable JSON export + idempotent reimport, and explained FTS5 retrieval.
+- **`T-039` Research, Projects, Reviews & Career Analytics (`RES-01..04`, `PERS-11/13`, `JOB-07/09/10`):** Added `crates/memory/src/research_and_projects.rs` (research source SHA-256 change diffs, 30-day freshness warning, citation-grounded reports, project boards, period reviews) and `generate_mock_interview_questions`, `compute_career_funnel`, `compare_job_offers` (`crates/career/src/extensions.rs`).
+- **Verification (`[Host: Ubuntu 26.04.1 Workstation]`):**
+  - `cargo test --workspace --offline`: **exit 0 (`68 passed; 0 failed`, 0 warnings)** including `increment_d_intelligence_depth` (`3 passed`).
+  - `cargo check --workspace --all-targets --offline` & `git diff --check`: **exit 0**.
+
 ## Latest verified phase — T-034, T-035 & T-036 (Increment C Complete!)
 
 - **`T-034` Durable Versioned Workflows & Human Takeover (`AUT-01/02/05/06/07`, `AGT-10`):**
@@ -190,9 +200,9 @@ All executed on `[Host: Ubuntu 26.04.1 Workstation]` after final edits:
 - **Branch / last commit:** `main` @ `e23fcf1`; current `T-007` fix + `T-012`/`T-013`/`T-014` work is in the working tree awaiting owner review/commit or next slice.
 - **Running jobs:** `0` background tasks; `0` running `llama-server`, `cargo`, `cognitive-*`, or `cogctl` processes.
 - **Next unblocked / owner-gated steps:**
-  1. **Increment D — Personal Intelligence Depth (`T-037+`)**: Temporal/associative memory & retrieval explanation (`MEM-01/02/05/06/10/13`), goal conflict resolution & decision journal (`COG-03..10,15`), citation-grounded research & weekly reviews (`RES-01..06`, `PERS-11/13`), and career analytics/offer comparison (`JOB-07..10`).
+  1. **Increment E — Optional Multimodal & Extended Integrations (P2/P3):** Voice/vision/OCR/document pipelines (`MM-01..10`), mobile PWA, visual workflow editor, and extra connectors when owner opts in.
   2. **Phase 12 Soak & Optional 9B Benchmark**: Periodic `sh scripts/collect-pi-soak-sample.sh` runs + `sh scripts/run-phase11-9b-benchmark.sh` when port-8080 27B VRAM is freed.
 - **Next command on takeover:**
-  `cd /home/gypsy/Documents/Projects/CognitiveOS && git status --short --branch && cargo test --workspace --offline` -> expect **65 passed; 0 failed**.
+  `cd /home/gypsy/Documents/Projects/CognitiveOS && git status --short --branch && cargo test --workspace --offline` -> expect **68 passed; 0 failed**.
 - **Pending owner decisions:**
   1. **Optional Phase 7/11:** Install `chromium` if full headless CDP browser execution (`chromiumoxide`) is desired beyond the local HTTP HTML/multipart harness; optionally test `Ternary-Bonsai-2-9B` (`Q2_0`/`PTQ1_0`) on RTX 4050 (`1181 MiB` used by 4B leaves `>4.5 GiB` free VRAM!).
