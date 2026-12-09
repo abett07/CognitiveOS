@@ -2,9 +2,10 @@
 
 use std::collections::BTreeSet;
 
+use cognitive_contracts::ContractError;
 use serde::{Deserialize, Serialize};
 
-use crate::{evaluate_fit, CandidateProfile, JobPosting};
+use crate::{evaluate_fit, ApplicationSnapshotSummary, CandidateProfile, JobPosting};
 
 /// Deduplicates and filters job listings by required keywords (`JOB-01`).
 pub fn discover_and_filter_jobs(
@@ -117,4 +118,107 @@ pub fn draft_evidence_linked_cover_letter(
         body,
         evidence_refs,
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorrespondenceMessage {
+    pub message_id: String,
+    pub from_domain: String,
+    pub subject: String,
+    pub body: String,
+    pub received_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorrespondenceMatch {
+    pub message_id: String,
+    pub matched_snapshot_id: Option<String>,
+    pub classification: String,
+    pub ambiguous: bool,
+    pub candidate_snapshot_ids: Vec<String>,
+}
+
+/// Matches application correspondence against saved `ApplicationSnapshotSummary` rows (`JOB-05`).
+/// Marks `ambiguous = true` and omits `matched_snapshot_id` when multiple candidates match.
+pub fn reconcile_application_correspondence(
+    msg: &CorrespondenceMessage,
+    snapshots: &[ApplicationSnapshotSummary],
+) -> CorrespondenceMatch {
+    let lower_text = format!(
+        "{} {}",
+        msg.subject.to_ascii_lowercase(),
+        msg.body.to_ascii_lowercase()
+    );
+    let classification = if lower_text.contains("interview") || lower_text.contains("screen") {
+        "interview"
+    } else if lower_text.contains("unfortunately") || lower_text.contains("rejected") {
+        "rejection"
+    } else if lower_text.contains("received") || lower_text.contains("confirmation") {
+        "confirmation"
+    } else {
+        "other"
+    }
+    .to_string();
+
+    let candidates: Vec<String> = snapshots
+        .iter()
+        .filter(|s| lower_text.contains(&s.company.to_ascii_lowercase()))
+        .map(|s| s.snapshot_id.clone())
+        .collect();
+
+    let ambiguous = candidates.len() > 1;
+    let matched_snapshot_id = if candidates.len() == 1 {
+        Some(candidates[0].clone())
+    } else {
+        None
+    };
+
+    CorrespondenceMatch {
+        message_id: msg.message_id.clone(),
+        matched_snapshot_id,
+        classification,
+        ambiguous,
+        candidate_snapshot_ids: candidates,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowupDraft {
+    pub snapshot_id: String,
+    pub company: String,
+    pub status: String,
+    pub body: String,
+}
+
+/// Generates a `draft`-only polite follow-up (`JOB-06`), refusing too-early (`< 7 days`) or
+/// excessive (`>= 2 prior follow-ups`) outreach.
+pub fn draft_application_followup(
+    snapshot: &ApplicationSnapshotSummary,
+    days_since_update: u32,
+    prior_followups: u32,
+) -> Result<FollowupDraft, ContractError> {
+    if days_since_update < 7 {
+        return Err(ContractError::PolicyDenied {
+            reason: format!(
+                "follow-up deferred: only {days_since_update} day(s) since last update (minimum 7)"
+            ),
+        });
+    }
+    if prior_followups >= 2 {
+        return Err(ContractError::PolicyDenied {
+            reason: format!(
+                "follow-up cap reached ({prior_followups}/2 prior follow-ups sent); avoiding unwanted contact"
+            ),
+        });
+    }
+    Ok(FollowupDraft {
+        snapshot_id: snapshot.snapshot_id.clone(),
+        company: snapshot.company.clone(),
+        status: "draft".to_string(),
+        body: format!(
+            "Hello {} Recruiting Team,\n\nI am checking in regarding my {} application (ref: {}). \
+             Please let me know if any additional materials would be helpful.\n\nBest regards",
+            snapshot.company, snapshot.title, snapshot.snapshot_id
+        ),
+    })
 }

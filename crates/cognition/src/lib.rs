@@ -2,6 +2,7 @@
 
 pub mod dag;
 pub mod safety;
+pub mod workflow;
 pub use dag::{
     preview_plan, validate_dag, GoalNodeSpec, GoalNodeStatus, GoalNodeView, GoalPlanSpec,
     GoalPlanView, PlanPreview,
@@ -9,6 +10,11 @@ pub use dag::{
 pub use safety::{
     check_clock_health, evaluate_admission, gate_durable_fact_promotion, AdmissionDecision,
     ClaimProposal, ClockHealthStatus, EpistemicStatus, ResourceSnapshot,
+};
+pub use workflow::{
+    dry_run_workflow, export_workflow_template, import_workflow_template,
+    validate_workflow_definition, ConditionRule, WorkflowDefinition, WorkflowDryRunReport,
+    WorkflowStep,
 };
 
 use cognitive_contracts::ContractError;

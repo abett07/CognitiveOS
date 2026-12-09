@@ -4,6 +4,18 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Latest verified phase — T-034, T-035 & T-036 (Increment C Complete!)
+
+- **`T-034` Durable Versioned Workflows & Human Takeover (`AUT-01/02/05/06/07`, `AGT-10`):**
+  - Added migration `0010_increment_c_automation_and_skills.sql`, `crates/cognition/src/workflow.rs` (Kahn DAG validation, deterministic conditional dry-run, `1..=32` loop cap, template export/import), and `crates/memory/src/automation.rs`: disabled-by-default import, fixture promotion gate, `(workflow_id, trigger_event_id)` run dedup across restarts, human pause/resume, ambiguous run blocking, and safe rollback without effect replay.
+- **`T-035` Bounded Subtask Delegation, Shared Task Workspace & Compensation (`AGT-02/04/09`):**
+  - Added `delegate_subtask` blocking extra authority actions or exceeding parent token limits, `link_task_workspace_artifact` / `list_task_workspace_links` with scope filtering, and `register_compensation` / `execute_compensation` blocking irreversible external undo while requiring fresh approval for reversible steps.
+- **`T-036` Correspondence Reconciliation, Follow-Up Caps & Skill Governance (`JOB-05/06`, `LRN-02/04`):**
+  - Added `reconcile_application_correspondence` & cadence-capped `draft_application_followup` (`crates/career/src/extensions.rs`) plus `register_skill_version` / `record_skill_regression` / `promote_skill_version` blocking unsafe skill activation.
+- **Verification (`[Host: Ubuntu 26.04.1 Workstation]`):**
+  - `cargo test --workspace --offline`: **exit 0 (`65 passed; 0 failed`, 0 warnings)** including `increment_c_automation_and_skills` (`3 passed`).
+  - `cargo check --workspace --all-targets --offline` & `git diff --check`: **exit 0**.
+
 ## Latest verified parallel batch — T-031, T-032 & T-033 (Increment B Complete!)
 
 - **`T-031` Incremental Connector Sync, Synthetic Email/Calendar & Notification Center (`INT-02`, `PERS-01`, `PERS-02`, `PERS-12`):**
@@ -178,9 +190,9 @@ All executed on `[Host: Ubuntu 26.04.1 Workstation]` after final edits:
 - **Branch / last commit:** `main` @ `e23fcf1`; current `T-007` fix + `T-012`/`T-013`/`T-014` work is in the working tree awaiting owner review/commit or next slice.
 - **Running jobs:** `0` background tasks; `0` running `llama-server`, `cargo`, `cognitive-*`, or `cogctl` processes.
 - **Next unblocked / owner-gated steps:**
-  1. **Increment C — Durable Automation (`T-034+`)**: Versioned trigger-condition-action workflows with dry-run activation & rollback (`AUT-01/02/05/06/07`), structured delegation & compensation/undo (`AGT-02/04/09/10`), and skill registry + regression gating (`LRN-02/04`).
+  1. **Increment D — Personal Intelligence Depth (`T-037+`)**: Temporal/associative memory & retrieval explanation (`MEM-01/02/05/06/10/13`), goal conflict resolution & decision journal (`COG-03..10,15`), citation-grounded research & weekly reviews (`RES-01..06`, `PERS-11/13`), and career analytics/offer comparison (`JOB-07..10`).
   2. **Phase 12 Soak & Optional 9B Benchmark**: Periodic `sh scripts/collect-pi-soak-sample.sh` runs + `sh scripts/run-phase11-9b-benchmark.sh` when port-8080 27B VRAM is freed.
 - **Next command on takeover:**
-  `cd /home/gypsy/Documents/Projects/CognitiveOS && git status --short --branch && cargo test --workspace --offline` -> expect **62 passed; 0 failed**.
+  `cd /home/gypsy/Documents/Projects/CognitiveOS && git status --short --branch && cargo test --workspace --offline` -> expect **65 passed; 0 failed**.
 - **Pending owner decisions:**
   1. **Optional Phase 7/11:** Install `chromium` if full headless CDP browser execution (`chromiumoxide`) is desired beyond the local HTTP HTML/multipart harness; optionally test `Ternary-Bonsai-2-9B` (`Q2_0`/`PTQ1_0`) on RTX 4050 (`1181 MiB` used by 4B leaves `>4.5 GiB` free VRAM!).

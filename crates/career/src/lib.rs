@@ -12,7 +12,9 @@ pub mod extensions;
 pub mod html_ats;
 pub mod mock_ats;
 pub use extensions::{
-    discover_and_filter_jobs, draft_evidence_linked_cover_letter, CoverLetterDraft,
+    discover_and_filter_jobs, draft_application_followup, draft_evidence_linked_cover_letter,
+    reconcile_application_correspondence, CorrespondenceMatch, CorrespondenceMessage,
+    CoverLetterDraft, FollowupDraft,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
