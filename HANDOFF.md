@@ -4,6 +4,15 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## `WM6` + `WM8`: Empirical Prediction, Counterfactual Replay & Compositional Intelligence — T-115..T-117 (2026-12-09)
+
+- **Kernel (`crates/cognition/src/world_intelligence.rs`):**
+  - **WM6 Predictive & Counterfactual:** `predict_task_outcome` refuses to fabricate probabilities for `n < 3`, reports empirical rate + 95% uncertainty half-width for `n >= 3`, and enforces `authorizes_action = false`. `evaluate_predictions_against_outcomes` computes Brier score & latency MAE. `evaluate_counterfactual_replay` evaluates alternative strategies on recorded traces with `simulated_only = true` and `0` external side effects.
+  - **WM8 Compositional Intelligence:** `validate_and_compose_skills` validates typed I/O edges (`up.output_type == down.input_type`), enforces permission ceilings, rejects cycles via Kahn's topological sort, enforces parent-child token & wall-clock budgets, and computes an exact SHA-256 composition digest; `simulate_composed_workflow` performs zero-side-effect dry-run feasibility checks.
+- **Verification:** `just test-metacognition` (`14/14` pass including `tests/wm6_wm8_predictive_counterfactual_composition.rs` `2/2`), `just check && just test-all` PASS. Live Pi 4B (schema v13) and all workstation services remain `active` and untouched pending 24h soak completion (`2026-12-10 03:10 CST`).
+
+---
+
 ## `WM3` + `WM5`: Dynamic Temporal World Model, Cognitive Grounding & Bounded Causal Reasoning — T-111..T-114 (2026-12-09)
 
 - **Schema v15 & Store (`migrations/0015_world_model_and_causal.sql`, `crates/memory/src/world_model_wm3.rs`):**

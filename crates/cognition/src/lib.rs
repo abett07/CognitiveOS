@@ -6,6 +6,13 @@ pub mod extensions_e;
 pub mod metacognition;
 pub mod safety;
 pub mod workflow;
+pub mod world_intelligence;
+pub use world_intelligence::{
+    evaluate_counterfactual_replay, evaluate_predictions_against_outcomes, predict_task_outcome,
+    simulate_composed_workflow, validate_and_compose_skills, ComposableSkillSpec,
+    ComposedWorkflow, CounterfactualComparison, HistoricalObservation, PredictionScorecard,
+    TaskPrediction, WorkflowSimulationReport,
+};
 pub use metacognition::{
     assess_answerability, assess_task, evaluate_deterministic_arithmetic,
     evaluate_expected_value_of_computation, evaluate_revision, run_evidence_driven_correction,
