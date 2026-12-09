@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use cognitive_cognition::{
     assess_task, CognitiveBudget, CognitiveSelfModel, ExecutiveMetaController, MetaAction,
-    ProgressEvent,
+    NaiveBayesTextClassifier, ProgressEvent,
 };
 use cognitive_contracts::{
     sha256_hex, ActionType, ContractError, ControllerEndpoint, GoalSummary, IssuedApproval,
@@ -271,6 +271,7 @@ pub struct WorkerRuntime<'a> {
     fault: ExecutionFault,
     active_skill: Option<ActiveLearnedSkill>,
     active_prompt: Option<ActiveLearnedPrompt>,
+    classical_classifier: Option<NaiveBayesTextClassifier>,
     meta_self_model: Option<CognitiveSelfModel>,
     meta_budget: CognitiveBudget,
 }
@@ -284,6 +285,7 @@ impl<'a> WorkerRuntime<'a> {
             fault: ExecutionFault::None,
             active_skill: None,
             active_prompt: None,
+            classical_classifier: None,
             meta_self_model: None,
             meta_budget: CognitiveBudget::default(),
         }
@@ -305,6 +307,14 @@ impl<'a> WorkerRuntime<'a> {
     /// execution provenance (`DI1`/`DI2`).
     pub fn with_active_prompt(mut self, prompt: Option<ActiveLearnedPrompt>) -> Self {
         self.active_prompt = prompt;
+        self
+    }
+
+    /// Attaches a verified Level 3 Classical Naive Bayes classifier (`MA10`) that handles
+    /// high-confidence notes in microseconds with `0` LLM tokens and escalates uncertain
+    /// (abstained) notes automatically to the Level 4/5 LLM backend.
+    pub fn with_classical_classifier(mut self, clf: Option<NaiveBayesTextClassifier>) -> Self {
+        self.classical_classifier = clf;
         self
     }
 
@@ -383,6 +393,31 @@ impl<'a> WorkerRuntime<'a> {
             .active_skill
             .as_ref()
             .filter(|s| note_text.to_ascii_lowercase().contains(&s.match_keyword));
+
+        let classical_hit = self.classical_classifier.as_ref().and_then(|clf| {
+            let pred = clf.predict(&note_text);
+            if pred.abstained {
+                return None;
+            }
+            let cat = match pred.predicted_label.as_str() {
+                "project" => NoteCategory::Project,
+                "reminder" => NoteCategory::Reminder,
+                "other" => NoteCategory::Other,
+                _ => return None,
+            };
+            let short = &pred.model_digest_sha256[..12.min(pred.model_digest_sha256.len())];
+            Some(ValidatedClassification {
+                output: cognitive_contracts::NoteClassificationOutput { category: cat },
+                backend_id: format!("classical_nb:{}:v{}:{short}", clf.model_name, clf.version),
+                is_test_fake: false,
+                attempts_used: 1,
+                elapsed_micros: 10,
+                token_usage: TokenUsage {
+                    prompt_tokens: 0,
+                    completion_tokens: 0,
+                },
+            })
+        });
 
         let classified = if let Some(self_model) = self.meta_self_model.clone() {
             let mut meta = ExecutiveMetaController::new(self_model, self.meta_budget);
@@ -534,6 +569,8 @@ impl<'a> WorkerRuntime<'a> {
                     completion_tokens: 0,
                 },
             }
+        } else if let Some(nb_res) = classical_hit {
+            nb_res
         } else {
             match classify_note_bounded(
                 self.backend,

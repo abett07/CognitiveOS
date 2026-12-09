@@ -117,6 +117,9 @@ drill-v15-migration:
 bench-ma4-classical:
     cargo run --release --offline --example bench_ma4_classical_vs_llm
 
+bench-ma10-hybrid:
+    cargo run --release --offline --example bench_ma10_hybrid_40
+
 # Controlled performance benchmarks (inference table + real Chromium 158 UI benchmark)
 bench: bench-inference bench-ui
 

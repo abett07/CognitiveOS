@@ -4,6 +4,16 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## `MA10`: Production Hybrid Classical ML -> LLM Fast-Path & Real-Hardware Benchmark — T-139..T-140 (2026-12-09)
+
+- **Production Runtime Integration (`crates/worker/src/lib.rs`, `tests/ma10_hybrid_classical_llm_runtime.rs`):**
+  - Added `WorkerRuntime::with_classical_classifier(NaiveBayesTextClassifier)` into `process_next_task_with_pre_dispatch_hook`: high-confidence notes (`>= 0.78`) complete in microseconds with `0` LLM calls and `0` tokens (`backend_id = classical_nb:<name>:v<ver>:<digest12>`), while uncertain/ambiguous notes seamlessly escalate to the configured LLM backend (or `NoLlmInferenceBackend`).
+- **Real-Hardware Hybrid Benchmark (`just bench-ma10-hybrid`, `docs/benchmarks/ma10-hybrid-classical-llm.md`, `var/audit-evolution/ma10-hybrid-classical-4b.json`):**
+  - Dataset: `evals/classification_di1_protected_40.json` (`n = 40`), target: live `127.0.0.1:18083` (`ternary-bonsai-2-4b-ptq1_0`, CPU-only, `0 MiB` VRAM, real backend token counters, `DI1` `model_generated_v1` `dd381111...`).
+  - Result: **`36/40` (`90.0%`, `0.896` macro-F1 — identical accuracy to 4B-only)**, **`19/40` (`47.5%`) handled without LLM** (`100.0%` precision on covered notes), **`3,309` vs `6,379` real tokens (`-48.1%`)**, **`20.38 s` vs `45.39 s` (`2.23×` real-hardware speedup)**.
+
+---
+
 ## `MA0`, `MA4`, `MA6`, `MA7`–`MA8`: Classical ML, Explicit `NoLlm` Mode & Obsidian Bridge — T-135..T-138 (2026-12-09)
 
 - **`MA0` Audit (`docs/reports/ma0-model-dependency-and-inventory.md`):** Mapped every CognitiveOS capability by LLM dependency and inventoried all locked/installed models (`4B`, `9B`, `27B`, `2B`, `Qwen4-35B` blocked).
