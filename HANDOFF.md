@@ -4,6 +4,21 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Phases E5 + E6: Self-Healing Fault Clustering & Isolated Controlled Source Self-Rewrite — T-075..T-076 (2026-12-09)
+
+- **Acceptance ID / source requirement:** Phases E5 + E6 (`EVO-T19`, `T20`, `T21`, `T22`, `T23`, `T24`, §8.1–8.6).
+- **Actual revision, branch, host and changed files:** `main` (based on `25fe8b4`), Ubuntu 26.04.1 Workstation; added `crates/engineering/src/self_rewrite.rs`, `tests/evolution_self_rewrite_e5_e6.rs`; updated `crates/engineering/src/lib.rs`, `justfile`, `scripts/harness.py`.
+- **Implementation:**
+  - **E5 (`cluster_faults_and_diagnose`):** Deterministic fault signature clustering; strictly returns `ReconcileUnknownOutcome` (never auto-retries) when `outcome_class == "unknown_outcome"`, `AuthorizedRecoveryRunbook` for transient service/heartbeat faults, and `ProposeIsolatedSourcePatch` for recurring pure-logic defects (`count >= 2`).
+  - **E6 (`SelfRewritePolicy` + `evaluate_isolated_source_patch`):** Enforces narrow owner allowlist + immutable protected path denylist (`crates/policy/`, `crates/api/`, `crates/engineering/`, `evals/`, `tests/`, `migrations/`, `scripts/`, `.git/`, `Cargo.toml`, `Cargo.lock`, `models.lock`), runs ONLY the trusted evaluator's immutable command (`trusted_eval_cmd`) inside real `bwrap --unshare-net --clearenv`, detects fabricated candidate pass claims (`EVO-T21`), enforces timeout kills (`EVO-T23`), blocks sentinel reads (`EVO-T20`), produces exact SHA-256 diff digests, and leaves the primary baseline repo 100% untouched (`auto_activated = false`).
+- **Commands executed & results (real `bwrap` sandbox / development host):**
+  - `just test-evolution-security` -> exit `0` (`evolution_self_rewrite_e5_e6` + `evolution_learning_e3` + `evolution_dream_e1_e2` PASS).
+  - `just test-all` -> exit `0` (`cargo test --workspace --offline` **91 passed; 0 failed**, `evals/run_eval.py --verify` PASS).
+  - `just verify-release` -> exit `0` (**6/7 gates PASS, 1/7 OPEN**: `pi_24h_soak_and_recovery_drill` at **23 samples**).
+- **Next smallest executable acceptance case:** Phase E7 (controlled staged upgrade & rollback verification `EVO-T29..T31`) or live rollout of schema v13 (`T-067..T-076`) to Pi 4B + workstation when owner approves.
+
+---
+
 ## Phase E3: Versioned Prompt/Skill Learning, Held-Out Eval & Exact-Digest Promotion — T-071..T-074 (2026-12-09)
 
 - **Acceptance ID / source requirement:** Phase E3 (`EVO-T16`, `T18`, `T25`, `T26`, `T27`).

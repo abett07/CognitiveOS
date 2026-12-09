@@ -66,6 +66,10 @@ test-dream:
 test-evolution:
     python3 scripts/harness.py suite evolution
 
+# Evolution isolation, protected-path denial, sentinel & promotion security tests
+test-evolution-security:
+    python3 scripts/harness.py suite evolution-security
+
 # Controlled performance benchmarks (inference table + real Chromium 158 UI benchmark)
 bench: bench-inference bench-ui
 

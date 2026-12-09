@@ -657,6 +657,21 @@ SUITE_COMMANDS: dict[str, list[list[str]]] = {
             "evolution_dream_e1_e2",
             "--test",
             "evolution_learning_e3",
+            "--test",
+            "evolution_self_rewrite_e5_e6",
+        ]
+    ],
+    "evolution-security": [
+        [
+            "cargo",
+            "test",
+            "--offline",
+            "--test",
+            "evolution_self_rewrite_e5_e6",
+            "--test",
+            "evolution_learning_e3",
+            "--test",
+            "evolution_dream_e1_e2",
         ]
     ],
     "all": [

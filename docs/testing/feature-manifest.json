@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "generated_at_utc": "2026-12-09T13:47:32Z",
-  "git_commit": "2c09a13",
+  "generated_at_utc": "2026-12-09T13:51:29Z",
+  "git_commit": "25fe8b4",
   "counts": {
     "api_routes": 77,
     "cli_subcommands": 34,
     "sql_migrations": 13,
-    "integration_test_files": 32,
+    "integration_test_files": 33,
     "connector_modules": 4,
     "subsystems_total": 12,
     "subsystems_verified": 9,
@@ -386,6 +386,7 @@
     "engineering_sandbox.rs",
     "evolution_dream_e1_e2.rs",
     "evolution_learning_e3.rs",
+    "evolution_self_rewrite_e5_e6.rs",
     "goal_budgets.rs",
     "goal_dag_and_replan.rs",
     "harness_e2e_matrix.rs",
