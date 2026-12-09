@@ -953,8 +953,8 @@ fn main() -> Result<()> {
             query,
             max_bytes,
         } => {
-            let raw = std::fs::read_to_string(&file)?;
-            let sections = cognitive_tools::multimodal::parse_bounded_text_document(&raw, max_bytes)?;
+            let sections =
+                cognitive_tools::multimodal::parse_bounded_document_file(&file, max_bytes)?;
             let ans = cognitive_tools::multimodal::answer_from_document_sections(&sections, &query);
             println!(
                 "{}",

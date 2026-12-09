@@ -4,6 +4,15 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## `DI2`+`DI5`, `DI8` Self-Rewrite & `DEF-004` Multimodal Docs — T-126..T-132 (2026-12-09)
+
+- **Slice 1 (`829b1d0`, `DI2` + `DI5`):** Wired `ActiveLearnedPrompt` into `WorkerRuntime::process_next_task` & `LocalHttpLlamaBackend::with_system_prompt`, added SQLite concept persistence (`persist_discovered_concept` / `promote_validated_concept` with source-deletion cascade), and added real 2-step sandboxed durable composed execution (`execute_durable_composed_note_pipeline` with idempotent restart recovery). Verified in `tests/di2_di5_runtime_prompt_concepts_composition.rs`.
+- **Slice 2 (`94a1736`, `DI8`):** Executed real `git worktree` + `bwrap --unshare-net` self-rewrite experiment (`just bench-di8-self-rewrite`, `docs/benchmarks/di8-real-self-rewrite.md`, `var/audit-evolution/di8-self-rewrite.json`) on `evaluate_deterministic_arithmetic("17*24")`. Recorded honest negative result: `4B` CPU echoed the original function (`e3b0c442...`), and `SelfRewritePolicy` returned `verdict = Rejected`, `fabricated_claim_detected = true`, `auto_activated = false` (main repo untouched).
+- **Slice 3 (`DEF-004`):** Implemented pure-Rust, zero-new-dependency bounded PDF (`%PDF-`, `BT..ET` `page N`), DOCX (`word/document.xml`), and XLSX (`xl/sharedStrings.xml` + `sheet*.xml`) extractors in `crates/tools/src/multimodal.rs` with pre-read `max_bytes` checks, ZIP path-traversal denial, and anti-zip-bomb uncompressed limits; wired directly into `cogctl doc-qa` (`crates/cli/src/main.rs`). Verified in `tests/def004_multimodal_docs.rs`.
+- **Live Pi Soak & Services:** `var/pi-soak.jsonl` at **`52` samples** (`12h 49m` elapsed, `33.1°C`, `throttled=0x0`, `7,539 MiB` free RAM, all services `active`), `~11h 11m` remaining to `2026-12-10 03:10 CST`. All 4 workstation services `active`.
+
+---
+
 ## `DI0`–`DI1`: Unified Call-Site Audit & Genuine Model-Generated Prompt Optimization (`27.5% -> 90.0%`) — T-122..T-125 (2026-12-09)
 
 - **`DI0` Audit (`docs/reports/di0-unified-evidence-matrix.md`):** Reconciled all subsystems honestly, separating production-wired runtime paths from test-only kernel functions (`execute_composed_workflow`, `extract_concept_from_experiences`, `evaluate_analogical_transfer`, `predict_task_outcome`).
