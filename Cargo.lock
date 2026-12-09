@@ -337,6 +337,7 @@ name = "cognitive-dashboard"
 version = "0.1.0"
 dependencies = [
  "cognitive-career",
+ "cognitive-cognition",
  "cognitive-contracts",
  "serde_json",
 ]
@@ -413,6 +414,7 @@ version = "0.1.0"
 dependencies = [
  "cognitive-contracts",
  "cognitive-policy",
+ "serde",
  "serde_json",
 ]
 

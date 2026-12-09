@@ -6,5 +6,6 @@ license.workspace = true
 
 [dependencies]
 cognitive-career.workspace = true
+cognitive-cognition.workspace = true
 cognitive-contracts.workspace = true
 serde_json.workspace = true

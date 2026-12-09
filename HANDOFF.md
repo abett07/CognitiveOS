@@ -4,6 +4,18 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Latest verified phase — T-040, T-041 & T-042 (Increment E Complete! All Software Increments A–E Done)
+
+- **`T-040` Opt-In Multimodal Consent & Document/Spreadsheet Intelligence (`MM-01/02/03/05/06/08/09`):**
+  - Added `crates/tools/src/multimodal.rs`: bounded document parser & provenance QA with abstention (`parse_bounded_text_document`, `answer_from_document_sections`), validated Markdown/CSV generators, deterministic fixed-point CSV numeric column stats (`analyze_csv_numeric_column`), and opt-in `VoiceTurnController` (`voice_enabled: false`, `wake_word_enabled: false` defaults; refuses ambient retention/surveillance; safe turn-only interruption).
+- **`T-041` Visual Workflow Renderer & CSP-Hardened Mobile Companion (`AUT-04`, `UI-08`, `UI-11`):**
+  - Added `render_workflow_graph_html` (validates DAG before rendering accessible HTML) and `render_mobile_companion_html` in `crates/dashboard/src/lib.rs`, mounted at `GET /dashboard/mobile` (`crates/api/src/lib.rs`) with `dashboard_security_middleware` + bearer auth.
+- **`T-042` Opt-In Connector Guards, External Client SDK Contract & Shadow Replay (`INT-07/12/13`, `LRN-03`):**
+  - Added `crates/cognition/src/extensions_e.rs` (`evaluate_opt_in_connector_action`, `validate_external_client_contract`, `evaluate_shadow_replay` blocking candidate promotion on regressions with `external_effects_executed=false`).
+- **Verification (`[Host: Ubuntu 26.04.1 Workstation]`):**
+  - `cargo test --workspace --offline`: **exit 0 (`71 passed; 0 failed`, 0 warnings)** including `increment_e_optional_expansions` (`3 passed`).
+  - `cargo check --workspace --all-targets --offline` & `git diff --check`: **exit 0**.
+
 ## Latest verified phase — T-037, T-038 & T-039 (Increment D Complete! + §13.1 Napkin)
 
 - **§13.1 Repository Napkin (`.claude/napkin.md`):** Seeded with 7 confirmed repository lessons covering Bonsai-2 thinking-mode suppression, `#218` CUDA layer-0 CPU fallback, POSIX heredoc+pipe collision, `ssh pkill -f`, NTFS WAL exclusion, offline SBOM `--filter-platform`, and pre-v7 upgrade `sqlite_master` guards.
@@ -199,10 +211,10 @@ All executed on `[Host: Ubuntu 26.04.1 Workstation]` after final edits:
 
 - **Branch / last commit:** `main` @ `e23fcf1`; current `T-007` fix + `T-012`/`T-013`/`T-014` work is in the working tree awaiting owner review/commit or next slice.
 - **Running jobs:** `0` background tasks; `0` running `llama-server`, `cargo`, `cognitive-*`, or `cogctl` processes.
-- **Next unblocked / owner-gated steps:**
-  1. **Increment E — Optional Multimodal & Extended Integrations (P2/P3):** Voice/vision/OCR/document pipelines (`MM-01..10`), mobile PWA, visual workflow editor, and extra connectors when owner opts in.
-  2. **Phase 12 Soak & Optional 9B Benchmark**: Periodic `sh scripts/collect-pi-soak-sample.sh` runs + `sh scripts/run-phase11-9b-benchmark.sh` when port-8080 27B VRAM is freed.
+- **Next unblocked / owner-gated steps (All software increments A–E implemented!):**
+  1. **Phase 11 Benchmark (`sh scripts/run-phase11-9b-benchmark.sh`)**: Run when owner stops port-8080 `bonsai-2.5-27b` to benchmark staged `Ternary-Bonsai-2-9B-PTQ1_0.gguf`.
+  2. **Phase 12 24-Hour Soak (`sh scripts/collect-pi-soak-sample.sh`)**: Periodic telemetry collection across the live active Pi & workstation services.
 - **Next command on takeover:**
-  `cd /home/gypsy/Documents/Projects/CognitiveOS && git status --short --branch && cargo test --workspace --offline` -> expect **68 passed; 0 failed**.
+  `cd /home/gypsy/Documents/Projects/CognitiveOS && git status --short --branch && cargo test --workspace --offline` -> expect **71 passed; 0 failed**.
 - **Pending owner decisions:**
   1. **Optional Phase 7/11:** Install `chromium` if full headless CDP browser execution (`chromiumoxide`) is desired beyond the local HTTP HTML/multipart harness; optionally test `Ternary-Bonsai-2-9B` (`Q2_0`/`PTQ1_0`) on RTX 4050 (`1181 MiB` used by 4B leaves `>4.5 GiB` free VRAM!).

@@ -1,5 +1,12 @@
 //! Sandboxed deterministic local tools, atomic same-FS publication, and artifact verification (§8.1, §11).
 
+pub mod multimodal;
+pub use multimodal::{
+    analyze_csv_numeric_column, answer_from_document_sections, generate_validated_csv,
+    generate_validated_markdown_report, parse_bounded_text_document, DocumentAnswer,
+    DocumentSection, MediaConsentConfig, SpreadsheetColumnStats, VoiceTurnController,
+};
+
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};

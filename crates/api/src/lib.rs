@@ -31,7 +31,9 @@ use cognitive_contracts::{
     sha256_hex, ContractError, ControllerEndpoint, ControllerHost, GoalSummary, IssuedApproval,
     LeasedTask, ProposedAction, SubmitGoalRequest, VerifiedEffectEvidence,
 };
-use cognitive_dashboard::{render_dashboard_html, DashboardModel};
+use cognitive_dashboard::{
+    render_dashboard_html, render_mobile_companion_html, DashboardModel,
+};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
@@ -588,6 +590,7 @@ fn clock_or_system_ms(opt: Option<i64>) -> i64 {
 pub fn build_authenticated_router(state: ApiServerState) -> Router {
     let dashboard_routes = Router::new()
         .route("/dashboard", get(handle_dashboard))
+        .route("/dashboard/mobile", get(handle_dashboard_mobile))
         .route("/dashboard/review/decide", post(handle_dashboard_review_decide))
         .route("/dashboard/career/mock/decide", post(handle_dashboard_mock_decide))
         .route("/dashboard/career/followup", post(handle_dashboard_followup))
@@ -681,6 +684,40 @@ async fn handle_dashboard(
     let tz = q.tz.as_deref().unwrap_or("America/Chicago");
     let ctl = state.controller.lock().expect("controller mutex");
     render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, q.notice.as_deref(), None)
+}
+
+async fn handle_dashboard_mobile(
+    State(state): State<ApiServerState>,
+    Query(q): Query<ClockQuery>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(q.now_ms);
+    let tz = q.tz.as_deref().unwrap_or("America/Chicago");
+    let ctl = state.controller.lock().expect("controller mutex");
+    let health = ctl.health_snapshot(now_ms).map_err(map_error_response)?;
+    let today = ctl
+        .build_today_view(tz, now_ms)
+        .map_err(map_error_response)?;
+    let inbox = ctl.list_inbox_items().map_err(map_error_response)?;
+    let review = ctl
+        .build_needs_review_view(now_ms)
+        .map_err(map_error_response)?;
+    let career_snapshots = ctl
+        .list_application_snapshots()
+        .map_err(map_error_response)?;
+    let mock_applications = ctl
+        .list_mock_applications()
+        .map_err(map_error_response)?;
+
+    Ok(Html(render_mobile_companion_html(&DashboardModel {
+        health: &health,
+        today: &today,
+        inbox: &inbox,
+        review: &review,
+        career_snapshots: &career_snapshots,
+        mock_applications: &mock_applications,
+        status_announcement: q.notice.as_deref(),
+        focus_row_id: None,
+    })))
 }
 
 async fn handle_dashboard_review_decide(

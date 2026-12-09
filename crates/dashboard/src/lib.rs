@@ -405,3 +405,66 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
     html.push_str("</body>\n</html>\n");
     html
 }
+
+/// Validates and renders a visual workflow graph (`AUT-04`) using accessibility markup (`UI-11`).
+/// Rejects cyclic or invalid workflow definitions before rendering.
+pub fn render_workflow_graph_html(
+    def: &cognitive_cognition::WorkflowDefinition,
+) -> Result<String, cognitive_contracts::ContractError> {
+    let order = cognitive_cognition::validate_workflow_definition(def)?;
+    let by_id: std::collections::BTreeMap<&str, &cognitive_cognition::WorkflowStep> =
+        def.steps.iter().map(|s| (s.step_id.as_str(), s)).collect();
+
+    let mut html = format!(
+        "<section aria-label=\"Workflow Graph\" data-workflow-id=\"{}\" data-version=\"{}\">\n\
+         <h2>Workflow: {} (v{})</h2>\n<ol>\n",
+        html_escape(&def.workflow_id),
+        def.version,
+        html_escape(&def.workflow_id),
+        def.version
+    );
+    for step_id in order {
+        let step = by_id[step_id.as_str()];
+        let deps = if step.depends_on.is_empty() {
+            "none".to_string()
+        } else {
+            step.depends_on.join(", ")
+        };
+        let ext_flag = if step.irreversible_external {
+            " [IRREVERSIBLE EXTERNAL EFFECT]"
+        } else {
+            ""
+        };
+        html.push_str(&format!(
+            "  <li id=\"wf-step-{id}\"><strong>{id}</strong> ({act}) — depends_on: {deps}{flag}</li>\n",
+            id = html_escape(&step.step_id),
+            act = html_escape(&step.action_kind),
+            deps = html_escape(&deps),
+            flag = html_escape(ext_flag),
+        ));
+    }
+    html.push_str("</ol>\n</section>\n");
+    Ok(html)
+}
+
+/// Responsive mobile companion HTML view (`UI-08`, `UI-11`) with quick Inbox capture and
+/// explicit online approval revalidation notice.
+pub fn render_mobile_companion_html(model: &DashboardModel<'_>) -> String {
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         <title>CognitiveOS Mobile Companion</title>\n</head>\n<body>\n\
+         <main aria-label=\"Mobile Companion\">\n\
+         <h1>CognitiveOS Mobile Companion</h1>\n\
+         <p role=\"status\">Approvals and sensitive side effects require live online controller revalidation.</p>\n\
+         <p>Today commitments: {} | Needs Review: {} | Inbox: {}</p>\n\
+         <form method=\"post\" action=\"/dashboard/inbox/capture\">\n\
+         <label for=\"mobile-inbox\">Quick Capture</label>\n\
+         <input id=\"mobile-inbox\" name=\"raw_text\" type=\"text\" required />\n\
+         <button type=\"submit\">Capture to Inbox</button>\n\
+         </form>\n</main>\n</body>\n</html>\n",
+        model.today.scheduled_items.len() + model.today.undated_items.len(),
+        model.review.items.len(),
+        model.inbox.len()
+    )
+}

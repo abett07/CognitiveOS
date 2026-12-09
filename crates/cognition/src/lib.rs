@@ -2,6 +2,7 @@
 
 pub mod dag;
 pub mod depth;
+pub mod extensions_e;
 pub mod safety;
 pub mod workflow;
 pub use dag::{
@@ -11,6 +12,10 @@ pub use dag::{
 pub use depth::{
     detect_goal_conflicts, detect_knowledge_gaps, GoalConflict, KnowledgeGapReport,
     ScheduledGoalItem,
+};
+pub use extensions_e::{
+    evaluate_opt_in_connector_action, evaluate_shadow_replay, validate_external_client_contract,
+    ConnectorActionCheck, ExternalClientContract, ShadowEvalCase, ShadowEvalReport,
 };
 pub use safety::{
     check_clock_health, evaluate_admission, gate_durable_fact_promotion, AdmissionDecision,
