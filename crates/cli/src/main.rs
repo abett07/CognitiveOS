@@ -84,6 +84,15 @@ enum Subcommands {
         #[arg(long)]
         profile_id: String,
     },
+    /// Evaluate a bounded engineering patch proposal in a detached Git worktree and `bwrap --unshare-net` sandbox (§7, §11).
+    EngineeringEval {
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long)]
+        proposal: PathBuf,
+        #[arg(long)]
+        staging_dir: Option<PathBuf>,
+    },
     /// Submit a note classification goal (§8.1).
     SubmitNote {
         #[arg(long)]
@@ -501,6 +510,21 @@ fn main() -> Result<()> {
                     now_ms,
                 )?)?
             );
+            return Ok(());
+        }
+        Subcommands::EngineeringEval {
+            repo,
+            proposal,
+            staging_dir,
+        } => {
+            let raw = std::fs::read_to_string(&proposal)?;
+            let parsed: cognitive_engineering::EngineeringPatchProposal =
+                serde_json::from_str(&raw)?;
+            let staging = staging_dir
+                .unwrap_or_else(|| cli.sandbox_root.join("engineering-staging"));
+            let result =
+                cognitive_engineering::evaluate_patch_proposal(&repo, &staging, &parsed)?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
             return Ok(());
         }
         Subcommands::CareerDelete { profile_id } => {

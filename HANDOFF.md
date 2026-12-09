@@ -4,6 +4,20 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Latest verified slices — T-022 & T-023
+
+- **`T-022` Continuous Worker Daemon & Live Two-Node Tailscale Execution (`[Host: Ubuntu 26.04.1 Workstation]` + `[Target: Pi 4B Debian 13.6]`):**
+  - Updated `crates/worker/src/main.rs` with `--poll-seconds`, `--inference-timeout-seconds`, periodic `register_worker` heartbeats (`ACTIVE_PROTOCOL_VERSION`), and defaults targeting `http://127.0.0.1:8080/v1/chat/completions` (`model_id="bonsai-2.5-27b"`), preserving single-shot `--poll-seconds 0` mode.
+  - Added and executed `sh scripts/deploy-workstation-worker-systemd.sh` (exit `0`), installing `cognitive-worker.service` (`systemd --user`, `Restart=on-failure`, `0600` env file) and verifying automatically over Tailscale against Pi `cognitive-controller.service`:
+    - Pi `/v1/system/health` reports `workstation-nitro-anv15` (`reachable=true`, `model_ready=true`).
+    - Submitted synthetic note was automatically leased, classified via port `8080` `bonsai-2.5-27b`, and SHA-256-verified on workstation ext4 (`goal-eaa979ff6c7496d2`, `category="project"`, `attempt=1`) with no manual worker invocation.
+- **`T-023` `cogctl engineering-eval` CLI (`[Host: Ubuntu 26.04.1 Workstation]` `[Fixture: Synthetic]`):**
+  - Exposed `crates/engineering` (`git worktree` + `bwrap --unshare-net`) via `cogctl engineering-eval --repo ... --proposal ... [--staging-dir ...]` (`crates/cli/src/main.rs`) and verified via `crates/cli/tests/engineering_cli.rs` (`1 passed; 0 failed`).
+- **Full workspace verification (`[Host: Ubuntu 26.04.1 Workstation]`):**
+  - `cargo test --workspace --offline`: **exit 0 (`47 passed; 0 failed`, 0 warnings)**.
+  - `cargo check --workspace --all-targets --offline`: **exit 0**.
+  - `git diff --check`: **exit 0**.
+
 ## Latest verified deployment & staging — Phase 12 Live Pi Services + Phase 11 9B Staged
 
 - **Git Checkpoint (`main` @ `6d423cf`):** Committed all verified `T-007`, `T-008`, and `T-012`–`T-021` work (71 files, 46 passing offline tests, zero real IPs or secrets).
@@ -115,6 +129,6 @@ All executed on `[Host: Ubuntu 26.04.1 Workstation]` after final edits:
   1. **Git Commit Checkpoint**: Review and commit the verified working tree (`T-007`, `T-008`, `T-012`–`T-021`) cleanly on `main`.
   2. **Phase 12 Live Service Installation (Approval-Gated)**: Owner approval to install `deploy/systemd/*` units on Pi 4B / workstation and run the 24-hour Pi soak.
 - **Next command on takeover:**
-  `cd /home/gypsy/Documents/Projects/CognitiveOS && git status --short --branch && cargo test --workspace --offline` -> expect **46 passed; 0 failed**.
+  `cd /home/gypsy/Documents/Projects/CognitiveOS && git status --short --branch && cargo test --workspace --offline` -> expect **47 passed; 0 failed**.
 - **Pending owner decisions:**
   1. **Optional Phase 7/11:** Install `chromium` if full headless CDP browser execution (`chromiumoxide`) is desired beyond the local HTTP HTML/multipart harness; optionally test `Ternary-Bonsai-2-9B` (`Q2_0`/`PTQ1_0`) on RTX 4050 (`1181 MiB` used by 4B leaves `>4.5 GiB` free VRAM!).

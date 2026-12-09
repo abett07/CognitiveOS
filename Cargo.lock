@@ -284,6 +284,7 @@ dependencies = [
  "cognitive-career",
  "cognitive-contracts",
  "cognitive-controller",
+ "cognitive-engineering",
  "cognitive-inference",
  "cognitive-memory",
  "cognitive-policy",
