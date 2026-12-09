@@ -424,6 +424,60 @@ impl DurableStore {
             causal_hypotheses: causal.into_iter().take(20).collect(),
         })
     }
+
+    /// `DI2` Concept Persistence: persists a `DiscoveredConcept` in SQLite `wm_observations`
+    /// (`entity_kind = 'concept'`, strictly `evidence_state = 'hypothesis'` until independently
+    /// validated) bound to its supporting `source_ref` so source deletion cascades cleanly.
+    pub fn persist_discovered_concept(
+        &mut self,
+        scope: &str,
+        concept_id: &str,
+        concept_json: &str,
+        supporting_source_ref: &str,
+        now_ms: i64,
+    ) -> Result<WorldObservationView, ContractError> {
+        self.record_world_observation(
+            &WorldObservationInput {
+                scope: scope.to_string(),
+                entity_kind: "concept".into(),
+                entity_id: concept_id.to_string(),
+                attribute: "concept_v1".into(),
+                value_json: concept_json.to_string(),
+                evidence_state: "hypothesis".into(),
+                source_ref: supporting_source_ref.to_string(),
+                event_time_ms: now_ms,
+                observed_at_ms: now_ms,
+                valid_from_ms: now_ms,
+                valid_until_ms: None,
+                owner_confirmed: false,
+            },
+            now_ms,
+        )
+    }
+
+    /// Promotes a persisted concept from `'hypothesis'` to `'observed_fact'` ONLY after
+    /// independent evaluation passed (`DI2`, `CI-T03`).
+    pub fn promote_validated_concept(
+        &mut self,
+        obs_id: &str,
+        independent_eval_passed: bool,
+    ) -> Result<bool, ContractError> {
+        if !independent_eval_passed {
+            return Err(ContractError::PolicyDenied {
+                reason: "concept_promotion_requires_independent_eval_pass".into(),
+            });
+        }
+        let updated = self
+            .conn
+            .execute(
+                "UPDATE wm_observations
+                 SET evidence_state = 'observed_fact', owner_confirmed = 1
+                 WHERE obs_id = ?1 AND entity_kind = 'concept' AND deleted_at_ms IS NULL",
+                params![obs_id],
+            )
+            .map_err(world::storage)?;
+        Ok(updated > 0)
+    }
 }
 
 fn row_to_wm_obs(r: &rusqlite::Row<'_>) -> rusqlite::Result<WorldObservationView> {

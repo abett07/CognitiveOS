@@ -154,6 +154,7 @@ pub struct LocalHttpLlamaBackend {
     endpoint: String,
     model_id: String,
     max_tokens: u32,
+    system_prompt_override: Option<String>,
     client: reqwest::blocking::Client,
 }
 
@@ -182,8 +183,17 @@ impl LocalHttpLlamaBackend {
             endpoint,
             model_id,
             max_tokens,
+            system_prompt_override: None,
             client,
         })
+    }
+
+    /// Attaches an owner-promoted, exact-digest-verified system prompt (`DI1`/`DI2`) so the
+    /// production inference adapter sends it on every call and stamps provenance in `backend_id`.
+    pub fn with_system_prompt(mut self, prompt: String, prompt_trace_tag: &str) -> Self {
+        self.system_prompt_override = Some(prompt);
+        self.backend_name = format!("llama_http:{}|{prompt_trace_tag}", self.model_id);
+        self
     }
 }
 
@@ -237,10 +247,12 @@ impl InferenceBackend for LocalHttpLlamaBackend {
         note_text: &str,
         repair_hint: Option<&str>,
     ) -> Result<(String, TokenUsage), ContractError> {
-        let mut system_prompt = String::from(
-            "Classify the user note into exactly one JSON object matching \
-             {\"category\":\"project\"|\"reminder\"|\"other\"} with no extra keys.",
-        );
+        let mut system_prompt = self.system_prompt_override.clone().unwrap_or_else(|| {
+            String::from(
+                "Classify the user note into exactly one JSON object matching \
+                 {\"category\":\"project\"|\"reminder\"|\"other\"} with no extra keys.",
+            )
+        });
         if let Some(hint) = repair_hint {
             system_prompt.push_str(" Previous output failed validation (");
             system_prompt.push_str(hint);

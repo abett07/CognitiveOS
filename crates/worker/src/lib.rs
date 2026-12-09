@@ -66,6 +66,54 @@ impl ActiveLearnedSkill {
     }
 }
 
+/// An owner-approved, exact-digest-verified active prompt loaded from `evolution_candidates`
+/// (`kind = 'prompt'`, `status = 'active'`) and consumed by `WorkerRuntime` (`DI1`/`DI2`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveLearnedPrompt {
+    pub name: String,
+    pub version: i64,
+    pub artifact_digest_sha256: String,
+    pub system_prompt: String,
+}
+
+impl ActiveLearnedPrompt {
+    pub fn from_candidate_json(
+        name: &str,
+        version: i64,
+        artifact_digest_sha256: &str,
+        content_json: &str,
+    ) -> Result<Self, ContractError> {
+        let v: serde_json::Value = serde_json::from_str(content_json)
+            .map_err(|e| ContractError::InvalidState(format!("invalid prompt json: {e}")))?;
+        let prompt = v["system_prompt"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| ContractError::InvalidState("missing system_prompt".into()))?
+            .to_string();
+        Ok(Self {
+            name: name.to_string(),
+            version,
+            artifact_digest_sha256: artifact_digest_sha256.to_string(),
+            system_prompt: prompt,
+        })
+    }
+
+    pub fn trace_tag(&self) -> String {
+        let short = &self.artifact_digest_sha256[..12.min(self.artifact_digest_sha256.len())];
+        format!("prompt:{}:v{}:{short}", self.name, self.version)
+    }
+}
+
+/// Outcome of a real, durable, 2-step sandboxed composed workflow (`DI5`, `DI-T13/T14`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DurableComposedOutcome {
+    pub composition_digest_sha256: String,
+    pub normalized_input_path: String,
+    pub normalized_input_sha256: String,
+    pub goal_summary: GoalSummary,
+    pub replayed_idempotently: bool,
+}
+
 /// Structured output returned by a real local-model `DRM-04` Deep Dream worker call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeepDreamInferenceOutput {
@@ -222,6 +270,7 @@ pub struct WorkerRuntime<'a> {
     escalated_backend: Option<&'a dyn InferenceBackend>,
     fault: ExecutionFault,
     active_skill: Option<ActiveLearnedSkill>,
+    active_prompt: Option<ActiveLearnedPrompt>,
     meta_self_model: Option<CognitiveSelfModel>,
     meta_budget: CognitiveBudget,
 }
@@ -234,6 +283,7 @@ impl<'a> WorkerRuntime<'a> {
             escalated_backend: None,
             fault: ExecutionFault::None,
             active_skill: None,
+            active_prompt: None,
             meta_self_model: None,
             meta_budget: CognitiveBudget::default(),
         }
@@ -248,6 +298,13 @@ impl<'a> WorkerRuntime<'a> {
     /// executes it directly before falling back to the LLM (`§12`).
     pub fn with_active_skill(mut self, skill: Option<ActiveLearnedSkill>) -> Self {
         self.active_skill = skill;
+        self
+    }
+
+    /// Attaches an owner-approved active prompt so its exact version + digest is stamped into
+    /// execution provenance (`DI1`/`DI2`).
+    pub fn with_active_prompt(mut self, prompt: Option<ActiveLearnedPrompt>) -> Self {
+        self.active_prompt = prompt;
         self
     }
 
@@ -525,6 +582,16 @@ impl<'a> WorkerRuntime<'a> {
         let target_path =
             WriteClassificationArtifactTool::canonical_target_path(&canonical_root, &lease.task_id);
 
+        let effective_backend_id = if let Some(ref ap) = self.active_prompt {
+            if classified.backend_id.contains("prompt:") {
+                classified.backend_id
+            } else {
+                format!("{}|{}", classified.backend_id, ap.trace_tag())
+            }
+        } else {
+            classified.backend_id
+        };
+
         let proposal = ProposedAction {
             task_id: lease.task_id.clone(),
             attempt_id: lease.attempt_id.clone(),
@@ -538,7 +605,7 @@ impl<'a> WorkerRuntime<'a> {
                 source_ref: lease.input_ref.clone(),
                 source_sha256: lease.input_sha256.clone(),
                 category: classified.output.category,
-                backend_id: classified.backend_id,
+                backend_id: effective_backend_id,
                 is_test_fake: classified.is_test_fake,
             },
             target_path: target_path.to_string_lossy().into_owned(),
@@ -589,5 +656,66 @@ impl<'a> WorkerRuntime<'a> {
             now_ms + 7,
         )?;
         Ok(Some(summary))
+    }
+
+    /// `DI5` Durable Compositional Execution (`DI-T13`, `DI-T14`):
+    /// Runs a real 2-step sandboxed workflow (`normalize_note_file` -> `classify_and_write_artifact`)
+    /// through real filesystem I/O inside `sandbox_root`, `ControllerService` durable leases,
+    /// and idempotent `request_id` deduplication so crash/retry never creates duplicate effects.
+    pub fn execute_durable_composed_note_pipeline(
+        &self,
+        controller: &mut cognitive_controller::ControllerService,
+        request_id: &str,
+        owner: &str,
+        scope: &str,
+        raw_input_path: &Path,
+        now_ms: i64,
+    ) -> Result<DurableComposedOutcome, ContractError> {
+        std::fs::create_dir_all(&self.config.sandbox_root)
+            .map_err(|e| ContractError::Storage(format!("mkdir sandbox: {e}")))?;
+
+        // Step 1 (Real FS tool): Read raw note, trim/normalize whitespace, write inside sandbox_root.
+        let raw_bytes = std::fs::read(raw_input_path)
+            .map_err(|e| ContractError::Storage(format!("read raw note: {e}")))?;
+        let normalized = String::from_utf8_lossy(&raw_bytes)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let norm_sha = sha256_hex(normalized.as_bytes());
+        let norm_path = self
+            .config
+            .sandbox_root
+            .join(format!("normalized-{}.txt", &norm_sha[..12]));
+        std::fs::write(&norm_path, normalized.as_bytes())
+            .map_err(|e| ContractError::Storage(format!("write normalized note: {e}")))?;
+
+        // Step 2 (Durable Controller + Worker Lease): Submit with idempotent `request_id`.
+        let submitted = controller.submit_note_goal(request_id, owner, scope, &norm_path, now_ms)?;
+        let (summary, replayed) = if submitted.goal_status == "completed" {
+            (submitted, true)
+        } else {
+            let done = self
+                .process_next_task(controller, now_ms + 10)?
+                .ok_or_else(|| {
+                    ContractError::InvalidState("composed durable step failed to claim task".into())
+                })?;
+            (done, false)
+        };
+
+        let comp_digest = sha256_hex(
+            format!(
+                "normalize_note_file:{}|classify_artifact:{}",
+                norm_sha,
+                summary.result_digest_sha256.as_deref().unwrap_or("")
+            )
+            .as_bytes(),
+        );
+        Ok(DurableComposedOutcome {
+            composition_digest_sha256: comp_digest,
+            normalized_input_path: norm_path.to_string_lossy().into_owned(),
+            normalized_input_sha256: norm_sha,
+            goal_summary: summary,
+            replayed_idempotently: replayed,
+        })
     }
 }
