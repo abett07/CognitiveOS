@@ -1,48 +1,39 @@
 # CognitiveOS v3 — Agent Handoff (`HANDOFF.md`)
 
-Shared state file for Google Antigravity and OpenAI Codex (§13.3). Read [`AGENTS.md`](AGENTS.md), [`docs/task-board.md`](docs/task-board.md), and [`CognitiveOS_v3_Coding_Agent_Master_Prompt (1).md`](CognitiveOS_v3_Coding_Agent_Master_Prompt%20(1).md) before editing. Enforce **one active writer at a time**.
+Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read [`AGENTS.md`](AGENTS.md), [`docs/task-board.md`](docs/task-board.md), and [`CognitiveOS_v3_Coding_Agent_Master_Prompt (1).md`](CognitiveOS_v3_Coding_Agent_Master_Prompt%20(1).md) before editing. Enforce **one active writer at a time**.
 
 ---
 
 ## Current task
 
-- **Goal / acceptance case:** Relocate repository cleanly to `/home/gypsy/Documents/Projects/CognitiveOS` with `T-007` and `T-008` paused; resume development from `/home/gypsy/Documents/Projects/CognitiveOS` once reopened by owner.
-- **Branch / last known commit:** `main` @ `f368877` (`Implement Phase 0 dual-node inventory, §8.1/§9.1 slice, and §10 authenticated HTTP RPC`)
-- **Files touched, including new files (uncommitted in working tree):**
-  - `?? "CognitiveOS_v3_Coding_Agent_Master_Prompt (1).md"` — expanded master prompt adding §10.1 (degraded health snapshot), §13.3 (Antigravity ↔ Codex handoff & optional failover), and §16.1–16.4 (Inbox/commitments, Today view, Needs Review queue, Interview brief).
-  - `?? HANDOFF.md` — this handoff record.
-- **Last command actually run and observed result:**
-  - `cargo test --workspace` on Ubuntu 26.04.1 workstation (`rustc 1.93.1`, `gcc 15.2.0`) -> **exit 0 (`10 passed; 0 failed`, 0 warnings)** across `slice_note_classification` (7 tests), `authenticated_http_protocol` (2 tests), and `cognitive-memory` §9.1 suite (1 test).
-- **Partial work or running jobs to inspect:** None (`0` background tasks, `0` running `cargo` / `cognitive-*` / `cogctl` processes).
+- **Goal / acceptance case:**
+  1. **If owner approves `T-007` download:** Execute live RTX 4050 Mobile smoke test via `sh scripts/run-t007-rtx4050-smoke.sh` (`LocalHttpLlamaBackend` against real `Ternary-Bonsai-2-4B-PTQ1_0.gguf` on CUDA 13.3 `llama-server`).
+  2. **Next unblocked local slice (no downloads or packages needed):** Implement Phase 8 / §12 / §16.4 Career Mock ATS Engine & Interview Brief workflow (`crates/career`, `extension/`, `fixtures/ats/`).
+- **Branch / last known commit:** `main` @ `39bf277` (plus this `HANDOFF.md` refresh commit) in `/home/gypsy/Documents/Projects/CognitiveOS`.
+- **Files touched in latest verified milestone:**
+  - `AGENTS.md`, `models.lock`, `migrations/0002_health_inbox_today_review.sql`, `scripts/run-t007-rtx4050-smoke.sh`
+  - `crates/contracts/src/{lib.rs,ops.rs}`, `crates/memory/src/{lib.rs,health_ops.rs,inbox_today.rs,review_ops.rs}`
+  - `crates/dashboard/{Cargo.toml,src/lib.rs}`, `crates/controller/src/lib.rs`, `crates/api/{Cargo.toml,src/lib.rs}`, `crates/cli/src/main.rs`
+  - `tests/{local_http_llama_adapter.rs,degraded_health_and_upgrade.rs,inbox_and_today_workflow.rs,review_queue_and_dashboard.rs}`, `docs/task-board.md`
+- **Last commands actually run and observed results (`[Host: Ubuntu 26.04.1 Workstation]`):**
+  1. `cargo test --workspace` -> **exit 0 (`18 passed; 0 failed`, 0 warnings)**:
+     - `slice_note_classification` (`7 passed`, `[Fixture: Synthetic]`)
+     - `authenticated_http_protocol` (`2 passed`, `[Fixture: Synthetic]`)
+     - `local_http_llama_adapter` (`2 passed`, `[Fixture: Loopback HTTP Wire Test — production policy allow_labeled_test_fake=false, no model weights]`)
+     - `degraded_health_and_upgrade` (`3 passed`, §10.1 asleep worker, protocol mismatch, storage reserve/floor retry, `v1 -> v2` upgrade, failed-`v3` snapshot retention)
+     - `inbox_and_today_workflow` (`2 passed`, §16.1 offline `"next Friday"` capture/confirm/restart/complete + §16.2 US DST skipped/repeated local hours, snooze, quiet hours, 2-day outage catch-up digest)
+     - `review_queue_and_dashboard` (`1 passed`, §16.3 all 4 review situations, 2-tab optimistic version lock, live `/dashboard` HTML parity)
+     - `cognitive-memory` unit suite (`1 passed`, §9.1 scoped FTS5, supersession, cascade delete, backup tombstone replay)
+  2. `./target/debug/cogctl` separate-process CLI verification (`inbox-capture`, `inbox-confirm`, `today`, `health`, `needs-review`) -> **exit 0**.
+- **Partial work or running jobs to inspect:** None (`0` background tasks, clean `git status --short --branch`).
 - **Next command and expected observation:**
-  - Reconcile checkout in `/home/gypsy/Documents/Projects/CognitiveOS`:
-    `git status --short --branch && cargo test --workspace` -> expect `## main`, the two untracked files above, and `10 passed; 0 failed`.
+  - Verify clean baseline on takeover:
+    `cd /home/gypsy/Documents/Projects/CognitiveOS && git status --short --branch && cargo test --workspace` -> expect clean `## main` and `18 passed; 0 failed`.
+  - Once owner approves `T-007` download:
+    `cd /home/gypsy/Documents/Projects/CognitiveOS && sh scripts/run-t007-rtx4050-smoke.sh` -> downloads & SHA-256-verifies PrismML `prism-b12335-2a9effa` CUDA 13.3 runtime + `Ternary-Bonsai-2-4B-PTQ1_0.gguf`, logs `nvidia-smi` VRAM before/during load, and executes cold + warm `cogctl` / `cognitive-worker` runs with `allow_labeled_test_fake=false`.
 - **Pending owner decision or external effect:**
-  1. **Owner workspace switch:** Reopen `/home/gypsy/Documents/Projects/CognitiveOS` as the active workspace in Antigravity / Codex.
-  2. **`T-007` (Paused — Local RTX 4050 Model Smoke Test):** Read-only host scan confirmed no `*.gguf` files, `llama-server`, `ollama`, `cmake`, or `nvcc` are currently installed (`nvidia-driver-620-open` `620.73.04` / CUDA UMD `13.5` *is* active on the 6141 MiB RTX 4050 Mobile). Running a real local inference smoke test against `LocalHttpLlamaBackend` (`crates/inference/src/lib.rs`) requires owner approval to:
-     - Install build tools (either CPU/Vulkan via `cmake`, or CUDA toolkit / prebuilt verified `llama.cpp >= b11556` / PrismML `prism-b12220-41c86f7` binary), and
-     - Download one SHA-256-verified GGUF from [`models.lock`](models.lock) (smallest Bonsai 2 candidate: `Ternary-Bonsai-2-4B-Q2_0.gguf`, `1,212,103,520` bytes, SHA-256 `64a5183b44921bdb5ac4a6f5f92007821d6ebe5c66997d3c147fd214ab9433d4`, or `Ternary-Bonsai-2-9B-Q2_0.gguf`, `2.56 GB`).
-  3. **`T-008` (Paused — Two-Node Tailscale Pi Deployment):** Target Pi (`pi@raspberrypi`) was probed read-only (`Debian 13.6 trixie aarch64`, `glibc 2.41`, `7.4 GiB` free RAM, `59.5 GiB mmcblk0` microSD, `throttled=0x0`). Because the Ubuntu 26.04.1 workstation links against `glibc 2.43` and APT `rustc` lacks `aarch64` `rust-std`, deploying `cognitive-controller` to the Pi awaits owner approval to install `rustup` + `musl-tools` (`aarch64-unknown-linux-musl` static target, plus optional `rustfmt` and `rust-clippy`).
-
----
-
-## Summary of Completed & Verified Work (`f368877`)
-
-See full tracking in [`docs/task-board.md`](docs/task-board.md):
-
-1. **Dual-Node Read-Only Inventory (`T-001`) & Upstream Audit (`T-002`, `T-003`):**
-   - Documented in [`docs/hardware-inventory.md`](docs/hardware-inventory.md), [`docs/compatibility-matrix.md`](docs/compatibility-matrix.md), [`docs/research/upstream-verification.md`](docs/research/upstream-verification.md), [`docs/architecture.md`](docs/architecture.md), [`docs/threat-model.md`](docs/threat-model.md), and [`models.lock`](models.lock).
-2. **Vertical Slice 1 (§8.1 / §8.2) & Memory Provenance/Deletion (§9.1) (`T-004`, `T-005`):**
-   - Implemented across `crates/{contracts,policy,memory,inference,tools,controller,worker,cli}` and `migrations/0001_initial_durable_state.sql`.
-   - Verified via `cargo test --test slice_note_classification` (all 6 §8.1 cases + `models.lock` test), `cargo test -p cognitive-memory` (§9.1 supersession, scope pre-filtering, cascade deletion, online backup restore + tombstone replay), `python3 scripts/verify-schema-sqlite.py`, and a 4-process CLI restart test (`cogctl` -> `cognitive-worker` -> `cognitive-controller` -> `cogctl`) using synthetic fixture backend `test_fake:deterministic_fixture_v1` (labeled separately from real model inference).
-3. **Phase 4 Authenticated HTTP RPC (`T-006` — §10, §15):**
-   - Implemented in `crates/api` (`axum` server + `RemoteControllerClient`) with constant-time `Bearer` token validation (`>= 24` bytes), loopback-by-default bind guard (`--allow-private-network` required for non-loopback), and inline frozen task payloads across disjoint filesystems. Verified via `cargo test --test authenticated_http_protocol`.
-
----
-
-## Next Unblocked Local Tasks (Executable Without Package Installs or Model Downloads)
-
-While `T-007` / `T-008` approvals are pending, an agent working in `/home/gypsy/Documents/Projects/CognitiveOS` can immediately implement and test locally with the existing `Cargo.lock` crate set:
-1. **§10.1 Degraded-Operation Health Snapshot:** Read-only health view in `controller` / `api` / `cogctl` reporting node last contact, protocol version, queued tasks by required capability, free storage, most recent verified SQLite backup timestamp, and suspension/pause reasons.
-2. **§16.1 Offline Inbox & Commitment Capture:** SQLite `inbox_items` + `commitments` migration and deterministic CLI/API workflow (capture `"Follow up about the interview next Friday"` while worker is offline, resolve timezone date, idempotent confirmation, survive controller restart, complete commitment).
-3. **§16.2–16.3 Today View & Needs Review Queue / Local Askama-or-HTML Dashboard (`crates/dashboard`).**
+  1. **`T-007` User-Space Download Approval (No `sudo` / No APT Packages Required):**
+     - Runtime archive: `llama-prism-b12335-2a9effa-bin-linux-cuda-13.3-x64.tar.gz` (`230,546,672` bytes, SHA-256 `d036d094772a0e9c43b8c83781363b656a527f02e79b61a698482bf33dbe9782`) from official `PrismML-Eng/llama.cpp`.
+     - Model weights: `Ternary-Bonsai-2-4B-PTQ1_0.gguf` (`949,549,920` bytes, SHA-256 `56711263ec9a9ffeaa74a3a0e58dece8127cf9268404746c721113ca76994d60`) from `prism-ml/Ternary-Bonsai-2-4B-gguf` (locked in [`models.lock`](models.lock)).
+  2. **`T-008` Cross-Stdlib Package Approval (For Live Pi Deployment):**
+     - `sudo apt-get install -y rustup musl-tools rustfmt rust-clippy` followed by `rustup target add aarch64-unknown-linux-musl` so `cognitive-controller` links statically without hitting `pi@raspberrypi`'s `Debian GLIBC 2.41` vs Ubuntu `2.43` mismatch.
