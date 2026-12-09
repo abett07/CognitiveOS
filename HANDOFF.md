@@ -4,6 +4,21 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Mandatory Closure Correction — Batch A (136-ID Matrix) & Batch B (Daemon Sync, ASDA/GOAP Dispatch & Dream Consumer) — T-170..T-175 (2026-12-09)
+
+- **Batch A (Authoritative 197-Row Closure Matrix & Adversarial Validator):**
+  - Restored all **136/136 exact verbatim §21 requirement IDs** (`COG-01..15`, `MEM-01..13`, `AGT-01..12`, `AUT-01..10`, `PERS-01..13`, `INT-01..13`, `UI-01..12`, `MM-01..10`, `RES-01..06`, `JOB-01..10`, `SEC-01..14`, `LRN-01..08`) + **61** individual extended rows (`DRM-01..11`, `EVO`, `META`, `WM`, `DI`, `MA`, `ASDA`, `CLOSE-01..09`) in `docs/testing/closure-matrix.json` and `docs/testing/closure-report.md`.
+  - **Honest §21 Denominators (`n=136`):** `62 PASS`, `33 PARTIAL`, `2 OPEN` (`SEC-09`, `SEC-10`), `1 BLOCKED` (`AGT-10`), `9 OPTIONAL_DISABLED`, `29 NOT_IMPLEMENTED` (`runtime_integrated=81`, `production_enabled=75`, `live_external_verified=0`).
+  - **Strict Validator (`scripts/validate_closure_matrix.py`, `tests/test_closure_matrix.py` `9/9`):** Adversarially rejects 115-ID omission, reassigned wording, duplicate IDs, nonexistent evidence, disabled-as-production, test-only-as-integrated, and mock-as-live.
+- **Batch B1 (Full Daemon Capability Sync + Ordinary ASDA/GOAP Task Dispatch):**
+  - Extended `GET /v1/worker/capabilities` (`crates/api/src/workspace_api.rs`, `crates/controller/src/lib.rs`) with controller-authorized `active_prompts` and `active_skills`; wired all 5 capabilities (`with_active_prompt`, `with_active_skill`, `with_asda_registry`, `with_classical_classifier`, `with_metacognitive_control`) into `crates/worker/src/main.rs`.
+  - Wired ordinary `WorkerRuntime::process_next_task_with_pre_dispatch_hook` (`crates/worker/src/lib.rs`) to automatically dispatch active ASDA offline skills (invoking `detect_capability_gap` when missing) and deterministic GOAP/symbolic plans with `0` LLM calls (`tests/batch_b_runtime_dispatch_and_sync.rs` `3/3`).
+- **Batch B2 (Production Dream Engine Consumer):**
+  - Implemented `DurableStore::consume_next_queued_classical_dream` (`crates/memory/src/classical_dream.rs`): atomic `queued -> running -> completed/failed` lease claim, `0`-token training, durable `evolution_candidates` registration, and `evolution_paused`/`global_pause` enforcement (`tests/batch_b_dream_consumer.rs` `2/2`).
+- **Verification:** `validate_closure_matrix.py` + `24/24` Python tests + `just check` + `just test-all` PASS (`0` failures); all 4 live workstation services `active`. Next unblocked batches: **Batch C** (Unified Cognitive Kernel, working memory, belief revision) and **Batch D** (remaining required §21 capabilities & browser containment).
+
+---
+
 ## Full-System Closure `CLOSE-01`..`CLOSE-09` & `F0`/`F1` Oracle Repair — T-161..T-169 (2026-12-09)
 
 - **`CLOSE-01` & `CLOSE-02` (Real Daemon Wiring & Controller Capability Sync):** Mounted authenticated `GET /v1/worker/capabilities` (`crates/api/src/workspace_api.rs`, `crates/controller/src/lib.rs`) and wired `crates/worker/src/main.rs` (`--no-llm`/`COGOS_NO_LLM`, `.with_metacognitive_control(...)`, HTTP-synced `.with_asda_registry(...)`, `.with_classical_classifier(...)`, `global_paused` enforcement, zero remote SQLite access). Verified in `tests/close01_close02_daemon_wiring.rs` (`2/2`).

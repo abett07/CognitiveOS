@@ -361,6 +361,9 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
     fn load_asda_registry_with_revision(
         &self,
     ) -> Result<(u64, cognitive_cognition::skill_acquisition::SkillAcquisitionRegistry), ContractError>;
+    fn list_active_evolution_candidates(
+        &self,
+    ) -> Result<Vec<ActiveCandidateSummary>, ContractError>;
 }
 
 // --- Route builders ---
@@ -2561,6 +2564,38 @@ async fn handle_v1_world_model_summary(
     Ok(Json(serde_json::json!(summary)))
 }
 
+/// Active promoted `evolution_candidates` entry with its verified `content_json` (`§4`, `CLOSE-01`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveCandidateSummary {
+    pub candidate_id: String,
+    pub kind: String,
+    pub scope: String,
+    pub name: String,
+    pub version: i64,
+    pub digest_sha256: String,
+    pub content_json: String,
+}
+
+/// Active promoted prompt surfaced over `GET /v1/worker/capabilities` (`§4`, `CLOSE-01`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivePromptCapability {
+    pub scope: String,
+    pub name: String,
+    pub version: i64,
+    pub digest_sha256: String,
+    pub prompt_body: String,
+}
+
+/// Active promoted deterministic skill surfaced over `GET /v1/worker/capabilities` (`§4`, `CLOSE-01`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveSkillCapability {
+    pub scope: String,
+    pub name: String,
+    pub version: i64,
+    pub digest_sha256: String,
+    pub skill_body_json: String,
+}
+
 /// Controller-authoritative capability and control-plane snapshot returned by
 /// `GET /v1/worker/capabilities` (`CLOSE-02`).
 ///
@@ -2574,6 +2609,51 @@ pub struct WorkerCapabilitiesResponse {
     pub active_asda_skills: Vec<cognitive_cognition::skill_acquisition::CandidateAssessment>,
     pub asda_registry_revision: u64,
     pub asda_checkpoint_json: String,
+    #[serde(default)]
+    pub active_prompts: Vec<ActivePromptCapability>,
+    #[serde(default)]
+    pub active_skills: Vec<ActiveSkillCapability>,
+}
+
+/// Converts active `evolution_candidates` rows into typed prompt and skill capabilities.
+pub fn split_active_evolution_capabilities(
+    candidates: Vec<ActiveCandidateSummary>,
+) -> (Vec<ActivePromptCapability>, Vec<ActiveSkillCapability>) {
+    let mut active_prompts = Vec::new();
+    let mut active_skills = Vec::new();
+    for cand in candidates {
+        match cand.kind.as_str() {
+            "prompt" => {
+                let prompt_body = serde_json::from_str::<serde_json::Value>(&cand.content_json)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("system_prompt")
+                            .and_then(|s| s.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| s.to_string())
+                    })
+                    .unwrap_or(cand.content_json);
+                active_prompts.push(ActivePromptCapability {
+                    scope: cand.scope,
+                    name: cand.name,
+                    version: cand.version,
+                    digest_sha256: cand.digest_sha256,
+                    prompt_body,
+                });
+            }
+            "skill" => {
+                active_skills.push(ActiveSkillCapability {
+                    scope: cand.scope,
+                    name: cand.name,
+                    version: cand.version,
+                    digest_sha256: cand.digest_sha256,
+                    skill_body_json: cand.content_json,
+                });
+            }
+            _ => {}
+        }
+    }
+    (active_prompts, active_skills)
 }
 
 #[derive(Debug, Deserialize)]
@@ -2609,6 +2689,11 @@ async fn handle_v1_worker_capabilities(
         .cloned()
         .collect();
 
+    let active_candidates = ctl
+        .list_active_evolution_candidates()
+        .map_err(map_error_response)?;
+    let (active_prompts, active_skills) = split_active_evolution_capabilities(active_candidates);
+
     let schema_version = u32::try_from(health.schema_version).unwrap_or(0);
 
     Ok(Json(WorkerCapabilitiesResponse {
@@ -2618,5 +2703,7 @@ async fn handle_v1_worker_capabilities(
         active_asda_skills,
         asda_registry_revision,
         asda_checkpoint_json,
+        active_prompts,
+        active_skills,
     }))
 }

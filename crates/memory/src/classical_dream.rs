@@ -7,7 +7,7 @@
 
 use cognitive_cognition::NaiveBayesTextClassifier;
 use cognitive_contracts::{sha256_hex, ContractError};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::DurableStore;
@@ -34,6 +34,22 @@ pub struct ClassicalLearningDreamOutcome {
     pub classifier_digest_sha256: Option<String>,
     pub classifier: Option<NaiveBayesTextClassifier>,
     pub llm_tokens_used: u64,
+}
+
+/// Outcome of consuming a queued `classical_ml_learning` dream job from `dream_runs`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConsumedClassicalDream {
+    pub run_id: String,
+    pub scope: String,
+    pub dream_status: String,
+    pub trained_samples: usize,
+    pub eval_samples: usize,
+    pub eval_accuracy: f64,
+    pub registered_candidate_id: Option<String>,
+    pub classifier_digest_sha256: Option<String>,
+    pub classifier: Option<NaiveBayesTextClassifier>,
+    pub llm_tokens_used: u64,
+    pub error_message: Option<String>,
 }
 
 /// Extracts `(text, label)` from an episode `summary` string.
@@ -233,5 +249,228 @@ impl DurableStore {
             classifier: Some(clf),
             llm_tokens_used: 0,
         })
+    }
+
+    /// Atomically claims and executes the oldest queued `classical_ml_learning` job in
+    /// `dream_runs` with zero LLM calls (`llm_tokens_used = 0`), registering any promoted
+    /// classifier in `evolution_candidates` and durably marking the dream run `completed`
+    /// or `failed`.
+    pub fn consume_next_queued_classical_dream(
+        &mut self,
+        held_out_eval: &[(String, String)],
+        min_eval_accuracy: f64,
+        now_ms: i64,
+    ) -> Result<Option<ConsumedClassicalDream>, ContractError> {
+        let st = self.evolution_status()?;
+        if st.evolution_paused || st.global_pause_active {
+            return Ok(None);
+        }
+
+        let claimed: Option<(String, String)> = {
+            let tx = self
+                .conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+            let row: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT run_id, scope
+                     FROM dream_runs
+                     WHERE kind = 'classical_ml_learning' AND status = 'queued'
+                     ORDER BY created_at_ms ASC, run_id ASC
+                     LIMIT 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+            let claim = if let Some((run_id, scope)) = row {
+                let updated = tx
+                    .execute(
+                        "UPDATE dream_runs
+                         SET status = 'running', updated_at_ms = ?1
+                         WHERE run_id = ?2 AND status = 'queued'",
+                        params![now_ms, run_id],
+                    )
+                    .map_err(|e| ContractError::Storage(e.to_string()))?;
+                if updated == 1 {
+                    Some((run_id, scope))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            tx.commit()
+                .map_err(|e| ContractError::Storage(e.to_string()))?;
+            claim
+        };
+
+        let Some((run_id, scope)) = claimed else {
+            return Ok(None);
+        };
+
+        let model_name = format!("classical_ml_nb_{scope}");
+        let cfg = ClassicalLearningDreamConfig {
+            scope: scope.clone(),
+            model_name: model_name.clone(),
+            min_training_samples: 6,
+            min_eval_accuracy,
+            confidence_threshold: 0.78,
+        };
+
+        let outcome = match self.run_classical_ml_learning_dream(&cfg, held_out_eval, now_ms) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                let reason = err.to_string();
+                let summary = format!("classical_ml_rejected:{reason}");
+                self.conn
+                    .execute(
+                        "UPDATE dream_runs
+                         SET status = 'failed', tokens_used = 0, summary = ?1, updated_at_ms = ?2
+                         WHERE run_id = ?3",
+                        params![summary, now_ms, run_id],
+                    )
+                    .map_err(|e| ContractError::Storage(e.to_string()))?;
+                return Ok(Some(ConsumedClassicalDream {
+                    run_id,
+                    scope,
+                    dream_status: "failed".into(),
+                    trained_samples: 0,
+                    eval_samples: held_out_eval.len(),
+                    eval_accuracy: 0.0,
+                    registered_candidate_id: None,
+                    classifier_digest_sha256: None,
+                    classifier: None,
+                    llm_tokens_used: 0,
+                    error_message: Some(reason),
+                }));
+            }
+        };
+
+        if outcome.promoted {
+            if let (Some(clf), Some(digest)) = (
+                outcome.classifier.clone(),
+                outcome.classifier_digest_sha256.clone(),
+            ) {
+                let content_json = serde_json::json!({
+                    "origin": "classical_ml_dream",
+                    "run_id": run_id,
+                    "scope": scope,
+                    "classifier_digest_sha256": digest,
+                    "eval_accuracy": outcome.eval_accuracy,
+                    "trained_samples": outcome.trained_samples,
+                    "eval_samples": outcome.eval_samples,
+                    "classifier": clf,
+                })
+                .to_string();
+
+                let tx = self
+                    .conn
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+                let prev: Option<(i64, String)> = tx
+                    .query_row(
+                        "SELECT version, artifact_digest_sha256
+                         FROM evolution_candidates
+                         WHERE kind = 'skill' AND scope = ?1 AND name = ?2
+                         ORDER BY version DESC
+                         LIMIT 1",
+                        params![scope, model_name],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+                let (next_version, parent_digest) = match prev {
+                    Some((v, d)) => (v + 1, d),
+                    None => (1, "classical_ml_dream:genesis".to_string()),
+                };
+
+                let cand_id = format!(
+                    "cand-{}",
+                    &sha256_hex(
+                        format!("skill:{scope}:{model_name}:{next_version}:{digest}").as_bytes()
+                    )[..16]
+                );
+
+                tx.execute(
+                    "INSERT INTO evolution_candidates
+                     (candidate_id, parent_digest, kind, scope, name, version, content_json,
+                      artifact_digest_sha256, allowed_tools_json, status, created_at_ms, updated_at_ms)
+                     VALUES (?1, ?2, 'skill', ?3, ?4, ?5, ?6, ?7, '[\"classify_note\"]', 'proposed', ?8, ?8)",
+                    params![
+                        cand_id,
+                        parent_digest,
+                        scope,
+                        model_name,
+                        next_version,
+                        content_json,
+                        digest,
+                        now_ms
+                    ],
+                )
+                .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+                let summary = format!(
+                    "classical_ml_completed:acc={:.3}:digest={digest}",
+                    outcome.eval_accuracy
+                );
+                tx.execute(
+                    "UPDATE dream_runs
+                     SET status = 'completed', tokens_used = 0, summary = ?1, updated_at_ms = ?2
+                     WHERE run_id = ?3",
+                    params![summary, now_ms, run_id],
+                )
+                .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+                tx.commit()
+                    .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+                return Ok(Some(ConsumedClassicalDream {
+                    run_id,
+                    scope,
+                    dream_status: "completed".into(),
+                    trained_samples: outcome.trained_samples,
+                    eval_samples: outcome.eval_samples,
+                    eval_accuracy: outcome.eval_accuracy,
+                    registered_candidate_id: Some(cand_id),
+                    classifier_digest_sha256: Some(digest),
+                    classifier: Some(clf),
+                    llm_tokens_used: outcome.llm_tokens_used,
+                    error_message: None,
+                }));
+            }
+        }
+
+        let reason = outcome
+            .rejected_reason
+            .unwrap_or_else(|| "classical_ml_rejected".into());
+        let summary = format!("classical_ml_rejected:{reason}");
+        self.conn
+            .execute(
+                "UPDATE dream_runs
+                 SET status = 'failed', tokens_used = 0, summary = ?1, updated_at_ms = ?2
+                 WHERE run_id = ?3",
+                params![summary, now_ms, run_id],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        Ok(Some(ConsumedClassicalDream {
+            run_id,
+            scope,
+            dream_status: "failed".into(),
+            trained_samples: outcome.trained_samples,
+            eval_samples: outcome.eval_samples,
+            eval_accuracy: outcome.eval_accuracy,
+            registered_candidate_id: None,
+            classifier_digest_sha256: outcome.classifier_digest_sha256,
+            classifier: None,
+            llm_tokens_used: outcome.llm_tokens_used,
+            error_message: Some(reason),
+        }))
     }
 }

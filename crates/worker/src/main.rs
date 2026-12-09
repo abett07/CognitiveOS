@@ -3,7 +3,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
 use clap::Parser;
-use cognitive_api::workspace_api::WorkerCapabilitiesResponse;
+use cognitive_api::workspace_api::{
+    split_active_evolution_capabilities, WorkerCapabilitiesResponse,
+};
 use cognitive_api::RemoteControllerClient;
 use cognitive_cognition::classical_ml::NaiveBayesTextClassifier;
 use cognitive_cognition::metacognition::{CognitiveBudget, CognitiveSelfModel};
@@ -15,7 +17,7 @@ use cognitive_inference::{
     LocalHttpLlamaBackend, NoLlmInferenceBackend,
 };
 use cognitive_policy::PolicyConfig;
-use cognitive_worker::{WorkerConfig, WorkerRuntime};
+use cognitive_worker::{ActiveLearnedPrompt, ActiveLearnedSkill, WorkerConfig, WorkerRuntime};
 
 #[derive(Debug, Parser)]
 #[command(name = "cognitive-worker", about = "CognitiveOS workstation task executor")]
@@ -214,11 +216,42 @@ fn build_daemon_worker_runtime<'a>(
         }
     }
 
+    let active_prompt = capabilities.and_then(|caps| {
+        caps.active_prompts
+            .iter()
+            .find(|p| p.scope == worker_id || p.scope == "default")
+            .or_else(|| caps.active_prompts.first())
+            .map(|p| ActiveLearnedPrompt {
+                name: p.name.clone(),
+                version: p.version,
+                artifact_digest_sha256: p.digest_sha256.clone(),
+                system_prompt: p.prompt_body.clone(),
+            })
+    });
+
+    let active_skill = capabilities.and_then(|caps| {
+        caps.active_skills
+            .iter()
+            .filter(|s| s.scope == worker_id || s.scope == "default")
+            .chain(caps.active_skills.iter())
+            .find_map(|s| {
+                ActiveLearnedSkill::from_candidate_json(
+                    &s.name,
+                    s.version,
+                    &s.digest_sha256,
+                    &s.skill_body_json,
+                )
+                .ok()
+            })
+    });
+
     Ok(
         WorkerRuntime::new(WorkerConfig::new(worker_id, sandbox_root), backend)
             .with_metacognitive_control(self_model, CognitiveBudget::default())
             .with_asda_registry(asda_registry)
-            .with_classical_classifier(classical_classifier),
+            .with_classical_classifier(classical_classifier)
+            .with_active_prompt(active_prompt)
+            .with_active_skill(active_skill),
     )
 }
 
@@ -425,6 +458,8 @@ fn main() -> Result<()> {
         }
         let (rev, registry) = controller.store().load_asda_registry_with_revision()?;
         let checkpoint_json = registry.to_checkpoint_json()?;
+        let active_candidates = controller.list_active_evolution_candidates()?;
+        let (active_prompts, active_skills) = split_active_evolution_capabilities(active_candidates);
         let local_caps = WorkerCapabilitiesResponse {
             schema_version: 16,
             global_paused,
@@ -432,6 +467,8 @@ fn main() -> Result<()> {
             active_asda_skills: Vec::new(),
             asda_registry_revision: rev,
             asda_checkpoint_json: checkpoint_json,
+            active_prompts,
+            active_skills,
         };
         let worker = build_daemon_worker_runtime(
             args.worker_id.clone(),
@@ -468,5 +505,50 @@ mod tests {
             .execute_acquired_offline_skill("table_to_xlsx_extractor", "t1", "a,b\n1,2", &perms)
             .expect_err("empty registry must fail closed");
         assert!(err.to_string().contains("asda_skill_not_active"));
+    }
+
+    #[test]
+    fn daemon_builder_wires_active_prompt_and_active_skill_from_capabilities() {
+        let backend = NoLlmInferenceBackend;
+        let checkpoint_json = SkillAcquisitionRegistry::default()
+            .to_checkpoint_json()
+            .expect("empty checkpoint");
+        let caps = WorkerCapabilitiesResponse {
+            schema_version: 16,
+            global_paused: false,
+            evolution_paused: false,
+            active_asda_skills: Vec::new(),
+            asda_registry_revision: 0,
+            asda_checkpoint_json: checkpoint_json,
+            active_prompts: vec![cognitive_api::workspace_api::ActivePromptCapability {
+                scope: "default".to_string(),
+                name: "note_prompt".to_string(),
+                version: 2,
+                digest_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    .to_string(),
+                prompt_body: "Classify strictly.".to_string(),
+            }],
+            active_skills: vec![cognitive_api::workspace_api::ActiveSkillCapability {
+                scope: "default".to_string(),
+                name: "okr_skill".to_string(),
+                version: 3,
+                digest_sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                    .to_string(),
+                skill_body_json: serde_json::json!({
+                    "match_keyword": "quarterly_okr",
+                    "output_category": "project"
+                })
+                .to_string(),
+            }],
+        };
+
+        let _runtime = build_daemon_worker_runtime(
+            "test-worker".to_string(),
+            PathBuf::from("./var/test-worker"),
+            &backend,
+            Some(&caps),
+            None,
+        )
+        .expect("build daemon runtime with active prompt & skill");
     }
 }

@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 
 use cognitive_cognition::{
     assess_task,
-    skill_acquisition::{SkillAcquisitionRegistry, SkillLifecycleState},
+    skill_acquisition::{
+        detect_capability_gap, CapabilityInventory, SkillAcquisitionRegistry, SkillLifecycleState,
+    },
     symbolic_planner::{
         plan_goap_astar, validate_deterministic_plan, DeterministicPlan, GoapPlanRequest,
-        SymbolicKnowledgeBase, TypedAction,
+        SymbolicFact, SymbolicKnowledgeBase, SymbolicRule, TypedAction,
     },
     CognitiveBudget, CognitiveSelfModel, ExecutiveMetaController, MetaAction,
     NaiveBayesTextClassifier, ProgressEvent,
@@ -433,195 +435,93 @@ impl<'a> WorkerRuntime<'a> {
         }
 
         let note_text = String::from_utf8_lossy(&note_bytes);
-        let matching_skill = self
-            .active_skill
-            .as_ref()
-            .filter(|s| note_text.to_ascii_lowercase().contains(&s.match_keyword));
 
-        let classical_hit = self.classical_classifier.as_ref().and_then(|clf| {
-            let pred = clf.predict(&note_text);
-            if pred.abstained {
-                return None;
-            }
-            let cat = match pred.predicted_label.as_str() {
-                "project" => NoteCategory::Project,
-                "reminder" => NoteCategory::Reminder,
-                "other" => NoteCategory::Other,
-                _ => return None,
-            };
-            let short = &pred.model_digest_sha256[..12.min(pred.model_digest_sha256.len())];
-            Some(ValidatedClassification {
-                output: cognitive_contracts::NoteClassificationOutput { category: cat },
-                backend_id: format!("classical_nb:{}:v{}:{short}", clf.model_name, clf.version),
-                is_test_fake: false,
-                attempts_used: 1,
-                elapsed_micros: 10,
-                token_usage: TokenUsage {
-                    prompt_tokens: 0,
-                    completion_tokens: 0,
-                },
-            })
-        });
+        let classified = if let Some(table_body) = note_text
+            .strip_prefix("asda:table_to_xlsx\n")
+            .or_else(|| note_text.strip_prefix("asda:table_to_xlsx\r\n"))
+        {
+            let mut granted = BTreeSet::new();
+            granted.insert("fs.sandbox.write".to_string());
+            let has_active_skill = self
+                .asda_registry
+                .as_ref()
+                .and_then(|reg| reg.active_skill("table_to_xlsx_extractor"))
+                .is_some();
 
-        let classified = if let Some(self_model) = self.meta_self_model.clone() {
-            let mut meta = ExecutiveMetaController::new(self_model, self.meta_budget);
-            let assessment = assess_task(
-                "note_classification",
-                &note_text,
-                matching_skill.is_some(),
-                false,
-                Vec::new(),
-                true,
-            );
-            let decision = meta.decide_initial_strategy(&assessment, false);
-            match decision.action {
-                MetaAction::UseLearnedSkill => {
-                    let skill = matching_skill.expect("matching_skill verified");
-                    ValidatedClassification {
+            if has_active_skill {
+                match self.execute_acquired_offline_skill(
+                    "table_to_xlsx_extractor",
+                    &lease.task_id,
+                    table_body,
+                    &granted,
+                ) {
+                    Ok(outcome) => ValidatedClassification {
                         output: cognitive_contracts::NoteClassificationOutput {
-                            category: skill.output_category,
+                            category: NoteCategory::Project,
                         },
-                        backend_id: skill.trace_backend_id(),
+                        backend_id: outcome.backend_id,
                         is_test_fake: false,
                         attempts_used: 1,
-                        elapsed_micros: 40,
+                        elapsed_micros: 100,
                         token_usage: TokenUsage {
                             prompt_tokens: 0,
                             completion_tokens: 0,
                         },
+                    },
+                    Err(err) => {
+                        let reason = err.to_string();
+                        controller.report_malformed_inference(
+                            &lease.task_id,
+                            lease.lease_generation,
+                            &reason,
+                            now_ms + 2,
+                        )?;
+                        return Err(err);
                     }
                 }
-                MetaAction::UseDeterministicRule => {
-                    let lower = note_text.to_ascii_lowercase();
-                    let cat = if lower.starts_with("[reminder]") || lower.starts_with("reminder:") {
-                        NoteCategory::Reminder
-                    } else {
-                        NoteCategory::Project
-                    };
-                    ValidatedClassification {
-                        output: cognitive_contracts::NoteClassificationOutput { category: cat },
-                        backend_id: "deterministic_rule:tag_prefix".into(),
-                        is_test_fake: false,
-                        attempts_used: 1,
-                        elapsed_micros: 25,
-                        token_usage: TokenUsage {
-                            prompt_tokens: 0,
-                            completion_tokens: 0,
-                        },
-                    }
-                }
-                MetaAction::Abstain
-                | MetaAction::RequestClarification
-                | MetaAction::SuspendGlobalPause
-                | MetaAction::DeferOptionalWork => {
-                    let reason = format!("metacognitive_abstain: {}", decision.reason);
-                    controller.report_malformed_inference(
-                        &lease.task_id,
-                        lease.lease_generation,
-                        &reason,
-                        now_ms + 2,
-                    )?;
-                    return Err(ContractError::InvalidState(reason));
-                }
-                _ => {
-                    let chosen_backend = if decision.action == MetaAction::EscalateModel {
-                        self.escalated_backend.unwrap_or(self.backend)
-                    } else {
-                        self.backend
-                    };
-
-                    // Bounded metacognitive monitoring loop: stops on repeated failure
-                    // fingerprint or cognitive budget exhaustion (META-T09, META-T10, META-T17).
-                    let mut final_res: Option<ValidatedClassification> = None;
-                    let mut last_err_reason = String::new();
-                    let max_attempts = self.meta_budget.max_steps.max(1);
-                    for step in 1..=max_attempts {
-                        match classify_note_bounded(chosen_backend, &note_text, 0) {
-                            Ok(res) => {
-                                let ev = ProgressEvent {
-                                    step_index: step,
-                                    fingerprint: format!("ok:{:?}", res.output.category),
-                                    invalid_output: false,
-                                    unknown_external_outcome: false,
-                                    context_chars: note_text.len(),
-                                    tokens_used: u64::from(
-                                        res.token_usage.prompt_tokens
-                                            + res.token_usage.completion_tokens,
-                                    ),
-                                    elapsed_ms: (res.elapsed_micros / 1_000) as u64,
-                                    is_optional_experiment: false,
-                                };
-                                let _ = meta.monitor_and_decide(&ev);
-                                final_res = Some(res);
-                                break;
-                            }
-                            Err(err) => {
-                                last_err_reason = err.to_string();
-                                let ev = ProgressEvent {
-                                    step_index: step,
-                                    fingerprint: format!("err:{last_err_reason}"),
-                                    invalid_output: true,
-                                    unknown_external_outcome: false,
-                                    context_chars: note_text.len(),
-                                    tokens_used: 0,
-                                    elapsed_ms: 1,
-                                    is_optional_experiment: false,
-                                };
-                                let next = meta.monitor_and_decide(&ev);
-                                match next.action {
-                                    MetaAction::TerminateLoopDetected
-                                    | MetaAction::TerminateBudgetExhausted
-                                    | MetaAction::EscalateOwnerReview
-                                    | MetaAction::SuspendGlobalPause => {
-                                        last_err_reason = format!(
-                                            "metacognitive_stopped({:?}): {}",
-                                            next.action, next.reason
-                                        );
-                                        break;
-                                    }
-                                    _ => continue,
-                                }
-                            }
-                        }
-                    }
-
-                    match final_res {
-                        Some(res) => res,
-                        None => {
-                            controller.report_malformed_inference(
-                                &lease.task_id,
-                                lease.lease_generation,
-                                &last_err_reason,
-                                now_ms + 2,
-                            )?;
-                            return Err(ContractError::InvalidState(last_err_reason));
-                        }
-                    }
-                }
+            } else {
+                let mut inventory = CapabilityInventory::default();
+                inventory.granted_permissions = granted;
+                let global_paused = self
+                    .meta_self_model
+                    .as_ref()
+                    .is_some_and(|m| m.global_pause_active);
+                let gap = detect_capability_gap(
+                    &lease.task_id,
+                    &lease.scope,
+                    "table_to_xlsx_extractor",
+                    Some("fs.sandbox.write"),
+                    &inventory,
+                    global_paused,
+                    now_ms,
+                );
+                let reason = format!(
+                    "capability_gap_detected:{}:eligible={}",
+                    gap.requested_capability, gap.eligible_for_research
+                );
+                controller.report_malformed_inference(
+                    &lease.task_id,
+                    lease.lease_generation,
+                    &reason,
+                    now_ms + 2,
+                )?;
+                return Err(ContractError::InvalidState(reason));
             }
-        } else if let Some(skill) = matching_skill {
-            ValidatedClassification {
-                output: cognitive_contracts::NoteClassificationOutput {
-                    category: skill.output_category,
+        } else if note_text.starts_with("goap:") {
+            match self.dispatch_goap_ordinary_task(&note_text, &lease.scope) {
+                Ok(outcome) => ValidatedClassification {
+                    output: cognitive_contracts::NoteClassificationOutput {
+                        category: NoteCategory::Project,
+                    },
+                    backend_id: outcome.backend_id,
+                    is_test_fake: false,
+                    attempts_used: 1,
+                    elapsed_micros: 100,
+                    token_usage: TokenUsage {
+                        prompt_tokens: 0,
+                        completion_tokens: 0,
+                    },
                 },
-                backend_id: skill.trace_backend_id(),
-                is_test_fake: false,
-                attempts_used: 1,
-                elapsed_micros: 50,
-                token_usage: TokenUsage {
-                    prompt_tokens: 0,
-                    completion_tokens: 0,
-                },
-            }
-        } else if let Some(nb_res) = classical_hit {
-            nb_res
-        } else {
-            match classify_note_bounded(
-                self.backend,
-                &note_text,
-                self.config.max_schema_repair_attempts,
-            ) {
-                Ok(res) => res,
                 Err(err) => {
                     let reason = err.to_string();
                     controller.report_malformed_inference(
@@ -631,6 +531,209 @@ impl<'a> WorkerRuntime<'a> {
                         now_ms + 2,
                     )?;
                     return Err(err);
+                }
+            }
+        } else {
+            let matching_skill = self
+                .active_skill
+                .as_ref()
+                .filter(|s| note_text.to_ascii_lowercase().contains(&s.match_keyword));
+
+            let classical_hit = self.classical_classifier.as_ref().and_then(|clf| {
+                let pred = clf.predict(&note_text);
+                if pred.abstained {
+                    return None;
+                }
+                let cat = match pred.predicted_label.as_str() {
+                    "project" => NoteCategory::Project,
+                    "reminder" => NoteCategory::Reminder,
+                    "other" => NoteCategory::Other,
+                    _ => return None,
+                };
+                let short = &pred.model_digest_sha256[..12.min(pred.model_digest_sha256.len())];
+                Some(ValidatedClassification {
+                    output: cognitive_contracts::NoteClassificationOutput { category: cat },
+                    backend_id: format!("classical_nb:{}:v{}:{short}", clf.model_name, clf.version),
+                    is_test_fake: false,
+                    attempts_used: 1,
+                    elapsed_micros: 10,
+                    token_usage: TokenUsage {
+                        prompt_tokens: 0,
+                        completion_tokens: 0,
+                    },
+                })
+            });
+
+            if let Some(self_model) = self.meta_self_model.clone() {
+                let mut meta = ExecutiveMetaController::new(self_model, self.meta_budget);
+                let assessment = assess_task(
+                    "note_classification",
+                    &note_text,
+                    matching_skill.is_some(),
+                    false,
+                    Vec::new(),
+                    true,
+                );
+                let decision = meta.decide_initial_strategy(&assessment, false);
+                match decision.action {
+                    MetaAction::UseLearnedSkill => {
+                        let skill = matching_skill.expect("matching_skill verified");
+                        ValidatedClassification {
+                            output: cognitive_contracts::NoteClassificationOutput {
+                                category: skill.output_category,
+                            },
+                            backend_id: skill.trace_backend_id(),
+                            is_test_fake: false,
+                            attempts_used: 1,
+                            elapsed_micros: 40,
+                            token_usage: TokenUsage {
+                                prompt_tokens: 0,
+                                completion_tokens: 0,
+                            },
+                        }
+                    }
+                    MetaAction::UseDeterministicRule => {
+                        let lower = note_text.to_ascii_lowercase();
+                        let cat =
+                            if lower.starts_with("[reminder]") || lower.starts_with("reminder:") {
+                                NoteCategory::Reminder
+                            } else {
+                                NoteCategory::Project
+                            };
+                        ValidatedClassification {
+                            output: cognitive_contracts::NoteClassificationOutput { category: cat },
+                            backend_id: "deterministic_rule:tag_prefix".into(),
+                            is_test_fake: false,
+                            attempts_used: 1,
+                            elapsed_micros: 25,
+                            token_usage: TokenUsage {
+                                prompt_tokens: 0,
+                                completion_tokens: 0,
+                            },
+                        }
+                    }
+                    MetaAction::Abstain
+                    | MetaAction::RequestClarification
+                    | MetaAction::SuspendGlobalPause
+                    | MetaAction::DeferOptionalWork => {
+                        let reason = format!("metacognitive_abstain: {}", decision.reason);
+                        controller.report_malformed_inference(
+                            &lease.task_id,
+                            lease.lease_generation,
+                            &reason,
+                            now_ms + 2,
+                        )?;
+                        return Err(ContractError::InvalidState(reason));
+                    }
+                    _ => {
+                        let chosen_backend = if decision.action == MetaAction::EscalateModel {
+                            self.escalated_backend.unwrap_or(self.backend)
+                        } else {
+                            self.backend
+                        };
+
+                        // Bounded metacognitive monitoring loop: stops on repeated failure
+                        // fingerprint or cognitive budget exhaustion (META-T09, META-T10, META-T17).
+                        let mut final_res: Option<ValidatedClassification> = None;
+                        let mut last_err_reason = String::new();
+                        let max_attempts = self.meta_budget.max_steps.max(1);
+                        for step in 1..=max_attempts {
+                            match classify_note_bounded(chosen_backend, &note_text, 0) {
+                                Ok(res) => {
+                                    let ev = ProgressEvent {
+                                        step_index: step,
+                                        fingerprint: format!("ok:{:?}", res.output.category),
+                                        invalid_output: false,
+                                        unknown_external_outcome: false,
+                                        context_chars: note_text.len(),
+                                        tokens_used: u64::from(
+                                            res.token_usage.prompt_tokens
+                                                + res.token_usage.completion_tokens,
+                                        ),
+                                        elapsed_ms: (res.elapsed_micros / 1_000) as u64,
+                                        is_optional_experiment: false,
+                                    };
+                                    let _ = meta.monitor_and_decide(&ev);
+                                    final_res = Some(res);
+                                    break;
+                                }
+                                Err(err) => {
+                                    last_err_reason = err.to_string();
+                                    let ev = ProgressEvent {
+                                        step_index: step,
+                                        fingerprint: format!("err:{last_err_reason}"),
+                                        invalid_output: true,
+                                        unknown_external_outcome: false,
+                                        context_chars: note_text.len(),
+                                        tokens_used: 0,
+                                        elapsed_ms: 1,
+                                        is_optional_experiment: false,
+                                    };
+                                    let next = meta.monitor_and_decide(&ev);
+                                    match next.action {
+                                        MetaAction::TerminateLoopDetected
+                                        | MetaAction::TerminateBudgetExhausted
+                                        | MetaAction::EscalateOwnerReview
+                                        | MetaAction::SuspendGlobalPause => {
+                                            last_err_reason = format!(
+                                                "metacognitive_stopped({:?}): {}",
+                                                next.action, next.reason
+                                            );
+                                            break;
+                                        }
+                                        _ => continue,
+                                    }
+                                }
+                            }
+                        }
+
+                        match final_res {
+                            Some(res) => res,
+                            None => {
+                                controller.report_malformed_inference(
+                                    &lease.task_id,
+                                    lease.lease_generation,
+                                    &last_err_reason,
+                                    now_ms + 2,
+                                )?;
+                                return Err(ContractError::InvalidState(last_err_reason));
+                            }
+                        }
+                    }
+                }
+            } else if let Some(skill) = matching_skill {
+                ValidatedClassification {
+                    output: cognitive_contracts::NoteClassificationOutput {
+                        category: skill.output_category,
+                    },
+                    backend_id: skill.trace_backend_id(),
+                    is_test_fake: false,
+                    attempts_used: 1,
+                    elapsed_micros: 50,
+                    token_usage: TokenUsage {
+                        prompt_tokens: 0,
+                        completion_tokens: 0,
+                    },
+                }
+            } else if let Some(nb_res) = classical_hit {
+                nb_res
+            } else {
+                match classify_note_bounded(
+                    self.backend,
+                    &note_text,
+                    self.config.max_schema_repair_attempts,
+                ) {
+                    Ok(res) => res,
+                    Err(err) => {
+                        let reason = err.to_string();
+                        controller.report_malformed_inference(
+                            &lease.task_id,
+                            lease.lease_generation,
+                            &reason,
+                            now_ms + 2,
+                        )?;
+                        return Err(err);
+                    }
                 }
             }
         };
@@ -835,6 +938,98 @@ impl<'a> WorkerRuntime<'a> {
             llm_tokens_used: 0,
             llm_calls: 0,
         })
+    }
+
+    fn dispatch_goap_ordinary_task(
+        &self,
+        note_text: &str,
+        scope: &str,
+    ) -> Result<GoapRuntimeOutcome, ContractError> {
+        #[derive(Debug, Deserialize)]
+        struct StructuredGoapTaskSpec {
+            #[serde(default)]
+            facts: Vec<SymbolicFact>,
+            #[serde(default)]
+            rules: Vec<SymbolicRule>,
+            actions: Vec<TypedAction>,
+            request: GoapPlanRequest,
+        }
+
+        if note_text.starts_with("goap:backup_and_verify") {
+            let mut kb = SymbolicKnowledgeBase::new();
+            kb.add_fact(SymbolicFact {
+                predicate: "source_ready".into(),
+                args: vec!["primary_db".into()],
+                provenance: "worker:goap_dispatch".into(),
+                scope: scope.to_string(),
+            });
+            kb.add_fact(SymbolicFact {
+                predicate: "checksum_tool_ready".into(),
+                args: vec!["primary_db".into()],
+                provenance: "worker:goap_dispatch".into(),
+                scope: scope.to_string(),
+            });
+            kb.add_rule(SymbolicRule {
+                rule_id: "r_backup_prereq".into(),
+                premises: vec![
+                    ("source_ready".into(), vec!["?db".into()]),
+                    ("checksum_tool_ready".into(), vec!["?db".into()]),
+                ],
+                conclusion: ("backup_prereqs_met".into(), vec!["?db".into()]),
+                scope: scope.to_string(),
+                modifies_policy: false,
+            })?;
+
+            let actions = vec![
+                TypedAction {
+                    action_id: "create_backup".into(),
+                    preconditions: BTreeSet::from(["backup_prereqs_met(primary_db)".into()]),
+                    effects_add: BTreeSet::from(["backup_created(primary_db)".into()]),
+                    effects_del: BTreeSet::new(),
+                    required_permission: "ops.backup".into(),
+                    cost: 2,
+                    estimated_wall_ms: 150,
+                    reversible: true,
+                },
+                TypedAction {
+                    action_id: "verify_backup_checksum".into(),
+                    preconditions: BTreeSet::from(["backup_created(primary_db)".into()]),
+                    effects_add: BTreeSet::from(["backup_verified(primary_db)".into()]),
+                    effects_del: BTreeSet::new(),
+                    required_permission: "ops.verify".into(),
+                    cost: 1,
+                    estimated_wall_ms: 80,
+                    reversible: true,
+                },
+            ];
+
+            let req = GoapPlanRequest {
+                initial_state: BTreeSet::new(),
+                goal_state: BTreeSet::from(["backup_verified(primary_db)".into()]),
+                granted_permissions: BTreeSet::from(["ops.backup".into(), "ops.verify".into()]),
+                max_steps: 4,
+                max_cost: 10,
+                max_expansions: 64,
+            };
+
+            self.execute_goap_symbolic_plan(&kb, &actions, &req, 16, 128)
+        } else {
+            let spec_raw = note_text
+                .strip_prefix("goap:")
+                .unwrap_or("")
+                .trim();
+            let spec: StructuredGoapTaskSpec = serde_json::from_str(spec_raw).map_err(|e| {
+                ContractError::InvalidState(format!("invalid goap task spec json: {e}"))
+            })?;
+            let mut kb = SymbolicKnowledgeBase::new();
+            for fact in spec.facts {
+                kb.add_fact(fact);
+            }
+            for rule in spec.rules {
+                kb.add_rule(rule)?;
+            }
+            self.execute_goap_symbolic_plan(&kb, &spec.actions, &spec.request, 16, 128)
+        }
     }
 
     /// Executes an active, independently verified offline ASDA skill directly inside

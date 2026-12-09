@@ -424,6 +424,40 @@ impl ControllerService {
         );
         Ok(summary)
     }
+
+    /// Lists all currently active promoted `evolution_candidates` (prompts and skills)
+    /// along with their verified `content_json`, using existing `DurableStore` queries.
+    pub fn list_active_evolution_candidates(
+        &self,
+    ) -> Result<Vec<cognitive_api::workspace_api::ActiveCandidateSummary>, ContractError> {
+        let candidates = self.store.list_evolution_candidates(None)?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut active = Vec::new();
+        for cand in candidates {
+            if cand.status != "active" {
+                continue;
+            }
+            let key = (cand.kind.clone(), cand.scope.clone(), cand.name.clone());
+            if !seen.insert(key) {
+                continue;
+            }
+            if let Some((view, content_json)) = self
+                .store
+                .get_active_evolution_candidate(&cand.kind, &cand.scope, &cand.name)?
+            {
+                active.push(cognitive_api::workspace_api::ActiveCandidateSummary {
+                    candidate_id: view.candidate_id,
+                    kind: view.kind,
+                    scope: view.scope,
+                    name: view.name,
+                    version: view.version,
+                    digest_sha256: view.artifact_digest_sha256,
+                    content_json,
+                });
+            }
+        }
+        Ok(active)
+    }
 }
 
 impl ControllerEndpoint for ControllerService {
@@ -1402,5 +1436,11 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
         &self,
     ) -> Result<(u64, cognitive_cognition::skill_acquisition::SkillAcquisitionRegistry), ContractError> {
         self.store.load_asda_registry_with_revision()
+    }
+
+    fn list_active_evolution_candidates(
+        &self,
+    ) -> Result<Vec<cognitive_api::workspace_api::ActiveCandidateSummary>, ContractError> {
+        ControllerService::list_active_evolution_candidates(self)
     }
 }
