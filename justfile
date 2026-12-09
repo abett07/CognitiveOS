@@ -83,6 +83,13 @@ bench-dream:
 bench-skill-speedup:
     cargo run --release --offline --example bench_dream_and_skill
 
+# MC0/MC1 Metacognitive Architecture acceptance suite & monitoring overhead benchmark
+test-metacognition:
+    cargo test --offline --test metacognition_mc0_mc1
+
+bench-metacognition:
+    cargo run --release --offline --example bench_metacognition_mc1
+
 # Controlled performance benchmarks (inference table + real Chromium 158 UI benchmark)
 bench: bench-inference bench-ui
 

@@ -12,6 +12,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 cognitive-api.workspace = true
+cognitive-cognition.workspace = true
 cognitive-contracts.workspace = true
 cognitive-controller.workspace = true
 cognitive-inference.workspace = true

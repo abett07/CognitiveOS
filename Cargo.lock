@@ -450,6 +450,7 @@ dependencies = [
  "anyhow",
  "clap",
  "cognitive-api",
+ "cognitive-cognition",
  "cognitive-contracts",
  "cognitive-controller",
  "cognitive-inference",

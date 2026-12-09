@@ -3,8 +3,15 @@
 pub mod dag;
 pub mod depth;
 pub mod extensions_e;
+pub mod metacognition;
 pub mod safety;
 pub mod workflow;
+pub use metacognition::{
+    assess_task, evaluate_revision, CalibrationProfile, CapabilityProfile, CognitiveBudget,
+    CognitiveSelfModel, ExecutiveMetaController, IntelligenceLevel, KnowledgeState, MetaAction,
+    MetaDecision, MonitoringLoop, ProgressEvent, ReasoningStrategy, RevisionEvaluation,
+    RevisionOutcome, TaskAssessment, TaskComplexity, UncertaintyAssessment, UncertaintyKind,
+};
 pub use dag::{
     preview_plan, validate_dag, GoalNodeSpec, GoalNodeStatus, GoalNodeView, GoalPlanSpec,
     GoalPlanView, PlanPreview,

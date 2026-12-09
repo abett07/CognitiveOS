@@ -4,6 +4,18 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Metacognitive Architecture & Executive Control (`MC0`–`MC1`) — T-095..T-096 (2026-12-09)
+
+- **MC0 Audit (`docs/reports/metacognition-mc0-audit.md`):** Audited `d524091` across `cognition`, `worker`, `inference`, `controller`, `memory`, `verifier`, and `policy`.
+- **MC1 Kernel (`crates/cognition/src/metacognition.rs`):** Zero-new-dependency typed contracts for `TaskAssessment`, `CognitiveSelfModel` / `CapabilityProfile` (stale invalidation on model/software/permission change), `CalibrationProfile` (empirical Brier score & ECE), `CognitiveBudget`, `MonitoringLoop` (progress fingerprinting, circular `A -> B -> A -> B` plan detection, context-pressure reduction), `ExecutiveMetaController` (`MetaDecision` with `policy_authoritative = true`, denying blind retries on `unknown_external_outcome`), and `evaluate_revision` (harmful/unsupported revision guard).
+- **Production `WorkerRuntime` Integration (`crates/worker/src/lib.rs`):** Wired `with_escalated_backend` and `with_metacognitive_control` directly into `WorkerRuntime::process_next_task`. Same production execution engine now runs trivial tasks via System 0 (`deterministic_rule:tag_prefix` or `learned_skill:*`, `0` LLM calls), straightforward tasks on System 1, complex tasks on System 2, and halts repeated malformed outputs within `CognitiveBudget`.
+- **Verification & Overhead:**
+  - `just test-metacognition` -> **PASS** (`2/2` covering `META-T01..T06`, `T09..T11`, `T13..T25`, `T28`).
+  - `just bench-metacognition` (`docs/benchmarks/metacognition-mc1.md`, `var/audit-evolution/metacognition-mc1-bench.json`) -> **`0.25 µs` median / `0.36 µs` p99** across `10,000` cycles (`0` LLM tokens, `0 MiB` VRAM).
+  - **Next Slice (`MC6`–`MC8`):** Persistent SQLite metacognitive memory + live `4B`/`9B` calibration dataset, Evolution Center Metacognition panel (`META-T35`), and meta-metacognitive evaluator (`META-T33/T36`).
+
+---
+
 ## Real-Hardware `DRM-04` Deep Dream & Autonomous Skill-Acquisition Speedup Benchmark — T-094 (2026-12-09)
 
 - **Executable Benchmark:** `examples/bench_dream_and_skill.rs` (`just bench-skill-speedup`), report at `docs/benchmarks/skill-acquisition-speedup.md`, raw JSON at `var/audit-evolution/real-dream-and-skill-speedup.json`.

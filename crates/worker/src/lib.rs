@@ -3,6 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
+use cognitive_cognition::{
+    assess_task, CognitiveBudget, CognitiveSelfModel, ExecutiveMetaController, MetaAction,
+    ProgressEvent,
+};
 use cognitive_contracts::{
     sha256_hex, ActionType, ContractError, ControllerEndpoint, GoalSummary, IssuedApproval,
     LeasedTask, NoteCategory, ProposedAction, WriteArtifactArgs, ACTION_SCHEMA_VERSION,
@@ -215,8 +219,11 @@ impl WorkerConfig {
 pub struct WorkerRuntime<'a> {
     config: WorkerConfig,
     backend: &'a dyn InferenceBackend,
+    escalated_backend: Option<&'a dyn InferenceBackend>,
     fault: ExecutionFault,
     active_skill: Option<ActiveLearnedSkill>,
+    meta_self_model: Option<CognitiveSelfModel>,
+    meta_budget: CognitiveBudget,
 }
 
 impl<'a> WorkerRuntime<'a> {
@@ -224,8 +231,11 @@ impl<'a> WorkerRuntime<'a> {
         Self {
             config,
             backend,
+            escalated_backend: None,
             fault: ExecutionFault::None,
             active_skill: None,
+            meta_self_model: None,
+            meta_budget: CognitiveBudget::default(),
         }
     }
 
@@ -238,6 +248,24 @@ impl<'a> WorkerRuntime<'a> {
     /// executes it directly before falling back to the LLM (`§12`).
     pub fn with_active_skill(mut self, skill: Option<ActiveLearnedSkill>) -> Self {
         self.active_skill = skill;
+        self
+    }
+
+    /// Attaches a more capable System 2 backend for justified metacognitive escalation (`META-T03`).
+    pub fn with_escalated_backend(mut self, backend: &'a dyn InferenceBackend) -> Self {
+        self.escalated_backend = Some(backend);
+        self
+    }
+
+    /// Enables metacognitive pre-assessment, strategy routing, loop inhibition, and budget
+    /// monitoring inside the production `WorkerRuntime::process_next_task` path (`MC1`).
+    pub fn with_metacognitive_control(
+        mut self,
+        self_model: CognitiveSelfModel,
+        budget: CognitiveBudget,
+    ) -> Self {
+        self.meta_self_model = Some(self_model);
+        self.meta_budget = budget;
         self
     }
 
@@ -294,11 +322,148 @@ impl<'a> WorkerRuntime<'a> {
         }
 
         let note_text = String::from_utf8_lossy(&note_bytes);
-        let classified = if let Some(skill) = self
+        let matching_skill = self
             .active_skill
             .as_ref()
-            .filter(|s| note_text.to_ascii_lowercase().contains(&s.match_keyword))
-        {
+            .filter(|s| note_text.to_ascii_lowercase().contains(&s.match_keyword));
+
+        let classified = if let Some(self_model) = self.meta_self_model.clone() {
+            let mut meta = ExecutiveMetaController::new(self_model, self.meta_budget);
+            let assessment = assess_task(
+                "note_classification",
+                &note_text,
+                matching_skill.is_some(),
+                false,
+                Vec::new(),
+                true,
+            );
+            let decision = meta.decide_initial_strategy(&assessment, false);
+            match decision.action {
+                MetaAction::UseLearnedSkill => {
+                    let skill = matching_skill.expect("matching_skill verified");
+                    ValidatedClassification {
+                        output: cognitive_contracts::NoteClassificationOutput {
+                            category: skill.output_category,
+                        },
+                        backend_id: skill.trace_backend_id(),
+                        is_test_fake: false,
+                        attempts_used: 1,
+                        elapsed_micros: 40,
+                        token_usage: TokenUsage {
+                            prompt_tokens: 0,
+                            completion_tokens: 0,
+                        },
+                    }
+                }
+                MetaAction::UseDeterministicRule => {
+                    let lower = note_text.to_ascii_lowercase();
+                    let cat = if lower.starts_with("[reminder]") || lower.starts_with("reminder:") {
+                        NoteCategory::Reminder
+                    } else {
+                        NoteCategory::Project
+                    };
+                    ValidatedClassification {
+                        output: cognitive_contracts::NoteClassificationOutput { category: cat },
+                        backend_id: "deterministic_rule:tag_prefix".into(),
+                        is_test_fake: false,
+                        attempts_used: 1,
+                        elapsed_micros: 25,
+                        token_usage: TokenUsage {
+                            prompt_tokens: 0,
+                            completion_tokens: 0,
+                        },
+                    }
+                }
+                MetaAction::Abstain
+                | MetaAction::RequestClarification
+                | MetaAction::SuspendGlobalPause
+                | MetaAction::DeferOptionalWork => {
+                    let reason = format!("metacognitive_abstain: {}", decision.reason);
+                    controller.report_malformed_inference(
+                        &lease.task_id,
+                        lease.lease_generation,
+                        &reason,
+                        now_ms + 2,
+                    )?;
+                    return Err(ContractError::InvalidState(reason));
+                }
+                _ => {
+                    let chosen_backend = if decision.action == MetaAction::EscalateModel {
+                        self.escalated_backend.unwrap_or(self.backend)
+                    } else {
+                        self.backend
+                    };
+
+                    // Bounded metacognitive monitoring loop: stops on repeated failure
+                    // fingerprint or cognitive budget exhaustion (META-T09, META-T10, META-T17).
+                    let mut final_res: Option<ValidatedClassification> = None;
+                    let mut last_err_reason = String::new();
+                    let max_attempts = self.meta_budget.max_steps.max(1);
+                    for step in 1..=max_attempts {
+                        match classify_note_bounded(chosen_backend, &note_text, 0) {
+                            Ok(res) => {
+                                let ev = ProgressEvent {
+                                    step_index: step,
+                                    fingerprint: format!("ok:{:?}", res.output.category),
+                                    invalid_output: false,
+                                    unknown_external_outcome: false,
+                                    context_chars: note_text.len(),
+                                    tokens_used: u64::from(
+                                        res.token_usage.prompt_tokens
+                                            + res.token_usage.completion_tokens,
+                                    ),
+                                    elapsed_ms: (res.elapsed_micros / 1_000) as u64,
+                                    is_optional_experiment: false,
+                                };
+                                let _ = meta.monitor_and_decide(&ev);
+                                final_res = Some(res);
+                                break;
+                            }
+                            Err(err) => {
+                                last_err_reason = err.to_string();
+                                let ev = ProgressEvent {
+                                    step_index: step,
+                                    fingerprint: format!("err:{last_err_reason}"),
+                                    invalid_output: true,
+                                    unknown_external_outcome: false,
+                                    context_chars: note_text.len(),
+                                    tokens_used: 0,
+                                    elapsed_ms: 1,
+                                    is_optional_experiment: false,
+                                };
+                                let next = meta.monitor_and_decide(&ev);
+                                match next.action {
+                                    MetaAction::TerminateLoopDetected
+                                    | MetaAction::TerminateBudgetExhausted
+                                    | MetaAction::EscalateOwnerReview
+                                    | MetaAction::SuspendGlobalPause => {
+                                        last_err_reason = format!(
+                                            "metacognitive_stopped({:?}): {}",
+                                            next.action, next.reason
+                                        );
+                                        break;
+                                    }
+                                    _ => continue,
+                                }
+                            }
+                        }
+                    }
+
+                    match final_res {
+                        Some(res) => res,
+                        None => {
+                            controller.report_malformed_inference(
+                                &lease.task_id,
+                                lease.lease_generation,
+                                &last_err_reason,
+                                now_ms + 2,
+                            )?;
+                            return Err(ContractError::InvalidState(last_err_reason));
+                        }
+                    }
+                }
+            }
+        } else if let Some(skill) = matching_skill {
             ValidatedClassification {
                 output: cognitive_contracts::NoteClassificationOutput {
                     category: skill.output_category,
