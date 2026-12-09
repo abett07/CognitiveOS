@@ -1,5 +1,6 @@
 //! Sandboxed deterministic local tools, atomic same-FS publication, and artifact verification (§8.1, §11).
 
+pub mod asda_vertical_slice;
 pub mod multimodal;
 pub mod obsidian_bridge;
 pub use multimodal::{

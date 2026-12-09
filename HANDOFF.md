@@ -4,6 +4,20 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## `ASDA0`–`ASDA2`: Autonomous Capability-Gap Detection, Bounded Research & End-to-End Table-to-XLSX Vertical Slice — T-147..T-150 (2026-12-09)
+
+- **`ASDA0` Audit (`docs/reports/asda0-browser-research-skill-audit.md`):** Independently audited `extension/`, `crates/connectors/`, `crates/engineering/src/self_rewrite.rs`, `crates/memory/src/evolution_e3.rs`, and `crates/cognition/src/metacognition.rs` at `9cb234d`, explicitly recording what is implemented vs. deferred (Playwright/live public web browsing remains disabled pending ASDA2 expansion).
+- **`ASDA1`–`ASDA5` Core (`crates/cognition/src/skill_acquisition.rs`, `tests/asda1_asda5_core_policy.rs` `6/6`):**
+  - `detect_capability_gap`: checks active skills/tools/classical models/GOAP actions first to prevent redundant research; denies `Authorization` gaps (`authorization_gap_cannot_trigger_research`) and `global_pause` (`global_pause_active`).
+  - `ResearchPolicy::validate_url`: denies SSRF (`169.254.*`, `10.*`, `192.168.*`, `100.64.*`, loopback unless test-allowlisted), `file://`, embedded `@` credentials, and unlisted hosts.
+  - `SkillAcquisitionRegistry`: enforces quarantine non-execution, immediate rejection of prompt-injected / shell-piping `SKILL.md` candidates, exact-digest activation, failed-update non-overwrite of working v1, and rollback.
+  - Added strict-CSP (zero `<script>`) **Skill Acquisition Center (ASDA)** card to `/dashboard/evolution` (`crates/dashboard/src/views.rs`).
+- **`ASDA2` Bounded HTTP, `bwrap` Lab Probe & End-to-End Vertical Slice (`crates/tools/src/asda_vertical_slice.rs` `6/6`, `tests/asda0_asda2_vertical_slice.rs` `1/1`):**
+  - End-to-end test proves: unfamiliar task (`NoLlmInferenceBackend`) -> gap detection -> unauthenticated bounded HTTP fetch (`0` cookies/auth headers) -> malicious `SKILL.md` quarantined & rejected -> real `bwrap --unshare-net --clearenv` isolation probe -> pure-Rust table-to-XLSX synthesis verified independently via `DEF-004` (`parse_bounded_xlsx_bytes`) -> exact-digest promotion -> original task resumed -> second unseen CSV task reused **100% offline & LLM-free** without redundant research -> failed v2 update preserves v1.
+- **Verification:** `just check && just test-all` PASS (`0` failures); all 4 live workstation services `active`.
+
+---
+
 ## Non-LLM Dream + GOAP Runtime, Real `4B` vs `9B` Cross-Model Transfer & Live Obsidian Vault — T-144..T-146 (2026-12-09)
 
 - **1. Non-LLM Dream Learning Loop & GOAP Runtime (`crates/memory/src/classical_dream.rs`, `crates/worker/src/lib.rs`, `tests/ma4_ma5_non_llm_dream_and_goap_runtime.rs` `2/2`):**

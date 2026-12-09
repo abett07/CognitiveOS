@@ -1242,6 +1242,18 @@ pub fn render_evolution_html(
     html.push_str("<pre class=\"mono\">cogctl obsidian export --db ./var/controller/cognitive.db --vault ./var/obsidian-vault --scope personal\ncogctl obsidian import --vault ./var/obsidian-vault</pre>\n");
     html.push_str("</section>\n");
 
+    let skill_candidate_count = candidates.iter().filter(|c| c.kind == "skill").count();
+    html.push_str("<section id=\"evo-asda\" aria-labelledby=\"evo-asda-title\">\n<h2 id=\"evo-asda-title\">Skill Acquisition Center (ASDA)</h2>\n");
+    html.push_str("<div class=\"kpi-grid\">\n");
+    html.push_str("<div class=\"kpi-card\"><div class=\"kpi-label\">Lifecycle Pipeline</div><div class=\"kpi-val\"><code>Discovered &rarr; Quarantined &rarr; Verified &rarr; Authorized &rarr; Active</code></div></div>\n");
+    html.push_str("<div class=\"kpi-card\"><div class=\"kpi-label\">Authorization-Gap Policy</div><div class=\"kpi-val\"><span class=\"pill-err\">DENIED (Never Triggers Research)</span></div></div>\n");
+    html.push_str(&format!(
+        "<div class=\"kpi-card\"><div class=\"kpi-label\">LLM-Independent Skill Tracking</div><div class=\"kpi-val\"><span class=\"pill-ok\">0-Token Preferred</span> ({skill_candidate_count} tracked)</div></div>\n"
+    ));
+    html.push_str("</div>\n");
+    html.push_str("<p class=\"muted\">Autonomous capability-gap detection checks active skills, builtin tools, classical models, GOAP actions, and symbolic predicates before allowing bounded allowlisted HTTP/API research. Missing permissions are classified as <code>authorization</code> gaps and denied from research; quarantined candidates never execute automatically and require independent verification plus exact SHA-256 digest authorization before activation.</p>\n");
+    html.push_str("</section>\n");
+
     html.push_str(page_tail());
     html
 }
