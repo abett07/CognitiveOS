@@ -114,6 +114,9 @@ bench-di8-self-rewrite:
 drill-v15-migration:
     cargo run --release --offline --example drill_v13_to_v15_migration
 
+bench-ma4-classical:
+    cargo run --release --offline --example bench_ma4_classical_vs_llm
+
 # Controlled performance benchmarks (inference table + real Chromium 158 UI benchmark)
 bench: bench-inference bench-ui
 

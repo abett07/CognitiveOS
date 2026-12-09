@@ -1,6 +1,8 @@
 //! Deterministic System 0 scheduling for the local classification workflow.
 
+pub mod classical_ml;
 pub mod conceptual_intelligence;
+pub use classical_ml::{ClassicalPrediction, NaiveBayesTextClassifier};
 pub mod dag;
 pub mod depth;
 pub mod extensions_e;

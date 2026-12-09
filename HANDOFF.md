@@ -4,6 +4,15 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## `MA0`, `MA4`, `MA6`, `MA7`–`MA8`: Classical ML, Explicit `NoLlm` Mode & Obsidian Bridge — T-135..T-138 (2026-12-09)
+
+- **`MA0` Audit (`docs/reports/ma0-model-dependency-and-inventory.md`):** Mapped every CognitiveOS capability by LLM dependency and inventoried all locked/installed models (`4B`, `9B`, `27B`, `2B`, `Qwen4-35B` blocked).
+- **`MA4` Classical ML (`crates/cognition/src/classical_ml.rs`, `just bench-ma4-classical`, `docs/benchmarks/ma4-classical-ml-vs-llm.md`):** Zero-dep pure-Rust Multinomial Naive Bayes (`unigram+bigram`, Laplace smoothing, confidence+margin abstention, exact SHA-256 digest). Trained in `493 µs` on `n=60` (`13.9 KB` serialized): on `classification_di1_protected_40.json` (`n=40`) achieved **`29/40` (`72.5%`) overall**, **`100.0%` precision (`0.0` selective risk) on `47.5%` covered notes (`19/19`)**, **`5.86 µs`/note**, **`0` tokens**, **`0 MiB` VRAM**.
+- **`MA6` Explicit `NoLlm` Mode (`crates/inference/src/lib.rs`):** Added `NoLlmInferenceBackend` returning typed `no_llm_mode_active` refusal while deterministic tasks, classical ML, symbolic math, world model, PDF/DOCX/XLSX parsing, and Obsidian bridge remain 100% operational (`tests/ma4_ma8_classical_nollm_obsidian.rs`).
+- **`MA7`–`MA8` Optional Obsidian Bridge (`crates/tools/src/obsidian_bridge.rs`):** SQLite remains authoritative; pure-Rust 16-folder Markdown + YAML frontmatter export with wikilinks, atomic writes, scope filtering, secret scrubbing, owner-edit conflict preservation, deletion propagation, symlink denial, and reviewable import proposals flagging embedded prompt injections.
+
+---
+
 ## Isolated `MC9` / `DI9` Live Pi `v13 -> v15` Dry-Run Migration & Rollback Drill — T-133..T-134 (2026-12-09)
 
 - **Dry-Run Drill (`examples/drill_v13_to_v15_migration.rs`, `just drill-v15-migration`, `var/audit-daily/v13-to-v15-dry-run-drill.json`):**

@@ -1,6 +1,7 @@
 //! Sandboxed deterministic local tools, atomic same-FS publication, and artifact verification (§8.1, §11).
 
 pub mod multimodal;
+pub mod obsidian_bridge;
 pub use multimodal::{
     analyze_csv_numeric_column, answer_from_document_sections, generate_validated_csv,
     generate_validated_markdown_report, parse_bounded_text_document, DocumentAnswer,

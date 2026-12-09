@@ -476,3 +476,35 @@ impl InferenceBackend for FailoverInferenceBackend {
         }
     }
 }
+
+/// Explicit `no_llm` operational mode backend (`MA6`, `§13`, `§25`).
+/// Guarantees zero LLM calls, zero hidden cloud fallbacks, and typed fail-closed refusal
+/// whenever a task attempts to invoke neural inference while LLM-free mode is active.
+#[derive(Debug, Clone, Default)]
+pub struct NoLlmInferenceBackend;
+
+impl InferenceBackend for NoLlmInferenceBackend {
+    fn backend_id(&self) -> &str {
+        "no_llm_mode"
+    }
+
+    fn is_test_fake(&self) -> bool {
+        false
+    }
+
+    fn health_check(&self) -> Result<(), ContractError> {
+        Err(ContractError::PolicyDenied {
+            reason: "no_llm_mode_active: neural inference intentionally disabled".into(),
+        })
+    }
+
+    fn complete_structured_note(
+        &self,
+        _note_text: &str,
+        _repair_hint: Option<&str>,
+    ) -> Result<String, ContractError> {
+        Err(ContractError::PolicyDenied {
+            reason: "no_llm_mode_active: task requires unavailable semantic LLM inference".into(),
+        })
+    }
+}
