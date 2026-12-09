@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at_utc": "2026-12-09T13:08:17Z",
-  "git_commit": "cefade0",
+  "generated_at_utc": "2026-12-09T13:10:49Z",
+  "git_commit": "f2d92ba",
   "counts": {
     "api_routes": 71,
     "cli_subcommands": 34,

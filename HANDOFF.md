@@ -4,6 +4,22 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Full Dashboard Sweep, P0 Security Hardening & Live Rollout — T-063..T-065 (2026-12-09)
+
+- **`T-063` Full `/dashboard/*` Action Sweep & CLI Inventory (`tests/dashboard_full_action_sweep.rs`):**
+  - Exercised all `16` interactive dashboard POST forms and all `10` `/dashboard/*` GET routes end-to-end through real HTTP + SQLite with strict CSP (`default-src 'none'`). Fixed `just inventory` CLI scanner (`34` `cogctl` subcommands, `71` Axum routes, `30` integration test suites).
+- **`T-064` P0 Security & Production Admission (`tests/p0_security_and_admission.rs`, `3/3` pass):**
+  - **`SEC-02` Encrypted Backup & Key Recovery (`crates/memory/src/encrypted_backup.rs`):** ChaCha20-Poly1305 AEAD + PBKDF2-HMAC-SHA256 (`100,000` iters) using locked `ring 0.17.14` (zero new downloads); verified round-trip SQLite restore + `PRAGMA integrity_check=ok`, plus fail-closed rejection on wrong passphrase or 1-bit tamper.
+  - **`SEC-03` Atomic Token Rotation (`POST /v1/auth/rotate`, `crates/api/src/lib.rs`):** Atomically rotates active bearer credential and revokes all active sessions; verified immediate `401` on old bearer + old session cookie and `403` on `<24B` candidate without disrupting active auth.
+  - **`SEC-11/12` + `COG-02` Admission & Replan (`crates/controller/src/lib.rs`):** Added `admit_worker_schedule` enforcing clock-drift & storage-pressure floors; verified changed-deadline replan revises unfinished goal node without touching completed sibling.
+- **`T-065` Owner-Present Live Rollout & Controlled Pi Recovery Drill (`f2d92ba`):**
+  - Cross-compiled ARM64 Pi binary (`sh scripts/build-t008-pi-controller.sh`), deployed to live Pi 4B (`sh scripts/deploy-pi-user-systemd.sh`, pre-deploy backup `cognitive-backup-20261209T130911Z-5361.db`, `34.5°C`, `throttled=0x0`), and deployed updated workstation worker (`sh scripts/deploy-workstation-worker-systemd.sh`, live Tailscale `goal-2073ee2a900c1c9f` completed via `bonsai-2.5-27b` on `attempt=1`).
+  - Verified live Pi `/dashboard`, `/dashboard/models`, `/dashboard/observatory` (`HTTP 200`, strict CSP, dark-mode tokens, skip-link) and `/v1/events/stream` (`HTTP 200`, `text/event-stream`, echoes `Last-Event-ID`).
+  - Executed controlled live `systemctl --user restart cognitive-controller.service` on Pi: recovered in **`658.8 ms`** with **100% exact JSON state match** on `goal-2073ee2a900c1c9f` (evidence: `var/audit-daily/live-rollout-and-recovery.json`).
+  - `just verify-release`: **`6/7` gates PASS, `1/7` OPEN (`pi_24h_soak_and_recovery_drill` collecting toward `2026-12-10 03:10 CST`), `0` FAILED**.
+
+---
+
 ## Harness Engineering, Verification & Repair — T-059..T-062 (Section 0, 2026-12-09)
 
 - **`T-059` Full Section 0.2 Agent-Executable Harness (`scripts/harness.py`, `justfile`):**

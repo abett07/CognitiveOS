@@ -1,6 +1,6 @@
 # CognitiveOS v3 — Feature Coverage & Traceability Matrix
 
-- **Generated:** `2026-12-09T13:08:17Z` | **Commit:** `cefade0`
+- **Generated:** `2026-12-09T13:10:49Z` | **Commit:** `f2d92ba`
 - **Scanned Surface:** `71` Axum routes, `34` `cogctl` subcommands, `11` SQL migrations, `4` connector modules, `30` integration test suites.
 - **Subsystem Denominator:** `9/12` verified, `2` partial, `1` intentionally disabled (live external connectors).
 

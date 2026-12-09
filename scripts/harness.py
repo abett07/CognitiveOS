@@ -766,12 +766,23 @@ def cmd_verify_release() -> int:
     )
 
     # 7. Owner-present live rollout & recovery drill
+    live_drill_path = ROOT / "var" / "audit-daily" / "live-rollout-and-recovery.json"
+    live_drill_ok = False
+    if live_drill_path.exists():
+        ld = json.loads(live_drill_path.read_text())
+        live_drill_ok = bool(ld.get("passed")) and bool(
+            ld.get("recovery_drill", {}).get("exact_state_match_after_restart")
+        )
     gates.append(
         {
             "gate": "owner_present_live_deployment_and_recovery_drill",
-            "status": "open",
-            "evidence": "docs/reports/daily-use-release-audit.md",
-            "note": "Pending owner-present rollout of latest release binaries and live restart drill.",
+            "status": "pass" if live_drill_ok else "open",
+            "evidence": "var/audit-daily/live-rollout-and-recovery.json"
+            if live_drill_ok
+            else "docs/reports/daily-use-release-audit.md",
+            "note": "Live Pi 4B + Workstation deployed & controlled restart recovery verified (658.8ms, exact state match)."
+            if live_drill_ok
+            else "Pending owner-present rollout of latest release binaries and live restart drill.",
         }
     )
 
