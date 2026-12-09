@@ -4,6 +4,18 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Parallel `ASDA9` Curriculum & Expanded Obsidian Export + `ASDA11` Security & Recovery Qualification — T-154..T-155 (2026-12-09)
+
+- **1. `ASDA9` Bounded Self-Education Curriculum & Expanded Obsidian Export (`crates/cognition/src/curriculum.rs`, `crates/cli/src/main.rs`, `tests/asda9_curriculum_and_obsidian.rs` `3/3`):**
+  - `plan_self_education_curriculum`: deterministically prioritizes authorized, goal-linked, feasible gaps by task demand, verified failures, and token savings penalized by risk & acquisition cost, enforcing `max_items`, `max_total_cost_ms`, `max_risk_score`, and `global_paused` (`0` selected).
+  - Extended `cogctl obsidian export` to export `08-Skills/`, `12-Evolution/`, and `14-Models/model-capability-profiles.md` across both v13 and v15 SQLite DBs while preserving owner edits; refreshed `/home/gypsy/Documents/CognitiveOS-Vault` (`6` exported files, `sqlite_authoritative: true`).
+- **2. `ASDA11` Security & Restart-Recovery Qualification (`crates/cognition/src/skill_acquisition.rs`, `tests/asda11_security_and_recovery.rs` `4/4`):**
+  - Added `suspend_skill`, `revoke_skill` (clears active & rollback pointer, invalidates `independent_eval_passed`), and integrity-checked JSON checkpoint restart recovery (`to_checkpoint_json` / `from_checkpoint_json`).
+  - Verified mid-acquisition restart recovery (zero duplicates, exact digest), mid-acquisition `GlobalPauseActive`, suspension/rollback/revocation lifecycle, and zero-network/zero-LLM offline durability (`NoLlmInferenceBackend`).
+- **Verification:** `just check && just test-all` PASS (`0` failures); all 4 workstation services `active`. **All ASDA0–ASDA11 software phases are complete**; only the time-gated 24h Pi soak (`2026-12-10 03:10 CST`) and owner-authorized live `v13 -> v15` rollout remain.
+
+---
+
 ## Parallel `ASDA10` Browser Skill, `ASDA8` Classical Regression/Anomaly & `ASDA7` Genuine `9B` Self-Rewrite Retry — T-151..T-153 (2026-12-09)
 
 - **1. `ASDA10` Experiment 2 — Multi-Page Browser Workflow Acquisition (`crates/tools/src/browser_skill_acquisition.rs` `3/3`, `tests/asda10_browser_workflow_acquisition.rs` `2/2`):**

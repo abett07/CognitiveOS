@@ -3,6 +3,7 @@
 pub mod classical_ml;
 pub mod classical_regression;
 pub mod conceptual_intelligence;
+pub mod curriculum;
 pub mod model_agnostic_eval;
 pub mod skill_acquisition;
 pub mod symbolic_planner;

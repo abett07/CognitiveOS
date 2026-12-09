@@ -1212,6 +1212,180 @@ fn main() -> Result<()> {
                         }
                     }
 
+                    // Export evolution candidates (if table exists in SQLite) into 08-Skills and 12-Evolution.
+                    let mut candidate_scopes = std::collections::BTreeMap::new();
+                    if let Ok(candidates) = store.list_evolution_candidates(scope.as_deref()) {
+                        for cand in candidates {
+                            candidate_scopes.insert(cand.candidate_id.clone(), cand.scope.clone());
+                            if scope.is_none() {
+                                allowed_scopes.insert(cand.scope.clone());
+                            }
+                            let (folder, knowledge_type) =
+                                if cand.kind == "skill" || cand.kind == "prompt" {
+                                    ("08-Skills", format!("evolution_{}", cand.kind))
+                                } else {
+                                    ("12-Evolution", "evolution_experiment".to_string())
+                                };
+                            let tools_display = if cand.allowed_tools.is_empty() {
+                                "none".to_string()
+                            } else {
+                                cand.allowed_tools.join(", ")
+                            };
+                            records.push(cognitive_tools::obsidian_bridge::ObsidianExportRecord {
+                                record_id: cand.candidate_id.clone(),
+                                knowledge_type,
+                                folder: folder.into(),
+                                title: format!("{} v{} ({})", cand.name, cand.version, cand.kind),
+                                scope: cand.scope.clone(),
+                                revision: cand.version.max(1) as u64,
+                                created_at_ms: cand.created_at_ms,
+                                verified_at_ms: if cand.status == "active" {
+                                    Some(cand.updated_at_ms)
+                                } else {
+                                    None
+                                },
+                                evidence_state: if cand.status == "active" {
+                                    "verified_artifact".into()
+                                } else {
+                                    "proposed_candidate".into()
+                                },
+                                validation_status: cand.status.clone(),
+                                origin: "sqlite.evolution_candidates".into(),
+                                source_refs: vec![cand.artifact_digest_sha256.clone()],
+                                related_ids: if cand.parent_digest.is_empty() {
+                                    Vec::new()
+                                } else {
+                                    vec![cand.parent_digest.clone()]
+                                },
+                                body_markdown: format!(
+                                    "Candidate ID: `{}`\nKind: `{}`\nName: `{}`\nVersion: `{}`\nStatus: `{}`\nArtifact SHA-256: `{}`\nAllowed Tools: `{}`\n",
+                                    cand.candidate_id,
+                                    cand.kind,
+                                    cand.name,
+                                    cand.version,
+                                    cand.status,
+                                    cand.artifact_digest_sha256,
+                                    tools_display
+                                ),
+                                deleted: false,
+                            });
+                        }
+                    }
+
+                    // Export evolution promotions (if table exists in SQLite) into 12-Evolution.
+                    if let Ok(promotions) = store.list_evolution_promotions() {
+                        for promo in promotions {
+                            let matched_scope = candidate_scopes.get(&promo.candidate_id).cloned();
+                            if let Some(ref sc) = scope {
+                                if matched_scope.as_deref() != Some(sc.as_str()) {
+                                    continue;
+                                }
+                            }
+                            let promo_scope = matched_scope
+                                .or_else(|| scope.clone())
+                                .unwrap_or_else(|| "personal".into());
+                            if scope.is_none() {
+                                allowed_scopes.insert(promo_scope.clone());
+                            }
+                            records.push(cognitive_tools::obsidian_bridge::ObsidianExportRecord {
+                                record_id: promo.promotion_id.clone(),
+                                knowledge_type: "evolution_promotion".into(),
+                                folder: "12-Evolution".into(),
+                                title: format!("Promotion {} ({})", promo.promotion_id, promo.status),
+                                scope: promo_scope,
+                                revision: 1,
+                                created_at_ms: promo.created_at_ms,
+                                verified_at_ms: if promo.status == "promoted" || promo.status == "active" {
+                                    Some(promo.updated_at_ms)
+                                } else {
+                                    None
+                                },
+                                evidence_state: "observed_fact".into(),
+                                validation_status: promo.status.clone(),
+                                origin: "sqlite.evolution_promotions".into(),
+                                source_refs: vec![promo.approved_digest_sha256.clone()],
+                                related_ids: vec![promo.candidate_id.clone(), promo.eval_id.clone()],
+                                body_markdown: format!(
+                                    "Promotion ID: `{}`\nCandidate ID: `{}`\nEval ID: `{}`\nStatus: `{}`\nDecided By: `{}`\nApproved Digest: `{}`\n",
+                                    promo.promotion_id,
+                                    promo.candidate_id,
+                                    promo.eval_id,
+                                    promo.status,
+                                    promo.decided_by,
+                                    promo.approved_digest_sha256
+                                ),
+                                deleted: false,
+                            });
+                        }
+                    }
+
+                    // Export concise 14-Models/model-capability-profiles.md summary (SQLite-authoritative).
+                    let meta_records = store
+                        .list_metacognitive_records(scope.as_deref(), 200)
+                        .unwrap_or_default();
+                    let mut model_stats: std::collections::BTreeMap<String, (usize, usize, u64)> =
+                        std::collections::BTreeMap::new();
+                    let mut latest_meta_ts: i64 = 0;
+                    for rec in &meta_records {
+                        if rec.created_at_ms > latest_meta_ts {
+                            latest_meta_ts = rec.created_at_ms;
+                        }
+                        let entry = model_stats.entry(rec.model_id.clone()).or_insert((0, 0, 0));
+                        entry.0 += 1;
+                        if rec.verified_correct {
+                            entry.1 += 1;
+                        }
+                        entry.2 = entry.2.saturating_add(rec.latency_ms.max(0) as u64);
+                    }
+                    let mut models_body = String::from(
+                        "SQLite remains 100% authoritative for all model capability profiles, calibration metrics, and routing decisions.\n\n\
+                         ## Observed-Performance Routing Contract\n\
+                         - `NaiveBayes`: Pure-Rust classical ML fast path (zero LLM tokens, microsecond latency, abstains on OOD/low-confidence).\n\
+                         - `4B`: Local 4B tier (`ternary-bonsai-2-4b`) for bounded structured tasks and low-complexity drafts.\n\
+                         - `9B`: Local 9B tier (`ternary-bonsai-2-9b-ptq1_0`) for higher-complexity reasoning, synthesis, and escalation.\n\n\
+                         ## Observed SQLite Metacognitive Telemetry\n",
+                    );
+                    if model_stats.is_empty() {
+                        models_body.push_str(
+                            "No verified `metacognitive_records` present in scope yet; default conservative `NaiveBayes` -> `4B` -> `9B` routing applies.\n",
+                        );
+                    } else {
+                        models_body.push_str("| Model ID | Samples | Verified Correct | Avg Latency (ms) |\n| --- | ---: | ---: | ---: |\n");
+                        for (model_id, (count, correct, total_lat)) in &model_stats {
+                            let avg_lat = if *count > 0 { total_lat / (*count as u64) } else { 0 };
+                            models_body.push_str(&format!(
+                                "| `{model_id}` | {count} | {correct} | {avg_lat} |\n"
+                            ));
+                        }
+                    }
+                    let model_scope = scope.clone().unwrap_or_else(|| "personal".into());
+                    allowed_scopes.insert(model_scope.clone());
+                    records.push(cognitive_tools::obsidian_bridge::ObsidianExportRecord {
+                        record_id: "model-capability-profiles".into(),
+                        knowledge_type: "model_capability_profile".into(),
+                        folder: "14-Models".into(),
+                        title: "Model Capability Profiles".into(),
+                        scope: model_scope,
+                        revision: 1,
+                        created_at_ms: latest_meta_ts,
+                        verified_at_ms: if meta_records.is_empty() {
+                            None
+                        } else {
+                            Some(latest_meta_ts)
+                        },
+                        evidence_state: if meta_records.is_empty() {
+                            "static_contract".into()
+                        } else {
+                            "observed_fact".into()
+                        },
+                        validation_status: "verified".into(),
+                        origin: "sqlite.metacognitive_records".into(),
+                        source_refs: vec!["sqlite:metacognitive_records".into()],
+                        related_ids: Vec::new(),
+                        body_markdown: models_body,
+                        deleted: false,
+                    });
+
                     // Safe fallback status note if no goals or world-model observations exist yet.
                     if records.is_empty() {
                         let fallback_scope = scope.clone().unwrap_or_else(|| "personal".into());

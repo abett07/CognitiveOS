@@ -486,6 +486,10 @@ impl SkillAcquisitionRegistry {
         self.candidates.get(candidate_id)
     }
 
+    pub fn candidate_count(&self) -> usize {
+        self.candidates.len()
+    }
+
     /// Quarantines an incoming skill candidate. Candidates with prompt-injection or
     /// dangerous-shell findings are immediately marked `Rejected`. Quarantined candidates
     /// NEVER execute automatically.
@@ -679,5 +683,112 @@ impl SkillAcquisitionRegistry {
             .insert(capability_name.to_string(), prev_id.clone());
 
         Ok(prev_id)
+    }
+
+    /// Suspends the currently active skill for `capability_name`, transitioning it to
+    /// `SkillLifecycleState::Suspended`, removing it from `active_by_capability`, and
+    /// recording the suspension reason while preserving any rollback pointer.
+    pub fn suspend_skill(
+        &mut self,
+        capability_name: &str,
+        reason: &str,
+    ) -> Result<String, ContractError> {
+        let active_id = self
+            .active_by_capability
+            .get(capability_name)
+            .cloned()
+            .ok_or_else(|| {
+                ContractError::NotFound(format!(
+                    "no active skill for capability '{capability_name}'"
+                ))
+            })?;
+
+        let cand = self.candidates.get_mut(&active_id).ok_or_else(|| {
+            ContractError::NotFound(format!("active candidate '{active_id}' missing"))
+        })?;
+
+        cand.state = SkillLifecycleState::Suspended;
+        cand.rejection_reason = Some(if reason.trim().is_empty() {
+            "suspended".to_string()
+        } else {
+            reason.to_string()
+        });
+        self.active_by_capability.remove(capability_name);
+
+        Ok(active_id)
+    }
+
+    /// Revokes the currently active skill for `capability_name`, transitioning it to
+    /// `SkillLifecycleState::Revoked`, removing it from `active_by_capability`, clearing
+    /// any rollback pointer for security, invalidating prior verification, and recording
+    /// the revocation reason.
+    pub fn revoke_skill(
+        &mut self,
+        capability_name: &str,
+        reason: &str,
+    ) -> Result<String, ContractError> {
+        let active_id = self
+            .active_by_capability
+            .get(capability_name)
+            .cloned()
+            .ok_or_else(|| {
+                ContractError::NotFound(format!(
+                    "no active skill for capability '{capability_name}'"
+                ))
+            })?;
+
+        let cand = self.candidates.get_mut(&active_id).ok_or_else(|| {
+            ContractError::NotFound(format!("active candidate '{active_id}' missing"))
+        })?;
+
+        cand.state = SkillLifecycleState::Revoked;
+        cand.independent_eval_passed = false;
+        cand.rejection_reason = Some(if reason.trim().is_empty() {
+            "revoked".to_string()
+        } else {
+            reason.to_string()
+        });
+        self.active_by_capability.remove(capability_name);
+        self.rollback_by_capability.remove(capability_name);
+
+        Ok(active_id)
+    }
+
+    /// Serializes the full registry state (including in-flight `Quarantined`/`Verified`
+    /// candidates, active skills, and rollback pointers) to a deterministic JSON checkpoint
+    /// for restart recovery.
+    pub fn to_checkpoint_json(&self) -> Result<String, ContractError> {
+        serde_json::to_string(self).map_err(|e| ContractError::Serialization(e.to_string()))
+    }
+
+    /// Restores a `SkillAcquisitionRegistry` from a JSON checkpoint produced by
+    /// `to_checkpoint_json`, validating referential integrity and failing closed on
+    /// malformed or inconsistent checkpoints.
+    pub fn from_checkpoint_json(raw: &str) -> Result<Self, ContractError> {
+        let reg: Self =
+            serde_json::from_str(raw).map_err(|e| ContractError::Serialization(e.to_string()))?;
+
+        for (cap, active_id) in &reg.active_by_capability {
+            let cand = reg.candidates.get(active_id).ok_or_else(|| {
+                ContractError::InvalidState(format!(
+                    "checkpoint active candidate '{active_id}' for capability '{cap}' missing"
+                ))
+            })?;
+            if cand.state != SkillLifecycleState::Active || !cand.independent_eval_passed {
+                return Err(ContractError::InvalidState(format!(
+                    "checkpoint active candidate '{active_id}' for capability '{cap}' is not Active and independently verified"
+                )));
+            }
+        }
+
+        for (cap, rollback_id) in &reg.rollback_by_capability {
+            if !reg.candidates.contains_key(rollback_id) {
+                return Err(ContractError::InvalidState(format!(
+                    "checkpoint rollback candidate '{rollback_id}' for capability '{cap}' missing"
+                )));
+            }
+        }
+
+        Ok(reg)
     }
 }
