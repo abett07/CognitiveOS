@@ -4,6 +4,19 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Owner-Authorized Live Schema v13 Rollout — T-089 (2026-12-09)
+
+- **Deployed Commit:** `bb6dd39` (`main`) across both Raspberry Pi 4B (`cognitive-controller`) and Ubuntu 26.04.1 Workstation (`cognitive-worker`).
+- **Pre-Upgrade Backup:** `cognitive-backup-20261209T143243Z-6067.db` (`throttled=0x0`, `35.0°C`, both `cognitive-controller.service` and `cognitive-backup.timer` `active`).
+- **Live Verification (`var/audit-daily/live-v13-rollout.json`):**
+  - `GET /v1/system/health`: `schema_version=13`, `nodes_count=2`.
+  - `GET /v1/evolution/status`: `evolution_paused=true` (strictly disabled by default until owner opts in).
+  - `GET /dashboard/evolution`: `HTTP 200`, strict CSP `default-src 'none'`, DRM-03 & DRM-11 controls live.
+  - `GET /v1/events/stream`: `HTTP 200`, echoes `Last-Event-ID` + `schema_version=13`.
+  - Live Tailscale goal: `goal-e92a2fdb33ddf338` completed cleanly (`category=project`, `backend=llama_http:bonsai-2.5-27b`, `attempt=1`).
+
+---
+
 ## Deepened Dream Engine (`DRM-03`, `DRM-11`, Scheduled Tick & Chromium UI) — T-085..T-088 (2026-12-09)
 
 - **New Dream Cycles (`crates/memory/src/evolution.rs`):**
