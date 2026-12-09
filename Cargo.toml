@@ -13,6 +13,7 @@ members = [
     "crates/career",
     "crates/contracts",
     "crates/cognition",
+    "crates/connectors",
     "crates/policy",
     "crates/memory",
     "crates/inference",
@@ -50,6 +51,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 cognitive-career = { path = "crates/career" }
 cognitive-cognition = { path = "crates/cognition" }
+cognitive-connectors = { path = "crates/connectors" }
 cognitive-contracts = { path = "crates/contracts" }
 cognitive-policy = { path = "crates/policy" }
 cognitive-memory = { path = "crates/memory" }
@@ -65,6 +67,7 @@ cognitive-cli = { path = "crates/cli" }
 [dependencies]
 cognitive-career.workspace = true
 cognitive-api.workspace = true
+cognitive-connectors.workspace = true
 cognitive-dashboard.workspace = true
 cognitive-engineering.workspace = true
 cognitive-contracts.workspace = true

@@ -3,6 +3,7 @@
 pub use cognitive_api as api;
 pub use cognitive_career as career;
 pub use cognitive_cli as cli;
+pub use cognitive_connectors as connectors;
 pub use cognitive_dashboard as dashboard;
 pub use cognitive_engineering as engineering;
 pub use cognitive_contracts as contracts;

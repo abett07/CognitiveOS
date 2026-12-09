@@ -413,6 +413,37 @@ impl DurableStore {
             .map_err(storage)?
             .ok_or_else(|| ContractError::NotFound(format!("notification {notification_id}")))
     }
+
+    pub fn list_notifications(&self, limit: usize) -> Result<Vec<NotificationView>, ContractError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT notification_id, scope, title, body, status, created_at_ms, acked_at_ms
+                 FROM notifications
+                 ORDER BY created_at_ms DESC, notification_id ASC
+                 LIMIT ?1",
+            )
+            .map_err(storage)?;
+        let out = stmt
+            .query_map([limit as i64], |r| {
+                Ok(NotificationView {
+                    notification_id: r.get(0)?,
+                    scope: r.get(1)?,
+                    title: r.get(2)?,
+                    body: r.get(3)?,
+                    status: r.get(4)?,
+                    created_at_ms: r.get(5)?,
+                    acked_at_ms: r.get(6)?,
+                })
+            })
+            .map_err(storage)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(storage)?;
+        Ok(out)
+    }
 }
 
 fn storage(error: rusqlite::Error) -> ContractError {

@@ -11,6 +11,9 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub mod workspace_api;
+pub use workspace_api::ExtendedWorkspaceHost;
+
 use axum::extract::{Form, Path as AxumPath, Query, Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -127,8 +130,8 @@ pub fn validate_bind_security(
     Ok(())
 }
 
-pub trait FullControllerHost: ControllerHost + CareerHost {}
-impl<T: ControllerHost + CareerHost> FullControllerHost for T {}
+pub trait FullControllerHost: ControllerHost + CareerHost + ExtendedWorkspaceHost {}
+impl<T: ControllerHost + CareerHost + ExtendedWorkspaceHost> FullControllerHost for T {}
 
 #[derive(Clone)]
 pub struct ApiServerState {
@@ -595,10 +598,12 @@ pub fn build_authenticated_router(state: ApiServerState) -> Router {
         .route("/dashboard/career/mock/decide", post(handle_dashboard_mock_decide))
         .route("/dashboard/career/followup", post(handle_dashboard_followup))
         .route("/dashboard/inbox/capture", post(handle_dashboard_inbox_capture))
+        .merge(workspace_api::extended_dashboard_routes())
         .route_layer(middleware::from_fn(dashboard_security_middleware));
 
     let protected_routes = Router::new()
         .merge(dashboard_routes)
+        .merge(workspace_api::extended_v1_routes())
         .route("/v1/health", get(handle_health))
         .route("/v1/system/health", get(handle_system_health))
         .route("/v1/workers/register", post(handle_register_worker))

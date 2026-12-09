@@ -10,6 +10,18 @@ use crate::DurableStore;
 const THIRTY_DAYS_MS: i64 = 30 * 86_400 * 1_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResearchSourceSummary {
+    pub source_id: String,
+    pub scope: String,
+    pub url: String,
+    pub excerpt: String,
+    pub content_sha256: String,
+    pub fetched_at_ms: i64,
+    pub published_at_ms: i64,
+    pub revision: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResearchIngestResult {
     pub source_id: String,
     pub url: String,
@@ -328,6 +340,52 @@ impl DurableStore {
             completed_commitment_ids,
             open_commitment_ids,
         })
+    }
+
+    pub fn list_research_sources(
+        &self,
+        scope: Option<&str>,
+    ) -> Result<Vec<ResearchSourceSummary>, ContractError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT source_id, scope, url, excerpt, content_sha256,
+                        fetched_at_ms, published_at_ms, revision
+                 FROM research_sources
+                 WHERE (?1 IS NULL OR scope = ?1)
+                 ORDER BY fetched_at_ms DESC, source_id ASC",
+            )
+            .map_err(storage)?;
+        let out = stmt
+            .query_map(params![scope], |r| {
+                Ok(ResearchSourceSummary {
+                    source_id: r.get(0)?,
+                    scope: r.get(1)?,
+                    url: r.get(2)?,
+                    excerpt: r.get(3)?,
+                    content_sha256: r.get(4)?,
+                    fetched_at_ms: r.get(5)?,
+                    published_at_ms: r.get(6)?,
+                    revision: r.get(7)?,
+                })
+            })
+            .map_err(storage)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(storage)?;
+        Ok(out)
+    }
+
+    pub fn list_projects(&self) -> Result<Vec<ProjectBoardView>, ContractError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT project_id FROM projects ORDER BY created_at_ms DESC, project_id ASC")
+            .map_err(storage)?;
+        let ids = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(storage)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(storage)?;
+        ids.into_iter().map(|id| self.get_project_board(&id)).collect()
     }
 }
 

@@ -1,0 +1,1509 @@
+//! Extended `/v1/*` JSON API and `/dashboard/*` interactive HTML handlers covering
+//! Increments B–E (universal search, compartments, connectors, threads, artifacts,
+//! workflows + visual graph, project Kanban boards, cited research, decisions,
+//! period review, and deduplicated webhook ingress).
+
+use std::collections::BTreeMap;
+
+use axum::extract::{Form, Path as AxumPath, Query, State};
+use axum::http::StatusCode;
+use axum::response::Html;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use cognitive_cognition::{WorkflowDefinition, WorkflowDryRunReport};
+use cognitive_contracts::ops::CaptureInboxRequest;
+use cognitive_contracts::ContractError;
+use cognitive_dashboard::{
+    render_connectors_html, render_intelligence_html, render_projects_html, render_search_html,
+    render_workflow_graph_html, render_workflows_html, render_workspace_html,
+};
+use cognitive_memory::automation::{WorkflowRunView, WorkflowVersionView};
+use cognitive_memory::compartments::{CompartmentKind, CompartmentView, ConnectorView};
+use cognitive_memory::ingestion::UniversalSearchHit;
+use cognitive_memory::intelligence_d::DecisionJournalEntry;
+use cognitive_memory::research_and_projects::{
+    CitedResearchReport, PeriodReviewSummary, ProjectBoardView, ResearchIngestResult,
+    ResearchSourceSummary,
+};
+use cognitive_memory::sync_assistant::NotificationView;
+use cognitive_memory::workspace_ui::{
+    ConversationMessageView, ConversationThreadView, WorkspaceArtifactView,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{clock_or_system_ms, map_error_response, ApiErrorEnvelope, ApiServerState};
+
+pub trait ExtendedWorkspaceHost: Send + 'static {
+    fn universal_search(
+        &self,
+        allowed_scopes: &[&str],
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<UniversalSearchHit>, ContractError>;
+
+    fn list_compartments(&self) -> Result<Vec<CompartmentView>, ContractError>;
+    fn create_compartment(
+        &mut self,
+        compartment_id: &str,
+        name: &str,
+        kind: CompartmentKind,
+        scope: &str,
+        now_ms: i64,
+    ) -> Result<CompartmentView, ContractError>;
+    fn grant_compartment_read(
+        &mut self,
+        from_id: &str,
+        to_id: &str,
+        now_ms: i64,
+    ) -> Result<(), ContractError>;
+    fn revoke_compartment_read(&mut self, from_id: &str, to_id: &str) -> Result<(), ContractError>;
+
+    fn list_connectors(&self) -> Result<Vec<ConnectorView>, ContractError>;
+    fn get_connector(&self, connector_id: &str) -> Result<ConnectorView, ContractError>;
+    fn install_connector(
+        &mut self,
+        connector_id: &str,
+        kind: &str,
+        display_name: &str,
+        scopes: &[String],
+        token_ref: Option<&str>,
+        now_ms: i64,
+    ) -> Result<ConnectorView, ContractError>;
+    fn set_connector_enabled(
+        &mut self,
+        connector_id: &str,
+        enabled: bool,
+        now_ms: i64,
+    ) -> Result<ConnectorView, ContractError>;
+    fn revoke_connector(
+        &mut self,
+        connector_id: &str,
+        now_ms: i64,
+    ) -> Result<ConnectorView, ContractError>;
+    fn list_notifications(&self, limit: usize) -> Result<Vec<NotificationView>, ContractError>;
+
+    fn list_threads(
+        &self,
+        scope: Option<&str>,
+        include_archived: bool,
+    ) -> Result<Vec<ConversationThreadView>, ContractError>;
+    fn create_thread(
+        &mut self,
+        thread_id: &str,
+        scope: &str,
+        title: &str,
+        model_id: &str,
+        now_ms: i64,
+    ) -> Result<ConversationThreadView, ContractError>;
+    fn append_thread_message(
+        &mut self,
+        thread_id: &str,
+        role: &str,
+        content: &str,
+        model_id: Option<&str>,
+        now_ms: i64,
+    ) -> Result<ConversationMessageView, ContractError>;
+    fn get_thread_messages(
+        &self,
+        thread_id: &str,
+    ) -> Result<Vec<ConversationMessageView>, ContractError>;
+
+    fn list_workspace_artifacts(
+        &self,
+        scope: Option<&str>,
+    ) -> Result<Vec<WorkspaceArtifactView>, ContractError>;
+    fn save_workspace_artifact(
+        &mut self,
+        artifact_id: &str,
+        scope: &str,
+        title: &str,
+        format: &str,
+        content: &str,
+        now_ms: i64,
+    ) -> Result<WorkspaceArtifactView, ContractError>;
+    fn verify_workspace_artifact(
+        &mut self,
+        artifact_id: &str,
+        expected_sha256: &str,
+        now_ms: i64,
+    ) -> Result<WorkspaceArtifactView, ContractError>;
+
+    fn list_workflow_versions(&self) -> Result<Vec<WorkflowVersionView>, ContractError>;
+    fn get_workflow_definition(
+        &self,
+        workflow_id: &str,
+        version: i64,
+    ) -> Result<WorkflowDefinition, ContractError>;
+    fn save_workflow_version(
+        &mut self,
+        def: &WorkflowDefinition,
+        now_ms: i64,
+    ) -> Result<WorkflowVersionView, ContractError>;
+    fn test_workflow_version(
+        &mut self,
+        workflow_id: &str,
+        version: i64,
+        fixture_ctx: &BTreeMap<String, String>,
+        now_ms: i64,
+    ) -> Result<WorkflowDryRunReport, ContractError>;
+    fn activate_workflow_version(
+        &mut self,
+        workflow_id: &str,
+        version: i64,
+        now_ms: i64,
+    ) -> Result<WorkflowVersionView, ContractError>;
+    fn trigger_workflow_run(
+        &mut self,
+        workflow_id: &str,
+        trigger_event_id: &str,
+        state_json: &str,
+        now_ms: i64,
+    ) -> Result<(WorkflowRunView, bool), ContractError>;
+    fn list_workflow_runs(
+        &self,
+        workflow_id: Option<&str>,
+    ) -> Result<Vec<WorkflowRunView>, ContractError>;
+
+    fn list_projects(&self) -> Result<Vec<ProjectBoardView>, ContractError>;
+    fn create_project(
+        &mut self,
+        project_id: &str,
+        scope: &str,
+        name: &str,
+        now_ms: i64,
+    ) -> Result<ProjectBoardView, ContractError>;
+    fn add_project_item(
+        &mut self,
+        item_id: &str,
+        project_id: &str,
+        title: &str,
+        lane: &str,
+        goal_id: Option<&str>,
+        now_ms: i64,
+    ) -> Result<ProjectBoardView, ContractError>;
+    fn move_project_item_lane(
+        &mut self,
+        item_id: &str,
+        new_lane: &str,
+        now_ms: i64,
+    ) -> Result<(), ContractError>;
+    fn get_project_board(&self, project_id: &str) -> Result<ProjectBoardView, ContractError>;
+
+    fn ingest_research_source(
+        &mut self,
+        scope: &str,
+        url: &str,
+        published_at_ms: i64,
+        excerpt: &str,
+        now_ms: i64,
+    ) -> Result<ResearchIngestResult, ContractError>;
+    fn list_research_sources(
+        &self,
+        scope: Option<&str>,
+    ) -> Result<Vec<ResearchSourceSummary>, ContractError>;
+    fn build_cited_research_report(
+        &self,
+        scope: &str,
+        topic: &str,
+        claims: &[(String, Option<String>)],
+    ) -> Result<CitedResearchReport, ContractError>;
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_decision(
+        &mut self,
+        decision_id: &str,
+        scope: &str,
+        choice: &str,
+        alternatives: &[String],
+        evidence_refs: &[String],
+        outcome_note: Option<&str>,
+        revision_of_id: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), ContractError>;
+    fn list_decisions(&self, scope: &str) -> Result<Vec<DecisionJournalEntry>, ContractError>;
+    fn generate_period_review(&self, scope: &str) -> Result<PeriodReviewSummary, ContractError>;
+}
+
+// --- Route builders ---
+
+pub(crate) fn extended_dashboard_routes() -> Router<ApiServerState> {
+    Router::new()
+        .route("/dashboard/search", get(handle_dash_search))
+        .route("/dashboard/workspace", get(handle_dash_workspace))
+        .route("/dashboard/threads", post(handle_dash_create_thread))
+        .route("/dashboard/threads/message", post(handle_dash_thread_message))
+        .route("/dashboard/artifacts", post(handle_dash_save_artifact))
+        .route("/dashboard/artifacts/verify", post(handle_dash_verify_artifact))
+        .route("/dashboard/connectors", get(handle_dash_connectors))
+        .route("/dashboard/compartments", post(handle_dash_create_compartment))
+        .route("/dashboard/compartments/grant", post(handle_dash_grant_compartment))
+        .route("/dashboard/connectors/install", post(handle_dash_install_connector))
+        .route("/dashboard/connectors/action", post(handle_dash_connector_action))
+        .route("/dashboard/workflows", get(handle_dash_workflows).post(handle_dash_save_workflow))
+        .route("/dashboard/workflows/{id}/{ver}", get(handle_dash_workflow_graph))
+        .route("/dashboard/workflows/action", post(handle_dash_workflow_action))
+        .route("/dashboard/projects", get(handle_dash_projects).post(handle_dash_create_project))
+        .route("/dashboard/projects/items", post(handle_dash_add_project_item))
+        .route("/dashboard/projects/items/move", post(handle_dash_move_project_item))
+        .route("/dashboard/intelligence", get(handle_dash_intelligence))
+        .route("/dashboard/research", post(handle_dash_ingest_research))
+        .route("/dashboard/decisions", post(handle_dash_record_decision))
+}
+
+pub(crate) fn extended_v1_routes() -> Router<ApiServerState> {
+    Router::new()
+        .route("/v1/search", get(handle_v1_search))
+        .route(
+            "/v1/compartments",
+            get(handle_v1_list_compartments).post(handle_v1_create_compartment),
+        )
+        .route("/v1/compartments/grant", post(handle_v1_grant_compartment))
+        .route(
+            "/v1/connectors",
+            get(handle_v1_list_connectors).post(handle_v1_install_connector),
+        )
+        .route("/v1/connectors/{id}/enable", post(handle_v1_enable_connector))
+        .route("/v1/connectors/{id}/disable", post(handle_v1_disable_connector))
+        .route("/v1/connectors/{id}/revoke", post(handle_v1_revoke_connector))
+        .route("/v1/threads", get(handle_v1_list_threads).post(handle_v1_create_thread))
+        .route(
+            "/v1/threads/{id}/messages",
+            get(handle_v1_list_thread_messages).post(handle_v1_append_thread_message),
+        )
+        .route(
+            "/v1/artifacts",
+            get(handle_v1_list_artifacts).post(handle_v1_save_artifact),
+        )
+        .route(
+            "/v1/artifacts/{id}/{ver}/verify",
+            post(handle_v1_verify_artifact),
+        )
+        .route(
+            "/v1/workflows",
+            get(handle_v1_list_workflows).post(handle_v1_save_workflow),
+        )
+        .route(
+            "/v1/workflows/{id}/{ver}/test",
+            post(handle_v1_test_workflow),
+        )
+        .route(
+            "/v1/workflows/{id}/{ver}/activate",
+            post(handle_v1_activate_workflow),
+        )
+        .route("/v1/workflows/{id}/trigger", post(handle_v1_trigger_workflow))
+        .route(
+            "/v1/projects",
+            get(handle_v1_list_projects).post(handle_v1_create_project),
+        )
+        .route("/v1/projects/{id}/items", post(handle_v1_add_project_item))
+        .route(
+            "/v1/projects/items/{item_id}/move",
+            post(handle_v1_move_project_item),
+        )
+        .route(
+            "/v1/research",
+            get(handle_v1_research_report).post(handle_v1_ingest_research),
+        )
+        .route(
+            "/v1/decisions",
+            get(handle_v1_list_decisions).post(handle_v1_record_decision),
+        )
+        .route("/v1/review/period", get(handle_v1_period_review))
+        .route("/v1/webhooks/{source}", post(handle_v1_webhook_ingress))
+}
+
+// --- Wire & query types ---
+
+#[derive(Debug, Default, Deserialize)]
+struct SearchQuery {
+    q: Option<String>,
+    scope: Option<String>,
+    scopes: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WorkspaceQuery {
+    thread_id: Option<String>,
+    scope: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ScopeQuery {
+    scope: Option<String>,
+    topic: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashThreadForm {
+    thread_id: String,
+    scope: String,
+    title: String,
+    model_id: String,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashThreadMsgForm {
+    thread_id: String,
+    role: String,
+    content: String,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashArtifactForm {
+    artifact_id: String,
+    scope: String,
+    title: String,
+    format: String,
+    content: String,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashArtifactVerifyForm {
+    artifact_id: String,
+    expected_sha256: String,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashCompartmentForm {
+    compartment_id: String,
+    name: String,
+    kind: String,
+    scope: String,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashGrantForm {
+    from_id: String,
+    to_id: String,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashInstallConnectorForm {
+    connector_id: String,
+    kind: String,
+    display_name: String,
+    scopes: Option<String>,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashConnectorActionForm {
+    connector_id: String,
+    action: String,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashWorkflowSaveForm {
+    definition_json: String,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashWorkflowActionForm {
+    workflow_id: String,
+    version: i64,
+    action: String,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashProjectForm {
+    project_id: String,
+    scope: String,
+    name: String,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashProjectItemForm {
+    project_id: String,
+    item_id: String,
+    title: String,
+    lane: String,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashMoveProjectItemForm {
+    item_id: String,
+    new_lane: String,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashResearchForm {
+    scope: String,
+    url: String,
+    excerpt: String,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashDecisionForm {
+    decision_id: String,
+    scope: String,
+    choice: String,
+    alternatives: Option<String>,
+    evidence_refs: Option<String>,
+    now_ms: Option<i64>,
+}
+
+// --- JSON payloads ---
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CreateCompartmentWire {
+    pub compartment_id: String,
+    pub name: String,
+    pub kind: CompartmentKind,
+    pub scope: String,
+    pub now_ms: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct GrantCompartmentWire {
+    pub from_id: String,
+    pub to_id: String,
+    pub now_ms: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct InstallConnectorWire {
+    pub connector_id: String,
+    pub kind: String,
+    pub display_name: String,
+    pub scopes: Vec<String>,
+    pub token_ref: Option<String>,
+    pub now_ms: Option<i64>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct ClockBodyWire {
+    pub now_ms: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CreateThreadWire {
+    pub thread_id: String,
+    pub scope: String,
+    pub title: String,
+    pub model_id: String,
+    pub now_ms: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AppendMessageWire {
+    pub role: String,
+    pub content: String,
+    pub model_id: Option<String>,
+    pub now_ms: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SaveArtifactWire {
+    pub artifact_id: String,
+    pub scope: String,
+    pub title: String,
+    pub format: String,
+    pub content: String,
+    pub now_ms: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct VerifyArtifactWire {
+    pub expected_sha256: String,
+    pub now_ms: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SaveWorkflowWire {
+    pub definition: WorkflowDefinition,
+    pub now_ms: Option<i64>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct TestWorkflowWire {
+    #[serde(default)]
+    pub fixture_ctx: BTreeMap<String, String>,
+    pub now_ms: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TriggerWorkflowWire {
+    pub trigger_event_id: String,
+    pub state_json: String,
+    pub now_ms: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CreateProjectWire {
+    pub project_id: String,
+    pub scope: String,
+    pub name: String,
+    pub now_ms: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AddProjectItemWire {
+    pub item_id: String,
+    pub title: String,
+    pub lane: String,
+    pub goal_id: Option<String>,
+    pub now_ms: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MoveProjectItemWire {
+    pub new_lane: String,
+    pub now_ms: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct IngestResearchWire {
+    pub scope: String,
+    pub url: String,
+    pub published_at_ms: i64,
+    pub excerpt: String,
+    pub now_ms: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RecordDecisionWire {
+    pub decision_id: String,
+    pub scope: String,
+    pub choice: String,
+    #[serde(default)]
+    pub alternatives: Vec<String>,
+    #[serde(default)]
+    pub evidence_refs: Vec<String>,
+    pub outcome_note: Option<String>,
+    pub revision_of_id: Option<String>,
+    pub now_ms: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct WebhookIngressWire {
+    pub event_id: String,
+    pub workflow_id: Option<String>,
+    pub state_json: Option<String>,
+    pub capture_inbox_text: Option<String>,
+    pub scope: Option<String>,
+    pub now_ms: Option<i64>,
+}
+
+// --- Dashboard HTML handlers ---
+
+fn parse_csv_list(raw: Option<&str>, default_if_empty: &[&str]) -> Vec<String> {
+    let parsed: Vec<String> = raw
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    if parsed.is_empty() {
+        default_if_empty.iter().map(|s| (*s).to_string()).collect()
+    } else {
+        parsed
+    }
+}
+
+async fn handle_dash_search(
+    State(state): State<ApiServerState>,
+    Query(q): Query<SearchQuery>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let query_str = q.q.as_deref().unwrap_or("");
+    let scope_str = q.scope.as_deref().unwrap_or("personal");
+    let scopes = parse_csv_list(q.scopes.as_deref().or(q.scope.as_deref()), &["personal"]);
+    let scope_refs: Vec<&str> = scopes.iter().map(String::as_str).collect();
+    let ctl = state.controller.lock().expect("controller mutex");
+    let hits = if query_str.trim().is_empty() {
+        Vec::new()
+    } else {
+        ctl.universal_search(&scope_refs, query_str, q.limit.unwrap_or(50))
+            .map_err(map_error_response)?
+    };
+    Ok(Html(render_search_html(query_str, scope_str, &hits, None)))
+}
+
+fn render_workspace_for(
+    ctl: &dyn ExtendedWorkspaceHost,
+    scope: Option<&str>,
+    selected_thread: Option<&str>,
+    announcement: Option<&str>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let threads = ctl.list_threads(scope, false).map_err(map_error_response)?;
+    let chosen_id = selected_thread.or_else(|| threads.first().map(|t| t.thread_id.as_str()));
+    let messages = match chosen_id {
+        Some(tid) => ctl.get_thread_messages(tid).map_err(map_error_response)?,
+        None => Vec::new(),
+    };
+    let artifacts = ctl
+        .list_workspace_artifacts(scope)
+        .map_err(map_error_response)?;
+    Ok(Html(render_workspace_html(
+        &threads,
+        chosen_id,
+        &messages,
+        &artifacts,
+        announcement,
+    )))
+}
+
+async fn handle_dash_workspace(
+    State(state): State<ApiServerState>,
+    Query(q): Query<WorkspaceQuery>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    render_workspace_for(ctl.as_ref(), q.scope.as_deref(), q.thread_id.as_deref(), None)
+}
+
+async fn handle_dash_create_thread(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashThreadForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let created = ctl
+        .create_thread(&form.thread_id, &form.scope, &form.title, &form.model_id, now_ms)
+        .map_err(map_error_response)?;
+    let msg = format!("Created thread {}", created.thread_id);
+    render_workspace_for(ctl.as_ref(), None, Some(&created.thread_id), Some(&msg))
+}
+
+async fn handle_dash_thread_message(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashThreadMsgForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let appended = ctl
+        .append_thread_message(&form.thread_id, &form.role, &form.content, None, now_ms)
+        .map_err(map_error_response)?;
+    let msg = format!("Added message {} to {}", appended.message_id, form.thread_id);
+    render_workspace_for(ctl.as_ref(), None, Some(&form.thread_id), Some(&msg))
+}
+
+async fn handle_dash_save_artifact(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashArtifactForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let art = ctl
+        .save_workspace_artifact(
+            &form.artifact_id,
+            &form.scope,
+            &form.title,
+            &form.format,
+            &form.content,
+            now_ms,
+        )
+        .map_err(map_error_response)?;
+    let msg = format!("Saved artifact {} v{} ({})", art.artifact_id, art.version, art.status);
+    render_workspace_for(ctl.as_ref(), None, None, Some(&msg))
+}
+
+async fn handle_dash_verify_artifact(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashArtifactVerifyForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let art = ctl
+        .verify_workspace_artifact(&form.artifact_id, &form.expected_sha256, now_ms)
+        .map_err(map_error_response)?;
+    let msg = format!("Verified artifact {} v{}", art.artifact_id, art.version);
+    render_workspace_for(ctl.as_ref(), None, None, Some(&msg))
+}
+
+fn render_connectors_for(
+    ctl: &dyn ExtendedWorkspaceHost,
+    announcement: Option<&str>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let compartments = ctl.list_compartments().map_err(map_error_response)?;
+    let connectors = ctl.list_connectors().map_err(map_error_response)?;
+    let notifications = ctl.list_notifications(25).map_err(map_error_response)?;
+    Ok(Html(render_connectors_html(
+        &compartments,
+        &connectors,
+        &notifications,
+        announcement,
+    )))
+}
+
+async fn handle_dash_connectors(
+    State(state): State<ApiServerState>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    render_connectors_for(ctl.as_ref(), None)
+}
+
+async fn handle_dash_create_compartment(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashCompartmentForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let kind = CompartmentKind::parse(&form.kind).map_err(map_error_response)?;
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let comp = ctl
+        .create_compartment(&form.compartment_id, &form.name, kind, &form.scope, now_ms)
+        .map_err(map_error_response)?;
+    render_connectors_for(ctl.as_ref(), Some(&format!("Created compartment {}", comp.compartment_id)))
+}
+
+async fn handle_dash_grant_compartment(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashGrantForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.grant_compartment_read(&form.from_id, &form.to_id, now_ms)
+        .map_err(map_error_response)?;
+    render_connectors_for(
+        ctl.as_ref(),
+        Some(&format!("Granted {} read visibility to {}", form.from_id, form.to_id)),
+    )
+}
+
+async fn handle_dash_install_connector(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashInstallConnectorForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let scopes = parse_csv_list(form.scopes.as_deref(), &["research"]);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let conn = ctl
+        .install_connector(
+            &form.connector_id,
+            &form.kind,
+            &form.display_name,
+            &scopes,
+            None,
+            now_ms,
+        )
+        .map_err(map_error_response)?;
+    render_connectors_for(
+        ctl.as_ref(),
+        Some(&format!("Installed connector {} (disabled)", conn.connector_id)),
+    )
+}
+
+async fn handle_dash_connector_action(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashConnectorActionForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let conn = match form.action.as_str() {
+        "enable" => ctl
+            .set_connector_enabled(&form.connector_id, true, now_ms)
+            .map_err(map_error_response)?,
+        "disable" => ctl
+            .set_connector_enabled(&form.connector_id, false, now_ms)
+            .map_err(map_error_response)?,
+        "revoke" => ctl
+            .revoke_connector(&form.connector_id, now_ms)
+            .map_err(map_error_response)?,
+        other => {
+            return Err(map_error_response(ContractError::InvalidState(format!(
+                "unknown connector action '{other}'"
+            ))));
+        }
+    };
+    render_connectors_for(
+        ctl.as_ref(),
+        Some(&format!(
+            "Connector {} updated (enabled={}, revoked={})",
+            conn.connector_id, conn.enabled, conn.revoked
+        )),
+    )
+}
+
+fn render_workflows_for(
+    ctl: &dyn ExtendedWorkspaceHost,
+    graph_html: Option<&str>,
+    announcement: Option<&str>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let versions = ctl.list_workflow_versions().map_err(map_error_response)?;
+    let runs = ctl.list_workflow_runs(None).map_err(map_error_response)?;
+    Ok(Html(render_workflows_html(
+        &versions,
+        &runs,
+        graph_html,
+        announcement,
+    )))
+}
+
+async fn handle_dash_workflows(
+    State(state): State<ApiServerState>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    render_workflows_for(ctl.as_ref(), None, None)
+}
+
+async fn handle_dash_workflow_graph(
+    State(state): State<ApiServerState>,
+    AxumPath((workflow_id, ver)): AxumPath<(String, i64)>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    let def = ctl
+        .get_workflow_definition(&workflow_id, ver)
+        .map_err(map_error_response)?;
+    let graph = render_workflow_graph_html(&def).map_err(map_error_response)?;
+    render_workflows_for(ctl.as_ref(), Some(&graph), None)
+}
+
+async fn handle_dash_save_workflow(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashWorkflowSaveForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let def: WorkflowDefinition = serde_json::from_str(&form.definition_json)
+        .map_err(|e| map_error_response(ContractError::Serialization(e.to_string())))?;
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let view = ctl
+        .save_workflow_version(&def, now_ms)
+        .map_err(map_error_response)?;
+    let graph = render_workflow_graph_html(&def).map_err(map_error_response)?;
+    render_workflows_for(
+        ctl.as_ref(),
+        Some(&graph),
+        Some(&format!("Saved workflow {} v{} ({})", view.workflow_id, view.version, view.status)),
+    )
+}
+
+async fn handle_dash_workflow_action(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashWorkflowActionForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let msg = match form.action.as_str() {
+        "test" => {
+            let report = ctl
+                .test_workflow_version(&form.workflow_id, form.version, &BTreeMap::new(), now_ms)
+                .map_err(map_error_response)?;
+            format!(
+                "Tested {} v{} ({} steps)",
+                form.workflow_id,
+                form.version,
+                report.executed_steps.len()
+            )
+        }
+        "activate" => {
+            let v = ctl
+                .activate_workflow_version(&form.workflow_id, form.version, now_ms)
+                .map_err(map_error_response)?;
+            format!("Activated {} v{}", v.workflow_id, v.version)
+        }
+        other => {
+            return Err(map_error_response(ContractError::InvalidState(format!(
+                "unknown workflow action '{other}'"
+            ))));
+        }
+    };
+    render_workflows_for(ctl.as_ref(), None, Some(&msg))
+}
+
+fn render_projects_for(
+    ctl: &dyn ExtendedWorkspaceHost,
+    announcement: Option<&str>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let boards = ctl.list_projects().map_err(map_error_response)?;
+    Ok(Html(render_projects_html(&boards, announcement)))
+}
+
+async fn handle_dash_projects(
+    State(state): State<ApiServerState>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    render_projects_for(ctl.as_ref(), None)
+}
+
+async fn handle_dash_create_project(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashProjectForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let board = ctl
+        .create_project(&form.project_id, &form.scope, &form.name, now_ms)
+        .map_err(map_error_response)?;
+    render_projects_for(ctl.as_ref(), Some(&format!("Created project {}", board.project_id)))
+}
+
+async fn handle_dash_add_project_item(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashProjectItemForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.add_project_item(
+        &form.item_id,
+        &form.project_id,
+        &form.title,
+        &form.lane,
+        None,
+        now_ms,
+    )
+    .map_err(map_error_response)?;
+    render_projects_for(
+        ctl.as_ref(),
+        Some(&format!("Added item {} to {}", form.item_id, form.project_id)),
+    )
+}
+
+async fn handle_dash_move_project_item(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashMoveProjectItemForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.move_project_item_lane(&form.item_id, &form.new_lane, now_ms)
+        .map_err(map_error_response)?;
+    render_projects_for(
+        ctl.as_ref(),
+        Some(&format!("Moved item {} to {}", form.item_id, form.new_lane)),
+    )
+}
+
+fn render_intelligence_for(
+    ctl: &dyn ExtendedWorkspaceHost,
+    scope: &str,
+    topic: &str,
+    announcement: Option<&str>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let sources = ctl
+        .list_research_sources(Some(scope))
+        .map_err(map_error_response)?;
+    let claims: Vec<(String, Option<String>)> = sources
+        .iter()
+        .map(|s| (s.excerpt.clone(), Some(s.source_id.clone())))
+        .collect();
+    let report = ctl
+        .build_cited_research_report(scope, topic, &claims)
+        .map_err(map_error_response)?;
+    let decisions = ctl.list_decisions(scope).map_err(map_error_response)?;
+    let review = ctl.generate_period_review(scope).map_err(map_error_response)?;
+    Ok(Html(render_intelligence_html(
+        scope,
+        &report,
+        &sources,
+        &decisions,
+        &review,
+        announcement,
+    )))
+}
+
+async fn handle_dash_intelligence(
+    State(state): State<ApiServerState>,
+    Query(q): Query<ScopeQuery>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let scope = q.scope.as_deref().unwrap_or("personal");
+    let topic = q.topic.as_deref().unwrap_or("Workspace Synthesis");
+    let ctl = state.controller.lock().expect("controller mutex");
+    render_intelligence_for(ctl.as_ref(), scope, topic, None)
+}
+
+async fn handle_dash_ingest_research(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashResearchForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let res = ctl
+        .ingest_research_source(&form.scope, &form.url, now_ms, &form.excerpt, now_ms)
+        .map_err(map_error_response)?;
+    render_intelligence_for(
+        ctl.as_ref(),
+        &form.scope,
+        "Workspace Synthesis",
+        Some(&format!("Ingested {} rev {}", res.source_id, res.revision)),
+    )
+}
+
+async fn handle_dash_record_decision(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashDecisionForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let alts = parse_csv_list(form.alternatives.as_deref(), &[]);
+    let evs = parse_csv_list(form.evidence_refs.as_deref(), &[]);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.record_decision(
+        &form.decision_id,
+        &form.scope,
+        &form.choice,
+        &alts,
+        &evs,
+        None,
+        None,
+        now_ms,
+    )
+    .map_err(map_error_response)?;
+    render_intelligence_for(
+        ctl.as_ref(),
+        &form.scope,
+        "Workspace Synthesis",
+        Some(&format!("Recorded decision {}", form.decision_id)),
+    )
+}
+
+// --- JSON `/v1/*` handlers ---
+
+async fn handle_v1_search(
+    State(state): State<ApiServerState>,
+    Query(q): Query<SearchQuery>,
+) -> Result<Json<Vec<UniversalSearchHit>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let scopes = parse_csv_list(q.scopes.as_deref().or(q.scope.as_deref()), &["personal"]);
+    let scope_refs: Vec<&str> = scopes.iter().map(String::as_str).collect();
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.universal_search(&scope_refs, q.q.as_deref().unwrap_or(""), q.limit.unwrap_or(50))
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_list_compartments(
+    State(state): State<ApiServerState>,
+) -> Result<Json<Vec<CompartmentView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.list_compartments().map(Json).map_err(map_error_response)
+}
+
+async fn handle_v1_create_compartment(
+    State(state): State<ApiServerState>,
+    Json(body): Json<CreateCompartmentWire>,
+) -> Result<Json<CompartmentView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.create_compartment(
+        &body.compartment_id,
+        &body.name,
+        body.kind,
+        &body.scope,
+        clock_or_system_ms(body.now_ms),
+    )
+    .map(Json)
+    .map_err(map_error_response)
+}
+
+async fn handle_v1_grant_compartment(
+    State(state): State<ApiServerState>,
+    Json(body): Json<GrantCompartmentWire>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.grant_compartment_read(&body.from_id, &body.to_id, clock_or_system_ms(body.now_ms))
+        .map(|()| Json(serde_json::json!({ "granted": true })))
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_list_connectors(
+    State(state): State<ApiServerState>,
+) -> Result<Json<Vec<ConnectorView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.list_connectors().map(Json).map_err(map_error_response)
+}
+
+async fn handle_v1_install_connector(
+    State(state): State<ApiServerState>,
+    Json(body): Json<InstallConnectorWire>,
+) -> Result<Json<ConnectorView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.install_connector(
+        &body.connector_id,
+        &body.kind,
+        &body.display_name,
+        &body.scopes,
+        body.token_ref.as_deref(),
+        clock_or_system_ms(body.now_ms),
+    )
+    .map(Json)
+    .map_err(map_error_response)
+}
+
+async fn handle_v1_enable_connector(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<ClockBodyWire>>,
+) -> Result<Json<ConnectorView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(body.and_then(|b| b.0.now_ms));
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.set_connector_enabled(&id, true, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_disable_connector(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<ClockBodyWire>>,
+) -> Result<Json<ConnectorView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(body.and_then(|b| b.0.now_ms));
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.set_connector_enabled(&id, false, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_revoke_connector(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<ClockBodyWire>>,
+) -> Result<Json<ConnectorView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(body.and_then(|b| b.0.now_ms));
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.revoke_connector(&id, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_list_threads(
+    State(state): State<ApiServerState>,
+    Query(q): Query<ScopeQuery>,
+) -> Result<Json<Vec<ConversationThreadView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.list_threads(q.scope.as_deref(), false)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_create_thread(
+    State(state): State<ApiServerState>,
+    Json(body): Json<CreateThreadWire>,
+) -> Result<Json<ConversationThreadView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.create_thread(
+        &body.thread_id,
+        &body.scope,
+        &body.title,
+        &body.model_id,
+        clock_or_system_ms(body.now_ms),
+    )
+    .map(Json)
+    .map_err(map_error_response)
+}
+
+async fn handle_v1_list_thread_messages(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Vec<ConversationMessageView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.get_thread_messages(&id)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_append_thread_message(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<AppendMessageWire>,
+) -> Result<Json<ConversationMessageView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.append_thread_message(
+        &id,
+        &body.role,
+        &body.content,
+        body.model_id.as_deref(),
+        clock_or_system_ms(body.now_ms),
+    )
+    .map(Json)
+    .map_err(map_error_response)
+}
+
+async fn handle_v1_list_artifacts(
+    State(state): State<ApiServerState>,
+    Query(q): Query<ScopeQuery>,
+) -> Result<Json<Vec<WorkspaceArtifactView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.list_workspace_artifacts(q.scope.as_deref())
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_save_artifact(
+    State(state): State<ApiServerState>,
+    Json(body): Json<SaveArtifactWire>,
+) -> Result<Json<WorkspaceArtifactView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.save_workspace_artifact(
+        &body.artifact_id,
+        &body.scope,
+        &body.title,
+        &body.format,
+        &body.content,
+        clock_or_system_ms(body.now_ms),
+    )
+    .map(Json)
+    .map_err(map_error_response)
+}
+
+async fn handle_v1_verify_artifact(
+    State(state): State<ApiServerState>,
+    AxumPath((id, _ver)): AxumPath<(String, i64)>,
+    Json(body): Json<VerifyArtifactWire>,
+) -> Result<Json<WorkspaceArtifactView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.verify_workspace_artifact(&id, &body.expected_sha256, clock_or_system_ms(body.now_ms))
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_list_workflows(
+    State(state): State<ApiServerState>,
+) -> Result<Json<Vec<WorkflowVersionView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.list_workflow_versions()
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_save_workflow(
+    State(state): State<ApiServerState>,
+    Json(body): Json<SaveWorkflowWire>,
+) -> Result<Json<WorkflowVersionView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.save_workflow_version(&body.definition, clock_or_system_ms(body.now_ms))
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_test_workflow(
+    State(state): State<ApiServerState>,
+    AxumPath((id, ver)): AxumPath<(String, i64)>,
+    body: Option<Json<TestWorkflowWire>>,
+) -> Result<Json<WorkflowDryRunReport>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let (ctx, now_ms) = match body {
+        Some(Json(w)) => (w.fixture_ctx, clock_or_system_ms(w.now_ms)),
+        None => (BTreeMap::new(), clock_or_system_ms(None)),
+    };
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.test_workflow_version(&id, ver, &ctx, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_activate_workflow(
+    State(state): State<ApiServerState>,
+    AxumPath((id, ver)): AxumPath<(String, i64)>,
+    body: Option<Json<ClockBodyWire>>,
+) -> Result<Json<WorkflowVersionView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(body.and_then(|b| b.0.now_ms));
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.activate_workflow_version(&id, ver, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_trigger_workflow(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<TriggerWorkflowWire>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let (run, created_new) = ctl
+        .trigger_workflow_run(
+            &id,
+            &body.trigger_event_id,
+            &body.state_json,
+            clock_or_system_ms(body.now_ms),
+        )
+        .map_err(map_error_response)?;
+    Ok(Json(serde_json::json!({
+        "run": run,
+        "created_new": created_new
+    })))
+}
+
+async fn handle_v1_list_projects(
+    State(state): State<ApiServerState>,
+) -> Result<Json<Vec<ProjectBoardView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.list_projects().map(Json).map_err(map_error_response)
+}
+
+async fn handle_v1_create_project(
+    State(state): State<ApiServerState>,
+    Json(body): Json<CreateProjectWire>,
+) -> Result<Json<ProjectBoardView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.create_project(
+        &body.project_id,
+        &body.scope,
+        &body.name,
+        clock_or_system_ms(body.now_ms),
+    )
+    .map(Json)
+    .map_err(map_error_response)
+}
+
+async fn handle_v1_add_project_item(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<AddProjectItemWire>,
+) -> Result<Json<ProjectBoardView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.add_project_item(
+        &body.item_id,
+        &id,
+        &body.title,
+        &body.lane,
+        body.goal_id.as_deref(),
+        clock_or_system_ms(body.now_ms),
+    )
+    .map(Json)
+    .map_err(map_error_response)
+}
+
+async fn handle_v1_move_project_item(
+    State(state): State<ApiServerState>,
+    AxumPath(item_id): AxumPath<String>,
+    Json(body): Json<MoveProjectItemWire>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.move_project_item_lane(&item_id, &body.new_lane, clock_or_system_ms(body.now_ms))
+        .map(|()| Json(serde_json::json!({ "moved": true, "item_id": item_id, "new_lane": body.new_lane })))
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_research_report(
+    State(state): State<ApiServerState>,
+    Query(q): Query<ScopeQuery>,
+) -> Result<Json<CitedResearchReport>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let scope = q.scope.as_deref().unwrap_or("personal");
+    let topic = q.topic.as_deref().unwrap_or("Workspace Synthesis");
+    let ctl = state.controller.lock().expect("controller mutex");
+    let sources = ctl
+        .list_research_sources(Some(scope))
+        .map_err(map_error_response)?;
+    let claims: Vec<(String, Option<String>)> = sources
+        .into_iter()
+        .map(|s| (s.excerpt, Some(s.source_id)))
+        .collect();
+    ctl.build_cited_research_report(scope, topic, &claims)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_ingest_research(
+    State(state): State<ApiServerState>,
+    Json(body): Json<IngestResearchWire>,
+) -> Result<Json<ResearchIngestResult>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.ingest_research_source(
+        &body.scope,
+        &body.url,
+        body.published_at_ms,
+        &body.excerpt,
+        clock_or_system_ms(body.now_ms),
+    )
+    .map(Json)
+    .map_err(map_error_response)
+}
+
+async fn handle_v1_list_decisions(
+    State(state): State<ApiServerState>,
+    Query(q): Query<ScopeQuery>,
+) -> Result<Json<Vec<DecisionJournalEntry>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let scope = q.scope.as_deref().unwrap_or("personal");
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.list_decisions(scope)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_record_decision(
+    State(state): State<ApiServerState>,
+    Json(body): Json<RecordDecisionWire>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.record_decision(
+        &body.decision_id,
+        &body.scope,
+        &body.choice,
+        &body.alternatives,
+        &body.evidence_refs,
+        body.outcome_note.as_deref(),
+        body.revision_of_id.as_deref(),
+        clock_or_system_ms(body.now_ms),
+    )
+    .map(|()| Json(serde_json::json!({ "recorded": true, "decision_id": body.decision_id })))
+    .map_err(map_error_response)
+}
+
+async fn handle_v1_period_review(
+    State(state): State<ApiServerState>,
+    Query(q): Query<ScopeQuery>,
+) -> Result<Json<PeriodReviewSummary>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let scope = q.scope.as_deref().unwrap_or("personal");
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.generate_period_review(scope)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_webhook_ingress(
+    State(state): State<ApiServerState>,
+    AxumPath(source): AxumPath<String>,
+    Json(body): Json<WebhookIngressWire>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    if body.event_id.trim().is_empty() {
+        return Err(map_error_response(ContractError::InvalidState(
+            "webhook event_id must be non-empty".into(),
+        )));
+    }
+    let now_ms = clock_or_system_ms(body.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+
+    let mut workflow_result = None;
+    let mut replay_deduped = false;
+    if let Some(wf_id) = body.workflow_id.as_deref() {
+        let dedup_key = format!("webhook:{source}:{}", body.event_id);
+        let state_json = body.state_json.as_deref().unwrap_or("{}");
+        let (run, created_new) = ctl
+            .trigger_workflow_run(wf_id, &dedup_key, state_json, now_ms)
+            .map_err(map_error_response)?;
+        replay_deduped = !created_new;
+        workflow_result = Some(run);
+    }
+
+    let mut inbox_id = None;
+    if let Some(text) = body.capture_inbox_text.as_deref() {
+        if !replay_deduped {
+            let item = ctl
+                .capture_inbox_item(
+                    &CaptureInboxRequest {
+                        request_id: format!("wh-{}-{}", source, body.event_id),
+                        raw_text: text.to_string(),
+                        source: format!("webhook:{source}"),
+                        scope: body.scope.clone().unwrap_or_else(|| "inbox.personal".into()),
+                        url_ref: None,
+                        owner_timezone: "America/Chicago".to_string(),
+                    },
+                    now_ms,
+                )
+                .map_err(map_error_response)?;
+            inbox_id = Some(item.inbox_id);
+        }
+    }
+
+    if workflow_result.is_none() && inbox_id.is_none() && !replay_deduped {
+        return Err(map_error_response(ContractError::InvalidState(
+            "webhook must specify workflow_id or capture_inbox_text".into(),
+        )));
+    }
+
+    Ok(Json(serde_json::json!({
+        "source": source,
+        "event_id": body.event_id,
+        "deduplicated_replay": replay_deduped,
+        "workflow_run": workflow_result,
+        "inbox_id": inbox_id
+    })))
+}

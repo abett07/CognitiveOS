@@ -8,4 +8,5 @@ license.workspace = true
 cognitive-career.workspace = true
 cognitive-cognition.workspace = true
 cognitive-contracts.workspace = true
+cognitive-memory.workspace = true
 serde_json.workspace = true

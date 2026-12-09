@@ -186,6 +186,55 @@ enum Subcommands {
         #[arg(long, default_value = "ternary-bonsai-2-9b-ptq1_0")]
         model_id: String,
     },
+    /// Scoped universal search across memory, goals, and inbox (UI-03).
+    Search {
+        #[arg(long)]
+        query: String,
+        #[arg(long, default_value = "personal")]
+        scopes: String,
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
+    },
+    /// List installed external connectors and lifecycle states (INT-01).
+    ConnectorList,
+    /// Install an external connector in disabled-by-default state (INT-01).
+    ConnectorInstall {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        kind: String,
+        #[arg(long)]
+        display_name: Option<String>,
+        #[arg(long, default_value = "research")]
+        scopes: String,
+    },
+    /// Explicitly opt in / enable a non-revoked external connector (INT-01).
+    ConnectorEnable {
+        #[arg(long)]
+        id: String,
+    },
+    /// Disable an enabled external connector without revoking history.
+    ConnectorDisable {
+        #[arg(long)]
+        id: String,
+    },
+    /// Permanently revoke an external connector and scrub local token refs (INT-01).
+    ConnectorRevoke {
+        #[arg(long)]
+        id: String,
+        #[arg(long, default_value = "operator_revoked")]
+        reason: String,
+    },
+    /// Inspect a Kanban project board and its lane items (PERS-13).
+    ProjectBoard {
+        #[arg(long)]
+        project_id: String,
+    },
+    /// List append-only decision journal entries in a scope (PERS-08).
+    DecisionList {
+        #[arg(long, default_value = "personal")]
+        scope: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -749,6 +798,136 @@ fn main() -> Result<()> {
                     serde_json::to_string_pretty(&ctl.build_needs_review_view(now_ms)?)?
                 );
             }
+            return Ok(());
+        }
+        Subcommands::Search {
+            query,
+            scopes,
+            limit,
+        } => {
+            let scope_vec: Vec<String> = scopes
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect();
+            let scope_refs: Vec<&str> = scope_vec.iter().map(String::as_str).collect();
+            let ctl = ControllerService::open(
+                &cli.database,
+                PolicyConfig::strict_local_slice(cli.sandbox_root, cli.allow_labeled_test_fake),
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&ctl.store().universal_search(
+                    &scope_refs,
+                    &query,
+                    limit
+                )?)?
+            );
+            return Ok(());
+        }
+        Subcommands::ConnectorList => {
+            let ctl = ControllerService::open(
+                &cli.database,
+                PolicyConfig::strict_local_slice(cli.sandbox_root, cli.allow_labeled_test_fake),
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&ctl.store().list_connectors()?)?
+            );
+            return Ok(());
+        }
+        Subcommands::ConnectorInstall {
+            id,
+            kind,
+            display_name,
+            scopes,
+        } => {
+            let scope_vec: Vec<String> = scopes
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect();
+            let mut ctl = ControllerService::open(
+                &cli.database,
+                PolicyConfig::strict_local_slice(cli.sandbox_root, cli.allow_labeled_test_fake),
+            )?;
+            let label = display_name.unwrap_or_else(|| id.clone());
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&ctl.store_mut().install_connector(
+                    &id,
+                    &kind,
+                    &label,
+                    &scope_vec,
+                    None,
+                    now_ms,
+                )?)?
+            );
+            return Ok(());
+        }
+        Subcommands::ConnectorEnable { id } => {
+            let mut ctl = ControllerService::open(
+                &cli.database,
+                PolicyConfig::strict_local_slice(cli.sandbox_root, cli.allow_labeled_test_fake),
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&ctl.store_mut().set_connector_enabled(
+                    &id, true, now_ms
+                )?)?
+            );
+            return Ok(());
+        }
+        Subcommands::ConnectorDisable { id } => {
+            let mut ctl = ControllerService::open(
+                &cli.database,
+                PolicyConfig::strict_local_slice(cli.sandbox_root, cli.allow_labeled_test_fake),
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&ctl.store_mut().set_connector_enabled(
+                    &id, false, now_ms
+                )?)?
+            );
+            return Ok(());
+        }
+        Subcommands::ConnectorRevoke { id, reason } => {
+            let mut ctl = ControllerService::open(
+                &cli.database,
+                PolicyConfig::strict_local_slice(cli.sandbox_root, cli.allow_labeled_test_fake),
+            )?;
+            let view = ctl.store_mut().revoke_connector(&id, now_ms)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "connector": view,
+                    "reason": reason
+                }))?
+            );
+            return Ok(());
+        }
+        Subcommands::ProjectBoard { project_id } => {
+            let ctl = ControllerService::open(
+                &cli.database,
+                PolicyConfig::strict_local_slice(cli.sandbox_root, cli.allow_labeled_test_fake),
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&ctl.store().get_project_board(&project_id)?)?
+            );
+            return Ok(());
+        }
+        Subcommands::DecisionList { scope } => {
+            let ctl = ControllerService::open(
+                &cli.database,
+                PolicyConfig::strict_local_slice(cli.sandbox_root, cli.allow_labeled_test_fake),
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&ctl.store().list_decisions(&scope)?)?
+            );
             return Ok(());
         }
         other => {

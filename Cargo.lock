@@ -256,8 +256,10 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "cognitive-career",
+ "cognitive-cognition",
  "cognitive-contracts",
  "cognitive-dashboard",
+ "cognitive-memory",
  "reqwest",
  "serde",
  "serde_json",
@@ -304,6 +306,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognitive-connectors"
+version = "0.1.0"
+dependencies = [
+ "cognitive-cognition",
+ "cognitive-contracts",
+ "cognitive-memory",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "cognitive-contracts"
 version = "0.1.0"
 dependencies = [
@@ -323,6 +338,7 @@ dependencies = [
  "clap",
  "cognitive-api",
  "cognitive-career",
+ "cognitive-cognition",
  "cognitive-contracts",
  "cognitive-memory",
  "cognitive-policy",
@@ -339,6 +355,7 @@ dependencies = [
  "cognitive-career",
  "cognitive-cognition",
  "cognitive-contracts",
+ "cognitive-memory",
  "serde_json",
 ]
 
@@ -385,6 +402,7 @@ dependencies = [
  "cognitive-career",
  "cognitive-cli",
  "cognitive-cognition",
+ "cognitive-connectors",
  "cognitive-contracts",
  "cognitive-controller",
  "cognitive-dashboard",

@@ -3,6 +3,12 @@
 //! Zero Node.js or external CDN dependencies; works offline and with inference disabled.
 //! Escapes all user/model/external text strictly to prevent XSS.
 
+pub mod views;
+pub use views::{
+    render_connectors_html, render_intelligence_html, render_projects_html, render_search_html,
+    render_workflows_html, render_workspace_html,
+};
+
 use cognitive_career::mock_ats::State as MockState;
 use cognitive_career::{ApplicationSnapshotSummary, MockApplicationView};
 use cognitive_contracts::ops::{
@@ -42,21 +48,13 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
     html.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
     html.push_str("<title>CognitiveOS v3 — Local Operator Dashboard</title>\n");
     html.push_str("<style>\n");
-    html.push_str(
-        "body{font-family:system-ui,sans-serif;max-width:1120px;margin:1.5rem auto;padding:0 1rem;line-height:1.45;color:#111;background:#fafafa}\
-         header,section{background:#fff;border:1px solid #d4d4d8;border-radius:8px;padding:1rem 1.25rem;margin-bottom:1rem}\
-         h1,h2,h3{margin-top:0}table{width:100%;border-collapse:collapse;margin-top:.5rem}\
-         th,td{text-align:left;padding:.45rem .5rem;border-bottom:1px solid #e4e4e7;vertical-align:top}\
-         .badge-warn{background:#fef3c7;color:#92400e;padding:.15rem .45rem;border-radius:4px;font-weight:600}\
-         .badge-ok{background:#dcfce7;color:#166534;padding:.15rem .45rem;border-radius:4px;font-weight:600}\
-         form.inline{display:inline;margin-right:.35rem}input{padding:.25rem .4rem;margin-right:.35rem}\
-         button{padding:.35rem .65rem;margin-right:.35rem;cursor:pointer}\n",
-    );
+    html.push_str(views::BASE_DASHBOARD_CSS);
     html.push_str("</style>\n</head>\n<body>\n");
 
     // Live accessible status region (§16.3: announce changed status in text)
     html.push_str("<header role=\"banner\">\n");
     html.push_str("<h1>CognitiveOS v3 — Sovereign Local Controller</h1>\n");
+    html.push_str(&views::render_nav("/dashboard"));
     let pause_banner = if model.health.global_pause_active {
         format!(
             "<span class=\"badge-warn\">GLOBAL PAUSE ACTIVE ({})</span>",

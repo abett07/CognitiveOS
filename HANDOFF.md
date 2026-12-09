@@ -4,6 +4,27 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Latest verified slices — T-043, T-044 & T-045 (Full UI Surface, Optional Live External Connectors & Live Pi v11 Refresh)
+
+- **`T-043` Full Interactive `/dashboard/*` & `/v1/*` Surface (`UI-01..11`):**
+  - Added read/list store helpers in `crates/memory` (`list_compartments`, `list_threads`, `list_workspace_artifacts`, `get_workflow_definition`, `list_workflow_versions`, `list_workflow_runs`, `list_research_sources`, `list_projects`, `list_notifications`).
+  - Added `crates/dashboard/src/views.rs` with strict HTML escaping, shared tab navigation, and zero-`<script>` CSP-compliant views rendered under `/dashboard/search`, `/dashboard/workspace`, `/dashboard/connectors`, `/dashboard/workflows`, `/dashboard/workflows/{id}/{ver}`, `/dashboard/projects`, and `/dashboard/intelligence`.
+  - Added `crates/api/src/workspace_api.rs` (`ExtendedWorkspaceHost`, wired into `FullControllerHost` + `ControllerService`) exposing full `/v1/*` JSON + `/dashboard/*` form POST routes (with CSRF/CSP `dashboard_security_middleware` + constant-time Bearer/session auth) and deduplicated `/v1/webhooks/{source}` ingress.
+- **`T-044` Optional Live External Connector Adapters (`crates/connectors`, `INT-04/05/07/12`):**
+  - Added `cognitive-connectors` workspace crate with disabled-by-default `ConnectorView` checks, URL `allowed_hosts` allowlists, bounded HTTP response reads, and `evaluate_opt_in_connector_action` write/safety-critical gating (`explicit_approval_ref`):
+    - RSS/Atom feed reader (`crates/connectors/src/rss.rs`) -> `ingest_research_source`
+    - GitHub/Gitea REST adapter (`crates/connectors/src/git_forge.rs`) -> read-only issue sync + approval-gated issue comments
+    - Home Assistant REST adapter (`crates/connectors/src/home_assistant.rs`) -> read-only `/api/states` + safety-critical approval-gated service calls
+    - CalDAV / `.ics` `VEVENT` parser & sync (`crates/connectors/src/caldav.rs`) -> `sync_synthetic_calendar_batch` + overlap conflict detection
+- **`T-045` CLI Extensions, SBOM Refresh & Live Two-Node Pi Deployment Refresh:**
+  - Extended `cogctl` (`crates/cli/src/main.rs`) with `search`, `connector-list`, `connector-install`, `connector-enable`, `connector-disable`, `connector-revoke`, `project-board`, and `decision-list`.
+  - Refreshed `docs/sbom-dependencies.md` (`15` workspace + `176` third-party crates).
+  - Rebuilt ARM64 Pi controller binary (`sh scripts/build-t008-pi-controller.sh`), deployed to live Pi 4B (`sh scripts/deploy-pi-user-systemd.sh`, exit `0`, backup `cognitive-backup-20261209T083446Z-3602.db`, `34.5°C`, `throttled=0x0`), and refreshed workstation worker (`sh scripts/deploy-workstation-worker-systemd.sh`, exit `0`, live Tailscale `goal-8d5ebee5b45cc5ad` via `bonsai-2.5-27b`).
+  - Live Pi `/v1/system/health` confirmed `schema_version=11` with `2` nodes, all 8 `/dashboard*` routes returned `HTTP 200` with strict `Content-Security-Policy`, and `http://127.0.0.1:8080/health` remained `{"status":"ok"}`.
+- **Verification (`[Host: Ubuntu 26.04.1 Workstation]` + `[Target: Pi 4B Debian 13.6]`):**
+  - `cargo test --workspace --offline`: **exit 0 (`73 passed; 0 failed`, 0 warnings)** across `58` test binaries/doctests including `live_connectors_and_full_ui` (`2 passed`).
+  - `cargo check --workspace --all-targets --offline` & `git diff --check`: **exit 0**.
+
 ## Latest verified phase — T-040, T-041 & T-042 (Increment E Complete! All Software Increments A–E Done)
 
 - **`T-040` Opt-In Multimodal Consent & Document/Spreadsheet Intelligence (`MM-01/02/03/05/06/08/09`):**

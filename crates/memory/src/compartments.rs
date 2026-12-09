@@ -344,6 +344,39 @@ impl DurableStore {
             )
     }
 
+    pub fn list_compartments(&self) -> Result<Vec<CompartmentView>, ContractError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT compartment_id, name, kind, scope
+                 FROM compartments
+                 ORDER BY compartment_id ASC",
+            )
+            .map_err(storage)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(storage)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(storage)?;
+        rows.into_iter()
+            .map(|(compartment_id, name, kind_raw, scope)| {
+                Ok(CompartmentView {
+                    compartment_id,
+                    name,
+                    kind: CompartmentKind::parse(&kind_raw)?,
+                    scope,
+                })
+            })
+            .collect()
+    }
+
     pub fn list_connectors(&self) -> Result<Vec<ConnectorView>, ContractError> {
         let mut stmt = self
             .conn

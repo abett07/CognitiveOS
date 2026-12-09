@@ -1,7 +1,7 @@
 # CognitiveOS v3 — Software Bill of Materials (SBOM)
 
 - **Source:** Generated offline from `Cargo.lock` via `cargo metadata --offline --format-version 1`.
-- **Workspace crates:** 14
+- **Workspace crates:** 15
 - **Pinned third-party packages:** 176
 
 ## Workspace Crates
@@ -12,6 +12,7 @@
 | `cognitive-career` | `0.1.0` | `Apache-2.0` |
 | `cognitive-cli` | `0.1.0` | `Apache-2.0` |
 | `cognitive-cognition` | `0.1.0` | `Apache-2.0` |
+| `cognitive-connectors` | `0.1.0` | `Apache-2.0` |
 | `cognitive-contracts` | `0.1.0` | `Apache-2.0` |
 | `cognitive-controller` | `0.1.0` | `Apache-2.0` |
 | `cognitive-dashboard` | `0.1.0` | `Apache-2.0` |

@@ -715,6 +715,81 @@ impl DurableStore {
         self.get_skill_version(skill_id, version)
     }
 
+    pub fn get_workflow_definition(
+        &self,
+        workflow_id: &str,
+        version: i64,
+    ) -> Result<WorkflowDefinition, ContractError> {
+        let def_json: String = self
+            .conn
+            .query_row(
+                "SELECT definition_json FROM workflow_versions WHERE workflow_id = ?1 AND version = ?2",
+                params![workflow_id, version],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(storage)?
+            .ok_or_else(|| ContractError::NotFound(format!("workflow {workflow_id} v{version}")))?;
+        serde_json::from_str(&def_json).map_err(|e| ContractError::Serialization(e.to_string()))
+    }
+
+    pub fn list_workflow_versions(&self) -> Result<Vec<WorkflowVersionView>, ContractError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT workflow_id, version, definition_sha256, status, test_passed <> 0
+                 FROM workflow_versions
+                 ORDER BY workflow_id ASC, version DESC",
+            )
+            .map_err(storage)?;
+        let out = stmt
+            .query_map([], |r| {
+                Ok(WorkflowVersionView {
+                    workflow_id: r.get(0)?,
+                    version: r.get(1)?,
+                    definition_sha256: r.get(2)?,
+                    status: r.get(3)?,
+                    test_passed: r.get(4)?,
+                })
+            })
+            .map_err(storage)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(storage)?;
+        Ok(out)
+    }
+
+    pub fn list_workflow_runs(
+        &self,
+        workflow_id: Option<&str>,
+    ) -> Result<Vec<WorkflowRunView>, ContractError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT run_id, workflow_id, workflow_version, trigger_event_id,
+                        status, state_json, status_reason
+                 FROM workflow_runs
+                 WHERE (?1 IS NULL OR workflow_id = ?1)
+                 ORDER BY created_at_ms DESC, run_id ASC",
+            )
+            .map_err(storage)?;
+        let out = stmt
+            .query_map(params![workflow_id], |r| {
+                Ok(WorkflowRunView {
+                    run_id: r.get(0)?,
+                    workflow_id: r.get(1)?,
+                    workflow_version: r.get(2)?,
+                    trigger_event_id: r.get(3)?,
+                    status: r.get(4)?,
+                    state_json: r.get(5)?,
+                    status_reason: r.get(6)?,
+                })
+            })
+            .map_err(storage)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(storage)?;
+        Ok(out)
+    }
+
     pub fn get_skill_version(
         &self,
         skill_id: &str,

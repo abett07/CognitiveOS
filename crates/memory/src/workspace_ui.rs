@@ -427,6 +427,70 @@ impl DurableStore {
         }
         Ok(entry)
     }
+
+    pub fn list_threads(
+        &self,
+        scope: Option<&str>,
+        include_archived: bool,
+    ) -> Result<Vec<ConversationThreadView>, ContractError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT thread_id, scope, title, model_id, archived <> 0, updated_at_ms
+                 FROM conversation_threads
+                 WHERE (?1 IS NULL OR scope = ?1)
+                   AND (?2 = 1 OR archived = 0)
+                 ORDER BY updated_at_ms DESC, thread_id ASC",
+            )
+            .map_err(storage)?;
+        let out = stmt
+            .query_map(params![scope, i32::from(include_archived)], |r| {
+                Ok(ConversationThreadView {
+                    thread_id: r.get(0)?,
+                    scope: r.get(1)?,
+                    title: r.get(2)?,
+                    model_id: r.get(3)?,
+                    archived: r.get(4)?,
+                    updated_at_ms: r.get(5)?,
+                })
+            })
+            .map_err(storage)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(storage)?;
+        Ok(out)
+    }
+
+    pub fn list_workspace_artifacts(
+        &self,
+        scope: Option<&str>,
+    ) -> Result<Vec<WorkspaceArtifactView>, ContractError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT artifact_id, scope, title, format, content, content_sha256, status, version
+                 FROM workspace_artifacts
+                 WHERE (?1 IS NULL OR scope = ?1)
+                 ORDER BY updated_at_ms DESC, artifact_id ASC",
+            )
+            .map_err(storage)?;
+        let out = stmt
+            .query_map(params![scope], |r| {
+                Ok(WorkspaceArtifactView {
+                    artifact_id: r.get(0)?,
+                    scope: r.get(1)?,
+                    title: r.get(2)?,
+                    format: r.get(3)?,
+                    content: r.get(4)?,
+                    content_sha256: r.get(5)?,
+                    status: r.get(6)?,
+                    version: r.get(7)?,
+                })
+            })
+            .map_err(storage)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(storage)?;
+        Ok(out)
+    }
 }
 
 fn storage(error: rusqlite::Error) -> ContractError {

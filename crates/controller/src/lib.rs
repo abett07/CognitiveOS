@@ -606,3 +606,343 @@ impl CareerHost for ControllerService {
             .record_interview_followup(snapshot_id, title, due_local_date, timezone, now_ms)
     }
 }
+
+impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
+    fn universal_search(
+        &self,
+        allowed_scopes: &[&str],
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<cognitive_memory::ingestion::UniversalSearchHit>, ContractError> {
+        self.store.universal_search(allowed_scopes, query, limit)
+    }
+
+    fn list_compartments(
+        &self,
+    ) -> Result<Vec<cognitive_memory::compartments::CompartmentView>, ContractError> {
+        self.store.list_compartments()
+    }
+
+    fn create_compartment(
+        &mut self,
+        compartment_id: &str,
+        name: &str,
+        kind: cognitive_memory::compartments::CompartmentKind,
+        scope: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::compartments::CompartmentView, ContractError> {
+        self.store
+            .create_compartment(compartment_id, name, kind, scope, now_ms)
+    }
+
+    fn grant_compartment_read(
+        &mut self,
+        from_id: &str,
+        to_id: &str,
+        now_ms: i64,
+    ) -> Result<(), ContractError> {
+        self.store.grant_compartment_read(from_id, to_id, now_ms)
+    }
+
+    fn revoke_compartment_read(&mut self, from_id: &str, to_id: &str) -> Result<(), ContractError> {
+        self.store.revoke_compartment_read(from_id, to_id)
+    }
+
+    fn list_connectors(
+        &self,
+    ) -> Result<Vec<cognitive_memory::compartments::ConnectorView>, ContractError> {
+        self.store.list_connectors()
+    }
+
+    fn get_connector(
+        &self,
+        connector_id: &str,
+    ) -> Result<cognitive_memory::compartments::ConnectorView, ContractError> {
+        self.store.get_connector(connector_id)
+    }
+
+    fn install_connector(
+        &mut self,
+        connector_id: &str,
+        kind: &str,
+        display_name: &str,
+        scopes: &[String],
+        token_ref: Option<&str>,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::compartments::ConnectorView, ContractError> {
+        self.store.install_connector(
+            connector_id,
+            kind,
+            display_name,
+            scopes,
+            token_ref,
+            now_ms,
+        )
+    }
+
+    fn set_connector_enabled(
+        &mut self,
+        connector_id: &str,
+        enabled: bool,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::compartments::ConnectorView, ContractError> {
+        self.store
+            .set_connector_enabled(connector_id, enabled, now_ms)
+    }
+
+    fn revoke_connector(
+        &mut self,
+        connector_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::compartments::ConnectorView, ContractError> {
+        self.store.revoke_connector(connector_id, now_ms)
+    }
+
+    fn list_notifications(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<cognitive_memory::sync_assistant::NotificationView>, ContractError> {
+        self.store.list_notifications(limit)
+    }
+
+    fn list_threads(
+        &self,
+        scope: Option<&str>,
+        include_archived: bool,
+    ) -> Result<Vec<cognitive_memory::workspace_ui::ConversationThreadView>, ContractError> {
+        self.store.list_threads(scope, include_archived)
+    }
+
+    fn create_thread(
+        &mut self,
+        thread_id: &str,
+        scope: &str,
+        title: &str,
+        model_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::workspace_ui::ConversationThreadView, ContractError> {
+        self.store
+            .create_thread(thread_id, scope, title, model_id, now_ms)
+    }
+
+    fn append_thread_message(
+        &mut self,
+        thread_id: &str,
+        role: &str,
+        content: &str,
+        model_id: Option<&str>,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::workspace_ui::ConversationMessageView, ContractError> {
+        self.store
+            .append_thread_message(thread_id, role, content, model_id, now_ms)
+    }
+
+    fn get_thread_messages(
+        &self,
+        thread_id: &str,
+    ) -> Result<Vec<cognitive_memory::workspace_ui::ConversationMessageView>, ContractError> {
+        self.store.get_thread_messages(thread_id)
+    }
+
+    fn list_workspace_artifacts(
+        &self,
+        scope: Option<&str>,
+    ) -> Result<Vec<cognitive_memory::workspace_ui::WorkspaceArtifactView>, ContractError> {
+        self.store.list_workspace_artifacts(scope)
+    }
+
+    fn save_workspace_artifact(
+        &mut self,
+        artifact_id: &str,
+        scope: &str,
+        title: &str,
+        format: &str,
+        content: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::workspace_ui::WorkspaceArtifactView, ContractError> {
+        self.store
+            .save_workspace_artifact(artifact_id, scope, title, format, content, now_ms)
+    }
+
+    fn verify_workspace_artifact(
+        &mut self,
+        artifact_id: &str,
+        expected_sha256: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::workspace_ui::WorkspaceArtifactView, ContractError> {
+        self.store
+            .verify_workspace_artifact(artifact_id, expected_sha256, now_ms)
+    }
+
+    fn list_workflow_versions(
+        &self,
+    ) -> Result<Vec<cognitive_memory::automation::WorkflowVersionView>, ContractError> {
+        self.store.list_workflow_versions()
+    }
+
+    fn get_workflow_definition(
+        &self,
+        workflow_id: &str,
+        version: i64,
+    ) -> Result<cognitive_cognition::WorkflowDefinition, ContractError> {
+        self.store.get_workflow_definition(workflow_id, version)
+    }
+
+    fn save_workflow_version(
+        &mut self,
+        def: &cognitive_cognition::WorkflowDefinition,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::automation::WorkflowVersionView, ContractError> {
+        self.store.save_workflow_version(def, now_ms)
+    }
+
+    fn test_workflow_version(
+        &mut self,
+        workflow_id: &str,
+        version: i64,
+        fixture_ctx: &std::collections::BTreeMap<String, String>,
+        now_ms: i64,
+    ) -> Result<cognitive_cognition::WorkflowDryRunReport, ContractError> {
+        self.store
+            .test_workflow_version(workflow_id, version, fixture_ctx, now_ms)
+    }
+
+    fn activate_workflow_version(
+        &mut self,
+        workflow_id: &str,
+        version: i64,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::automation::WorkflowVersionView, ContractError> {
+        self.store
+            .activate_workflow_version(workflow_id, version, now_ms)
+    }
+
+    fn trigger_workflow_run(
+        &mut self,
+        workflow_id: &str,
+        trigger_event_id: &str,
+        state_json: &str,
+        now_ms: i64,
+    ) -> Result<(cognitive_memory::automation::WorkflowRunView, bool), ContractError> {
+        self.store
+            .trigger_workflow_run(workflow_id, trigger_event_id, state_json, now_ms)
+    }
+
+    fn list_workflow_runs(
+        &self,
+        workflow_id: Option<&str>,
+    ) -> Result<Vec<cognitive_memory::automation::WorkflowRunView>, ContractError> {
+        self.store.list_workflow_runs(workflow_id)
+    }
+
+    fn list_projects(
+        &self,
+    ) -> Result<Vec<cognitive_memory::research_and_projects::ProjectBoardView>, ContractError> {
+        self.store.list_projects()
+    }
+
+    fn create_project(
+        &mut self,
+        project_id: &str,
+        scope: &str,
+        name: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::research_and_projects::ProjectBoardView, ContractError> {
+        self.store.create_project(project_id, scope, name, now_ms)
+    }
+
+    fn add_project_item(
+        &mut self,
+        item_id: &str,
+        project_id: &str,
+        title: &str,
+        lane: &str,
+        goal_id: Option<&str>,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::research_and_projects::ProjectBoardView, ContractError> {
+        self.store
+            .add_project_item(item_id, project_id, title, lane, goal_id, now_ms)
+    }
+
+    fn move_project_item_lane(
+        &mut self,
+        item_id: &str,
+        new_lane: &str,
+        now_ms: i64,
+    ) -> Result<(), ContractError> {
+        self.store
+            .move_project_item_lane(item_id, new_lane, now_ms)
+    }
+
+    fn get_project_board(
+        &self,
+        project_id: &str,
+    ) -> Result<cognitive_memory::research_and_projects::ProjectBoardView, ContractError> {
+        self.store.get_project_board(project_id)
+    }
+
+    fn ingest_research_source(
+        &mut self,
+        scope: &str,
+        url: &str,
+        published_at_ms: i64,
+        excerpt: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::research_and_projects::ResearchIngestResult, ContractError> {
+        self.store
+            .ingest_research_source(scope, url, published_at_ms, excerpt, now_ms)
+    }
+
+    fn list_research_sources(
+        &self,
+        scope: Option<&str>,
+    ) -> Result<Vec<cognitive_memory::research_and_projects::ResearchSourceSummary>, ContractError> {
+        self.store.list_research_sources(scope)
+    }
+
+    fn build_cited_research_report(
+        &self,
+        scope: &str,
+        topic: &str,
+        claims: &[(String, Option<String>)],
+    ) -> Result<cognitive_memory::research_and_projects::CitedResearchReport, ContractError> {
+        self.store.build_cited_research_report(scope, topic, claims)
+    }
+
+    fn record_decision(
+        &mut self,
+        decision_id: &str,
+        scope: &str,
+        choice: &str,
+        alternatives: &[String],
+        evidence_refs: &[String],
+        outcome_note: Option<&str>,
+        revision_of_id: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), ContractError> {
+        self.store.record_decision(
+            decision_id,
+            scope,
+            choice,
+            alternatives,
+            evidence_refs,
+            outcome_note,
+            revision_of_id,
+            now_ms,
+        )
+    }
+
+    fn list_decisions(
+        &self,
+        scope: &str,
+    ) -> Result<Vec<cognitive_memory::intelligence_d::DecisionJournalEntry>, ContractError> {
+        self.store.list_decisions(scope)
+    }
+
+    fn generate_period_review(
+        &self,
+        scope: &str,
+    ) -> Result<cognitive_memory::research_and_projects::PeriodReviewSummary, ContractError> {
+        self.store.generate_period_review(scope)
+    }
+}
