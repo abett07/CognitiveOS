@@ -4,6 +4,21 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Latest verified parallel batch — T-028, T-029 & T-030 (Phase 12 Release + Increment B Core)
+
+- **`T-028` Phase 12 Release Docs, Key-Rotation/Controller-Recovery Runbook, Offline SBOM & Live Pi Soak Sampler (`SEC-03`, `SEC-09`):**
+  - Added `docs/runbooks/recovery-and-key-rotation.md`, `docs/reports/benchmarks-and-limitations.md`, `scripts/generate-sbom.py` -> `docs/sbom-dependencies.md` (`14` workspace + `176` third-party crates resolved offline via `--filter-platform x86_64-unknown-linux-gnu`), and non-invasive `scripts/collect-pi-soak-sample.sh`.
+  - Captured live Pi 4B soak baseline sample #1 into gitignored `var/pi-soak.jsonl`: `throttled=0x0`, `31.6°C`, `7527 MiB` avail, `cognitive-controller.service` & `cognitive-backup.timer` `active`.
+- **`T-029` Context Compartments & Connector Lifecycle Manager (`MEM-08`, `INT-01`):**
+  - Added migration `0008_compartments_connectors_ingestion.sql` and `crates/memory/src/compartments.rs` (`create_compartment`, directional `grant_compartment_read` / `revoke_compartment_read`, `search_compartment_memories`, and `install_connector` / `set_connector_enabled` / `record_connector_health` / `revoke_connector` wiping `token_ref`).
+  - Verified via `tests/compartments_and_connectors.rs` (`2 passed`).
+- **`T-030` Incremental Local Ingestion & Scope-First Universal Search (`MEM-12`, `UI-03`):**
+  - Added `crates/memory/src/ingestion.rs` (`ingest_local_directory` scanning `.md`/`.txt` with symlink & 64 KiB guards, SHA-256 revisions, and FTS cleanup on file deletion; plus `universal_search` enforcing `allowed_scopes` before ranking across `memory_records`, `goals`, and `inbox_items`).
+  - Verified via `tests/ingestion_and_universal_search.rs` (`2 passed`).
+- **Verification (`[Host: Ubuntu 26.04.1 Workstation]`):**
+  - `cargo test --workspace --offline`: **exit 0 (`58 passed; 0 failed`, 0 warnings)**.
+  - `cargo check --workspace --all-targets --offline` & `git diff --check`: **exit 0**.
+
 ## Latest verified slices — T-026 & T-027 (Increment A Security, Admission & Scheduling)
 
 - **`T-026` Owner Session Lifecycle & Dashboard Browser Security (`SEC-01`, `SEC-04`):**
@@ -151,9 +166,9 @@ All executed on `[Host: Ubuntu 26.04.1 Workstation]` after final edits:
 - **Branch / last commit:** `main` @ `e23fcf1`; current `T-007` fix + `T-012`/`T-013`/`T-014` work is in the working tree awaiting owner review/commit or next slice.
 - **Running jobs:** `0` background tasks; `0` running `llama-server`, `cargo`, `cognitive-*`, or `cogctl` processes.
 - **Next unblocked / owner-gated steps:**
-  1. **Increment A / Phase 12 Operational Docs (`T-028`)**: Encryption-key rotation & lost-controller replacement runbooks/drills (`SEC-03`/`SEC-09`), SBOM/dependency audit, and consolidated benchmark report.
-  2. **Increment B Core (`T-029+`)**: Strict context compartments & cross-scope zero-disclosure checks (`MEM-08`), incremental local source ingestion (`MEM-12`), and connector lifecycle manager (`INT-01`).
+  1. **Increment B Next Slices**: Incremental connector sync engine (`INT-02`), conversation management & artifact workspace (`UI-01`, `UI-04`), and synthetic email/calendar commitment workflows (`PERS-01`, `PERS-02`, `PERS-12`).
+  2. **Phase 12 Soak & Optional 9B Benchmark**: Periodic `sh scripts/collect-pi-soak-sample.sh` runs + `sh scripts/run-phase11-9b-benchmark.sh` when port-8080 27B VRAM is freed.
 - **Next command on takeover:**
-  `cd /home/gypsy/Documents/Projects/CognitiveOS && git status --short --branch && cargo test --workspace --offline` -> expect **54 passed; 0 failed**.
+  `cd /home/gypsy/Documents/Projects/CognitiveOS && git status --short --branch && cargo test --workspace --offline` -> expect **58 passed; 0 failed**.
 - **Pending owner decisions:**
   1. **Optional Phase 7/11:** Install `chromium` if full headless CDP browser execution (`chromiumoxide`) is desired beyond the local HTTP HTML/multipart harness; optionally test `Ternary-Bonsai-2-9B` (`Q2_0`/`PTQ1_0`) on RTX 4050 (`1181 MiB` used by 4B leaves `>4.5 GiB` free VRAM!).
