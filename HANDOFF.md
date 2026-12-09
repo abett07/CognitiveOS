@@ -4,6 +4,16 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Isolated `MC9` / `DI9` Live Pi `v13 -> v15` Dry-Run Migration & Rollback Drill — T-133..T-134 (2026-12-09)
+
+- **Dry-Run Drill (`examples/drill_v13_to_v15_migration.rs`, `just drill-v15-migration`, `var/audit-daily/v13-to-v15-dry-run-drill.json`):**
+  - Pulled read-only snapshot of live Pi backup `cognitive-backup-20261209T143243Z-6067.db` (`696,320 B`, SHA-256 `f9f73dbca1d53169...`, `live_pi_modified = false`).
+  - Verified ChaCha20-Poly1305 AEAD encrypted pre-upgrade backup (`696,372 B`) + isolated restore (`restore_integrity_ok = true`, exact SHA-256 match).
+  - Verified atomic `v13 -> v14 -> v15` migration (`post_schema_version = 15`, `post_evolution_paused = true`, all new `v14`/`v15` tables queryable) and `EVO-T31` fail-closed guard blocking blind `v15 -> v13` downgrade.
+- **Controlled Rollout Runbook:** `docs/runbooks/v15-production-rollout-plan.md` ready for owner authorization once the 24h Pi soak window completes (`2026-12-10 03:10 CST`).
+
+---
+
 ## `DI2`+`DI5`, `DI8` Self-Rewrite & `DEF-004` Multimodal Docs — T-126..T-132 (2026-12-09)
 
 - **Slice 1 (`829b1d0`, `DI2` + `DI5`):** Wired `ActiveLearnedPrompt` into `WorkerRuntime::process_next_task` & `LocalHttpLlamaBackend::with_system_prompt`, added SQLite concept persistence (`persist_discovered_concept` / `promote_validated_concept` with source-deletion cascade), and added real 2-step sandboxed durable composed execution (`execute_durable_composed_note_pipeline` with idempotent restart recovery). Verified in `tests/di2_di5_runtime_prompt_concepts_composition.rs`.
