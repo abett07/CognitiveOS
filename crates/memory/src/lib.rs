@@ -5,6 +5,7 @@ pub mod budgets;
 pub mod career_ops;
 pub mod compartments;
 pub mod dag;
+pub mod dream_router;
 pub mod encrypted_backup;
 pub mod evolution;
 pub mod evolution_e3;

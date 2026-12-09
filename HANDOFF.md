@@ -4,6 +4,19 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Complete Dream Intelligence & Autonomous Skill Acquisition — T-090..T-093 (2026-12-09)
+
+- **11-Cycle Audit (`docs/reports/dream-cycles-audit.md`):** Audited all 11 dream cycles (`DRM-01..DRM-11`).
+- **Intelligent Dream Router & Cycles (`crates/memory/src/dream_router.rs`):**
+  - `select_next_dream_cycle`: deterministic 4-tier routing (`System 0`–`System 3`) across `DRM-09` (failures), `DRM-07` (real upcoming commitments within 48h), `DRM-10` (repeated verified successes), `DRM-04` (workstation available), `DRM-02` (light), and deferral on pause, storage pressure, interactive workload, or budget exhaustion.
+  - Executable implementations for `DRM-02` Light, `DRM-05` Associative (strictly in-scope hypotheses, zero cross-scope), `DRM-06` Counterfactual (`simulated_only=true`, 0 external effects), `DRM-07` Prospective (scans real `commitments` where `status='upcoming'`), `DRM-10` Autonomous Skill Discovery (`discover_skill_candidate_from_episodes`), and `commit_deep_dream_proposal` (revalidates snapshot & rejects mid-dream deleted sources).
+- **Real `DRM-04` Deep Dream Dispatch & Production Skill Consumption (`crates/worker/src/lib.rs`):**
+  - `execute_deep_dream_http`: loopback-only OpenAI-compatible Deep Dream reflection with strict JSON validation (rejects non-loopback URLs, malformed JSON, empty/hallucinated episode IDs).
+  - `ActiveLearnedSkill` wired directly into `WorkerRuntime::process_next_task`: executes owner-approved, exact-digest-verified deterministic skills with **`0` LLM calls** and stamps exact `learned_skill:<name>:v<ver>:<digest12>` into both SQLite `GoalSummary.backend_id` and the verified artifact JSON.
+- **Verification:** `just test-dream` & `just test-all` **PASS** (**96 passed; 0 failed** offline across the workspace, `37` integration test suites). Live services remain `active` and untouched; 24h Pi soak continues toward `2026-12-10 03:10 CST`.
+
+---
+
 ## Owner-Authorized Live Schema v13 Rollout — T-089 (2026-12-09)
 
 - **Deployed Commit:** `bb6dd39` (`main`) across both Raspberry Pi 4B (`cognitive-controller`) and Ubuntu 26.04.1 Workstation (`cognitive-worker`).

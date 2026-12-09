@@ -656,6 +656,8 @@ SUITE_COMMANDS: dict[str, list[list[str]]] = {
             "evolution_dream_e1_e2",
             "--test",
             "evolution_dream_cycles",
+            "--test",
+            "dream_intelligence_and_skill_acquisition",
         ]
     ],
     "evolution": [
@@ -667,6 +669,8 @@ SUITE_COMMANDS: dict[str, list[list[str]]] = {
             "evolution_dream_e1_e2",
             "--test",
             "evolution_dream_cycles",
+            "--test",
+            "dream_intelligence_and_skill_acquisition",
             "--test",
             "evolution_learning_e3",
             "--test",

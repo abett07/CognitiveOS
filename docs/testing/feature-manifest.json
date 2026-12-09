@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "generated_at_utc": "2026-12-09T14:20:03Z",
-  "git_commit": "c7580c9",
+  "generated_at_utc": "2026-12-09T14:37:24Z",
+  "git_commit": "62d5453",
   "counts": {
     "api_routes": 79,
     "cli_subcommands": 34,
     "sql_migrations": 13,
-    "integration_test_files": 36,
+    "integration_test_files": 37,
     "connector_modules": 4,
     "subsystems_total": 12,
     "subsystems_verified": 9,
@@ -391,6 +391,7 @@
     "compartments_and_connectors.rs",
     "dashboard_full_action_sweep.rs",
     "degraded_health_and_upgrade.rs",
+    "dream_intelligence_and_skill_acquisition.rs",
     "engineering_sandbox.rs",
     "evolution_dream_cycles.rs",
     "evolution_dream_e1_e2.rs",

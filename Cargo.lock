@@ -455,6 +455,8 @@ dependencies = [
  "cognitive-inference",
  "cognitive-policy",
  "cognitive-tools",
+ "reqwest",
+ "serde",
  "serde_json",
  "tracing",
  "tracing-subscriber",

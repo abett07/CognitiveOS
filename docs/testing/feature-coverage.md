@@ -1,7 +1,7 @@
 # CognitiveOS v3 — Feature Coverage & Traceability Matrix
 
-- **Generated:** `2026-12-09T14:20:03Z` | **Commit:** `c7580c9`
-- **Scanned Surface:** `79` Axum routes, `34` `cogctl` subcommands, `13` SQL migrations, `4` connector modules, `36` integration test suites.
+- **Generated:** `2026-12-09T14:37:24Z` | **Commit:** `62d5453`
+- **Scanned Surface:** `79` Axum routes, `34` `cogctl` subcommands, `13` SQL migrations, `4` connector modules, `37` integration test suites.
 - **Subsystem Denominator:** `9/12` verified, `2` partial, `1` intentionally disabled (live external connectors).
 
 > Machine-readable manifest: `docs/testing/feature-manifest.json`. Regenerate via `just inventory`.

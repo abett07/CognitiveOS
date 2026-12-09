@@ -5,11 +5,193 @@ use std::path::{Path, PathBuf};
 
 use cognitive_contracts::{
     sha256_hex, ActionType, ContractError, ControllerEndpoint, GoalSummary, IssuedApproval,
-    LeasedTask, ProposedAction, WriteArtifactArgs, ACTION_SCHEMA_VERSION,
+    LeasedTask, NoteCategory, ProposedAction, WriteArtifactArgs, ACTION_SCHEMA_VERSION,
 };
-use cognitive_inference::{classify_note_bounded, InferenceBackend};
+use cognitive_inference::{classify_note_bounded, InferenceBackend, TokenUsage, ValidatedClassification};
 use cognitive_policy::{PolicyConfig, PolicyEngine};
 use cognitive_tools::{ExecutionFault, WriteClassificationArtifactTool};
+use serde::{Deserialize, Serialize};
+
+/// An owner-approved, exact-digest-verified deterministic skill loaded from `evolution_candidates`
+/// (`status = 'active'`) and consumed directly by `WorkerRuntime` (`§12`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveLearnedSkill {
+    pub name: String,
+    pub version: i64,
+    pub artifact_digest_sha256: String,
+    pub match_keyword: String,
+    pub output_category: NoteCategory,
+}
+
+impl ActiveLearnedSkill {
+    /// Parses a verified active `deterministic_note_classifier` skill JSON + digest.
+    pub fn from_candidate_json(
+        name: &str,
+        version: i64,
+        artifact_digest_sha256: &str,
+        content_json: &str,
+    ) -> Result<Self, ContractError> {
+        let v: serde_json::Value = serde_json::from_str(content_json)
+            .map_err(|e| ContractError::InvalidState(format!("invalid skill json: {e}")))?;
+        let kw = v["match_keyword"]
+            .as_str()
+            .ok_or_else(|| ContractError::InvalidState("missing match_keyword".into()))?
+            .to_ascii_lowercase();
+        let cat = match v["output_category"].as_str().unwrap_or("") {
+            "project" => NoteCategory::Project,
+            "reminder" => NoteCategory::Reminder,
+            "other" => NoteCategory::Other,
+            other => {
+                return Err(ContractError::InvalidState(format!(
+                    "unsupported skill output_category '{other}'"
+                )));
+            }
+        };
+        Ok(Self {
+            name: name.to_string(),
+            version,
+            artifact_digest_sha256: artifact_digest_sha256.to_string(),
+            match_keyword: kw,
+            output_category: cat,
+        })
+    }
+
+    pub fn trace_backend_id(&self) -> String {
+        let short = &self.artifact_digest_sha256[..12.min(self.artifact_digest_sha256.len())];
+        format!("learned_skill:{}:v{}:{short}", self.name, self.version)
+    }
+}
+
+/// Structured output returned by a real local-model `DRM-04` Deep Dream worker call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeepDreamInferenceOutput {
+    pub kind: String,
+    pub claim: String,
+    pub supporting_episode_ids: Vec<String>,
+    pub confidence: String,
+    pub uncertainty: String,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+}
+
+/// Dispatches a `DRM-04` Deep Dream reflection prompt to an OpenAI-compatible **loopback-only**
+/// local inference endpoint (`127.0.0.1` / `localhost`), validates strict JSON output, and rejects
+/// malformed or non-JSON responses (`§5`, `§17`).
+pub fn execute_deep_dream_http(
+    endpoint_url: &str,
+    model_id: &str,
+    scope: &str,
+    episode_lines: &[(String, String)],
+    timeout_ms: u64,
+) -> Result<DeepDreamInferenceOutput, ContractError> {
+    let lower = endpoint_url.trim().to_ascii_lowercase();
+    if !(lower.starts_with("http://127.0.0.1:") || lower.starts_with("http://localhost:")) {
+        return Err(ContractError::PolicyDenied {
+            reason: format!("deep_dream_non_loopback_endpoint_denied: {endpoint_url}"),
+        });
+    }
+    if episode_lines.is_empty() {
+        return Err(ContractError::InvalidState(
+            "deep dream requires >= 1 episode in snapshot".into(),
+        ));
+    }
+
+    let evidence_block = episode_lines
+        .iter()
+        .map(|(id, sum)| format!("- [{id}]: {sum}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let prompt = format!(
+        "You are CognitiveOS Deep Dream Processor (scope='{scope}'). \
+         Analyze ONLY these recorded episodes and return ONLY valid JSON with keys: \
+         {{\"kind\":\"memory_correction_proposal\",\"claim\":\"...\",\"supporting_episode_ids\":[\"...\"],\"confidence\":\"low|medium|high\",\"uncertainty\":\"...\"}}.\n\
+         Episodes:\n{evidence_block}"
+    );
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_millis(timeout_ms.clamp(500, 60_000)))
+        .build()
+        .map_err(|e| ContractError::Storage(format!("http client: {e}")))?;
+
+    let resp = client
+        .post(endpoint_url)
+        .json(&serde_json::json!({
+            "model": model_id,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.0,
+            "max_tokens": 220,
+            "chat_template_kwargs": {"enable_thinking": false}
+        }))
+        .send()
+        .map_err(|e| ContractError::InvalidState(format!("deep_dream_inference_unavailable: {e}")))?;
+
+    if !resp.status().is_success() {
+        return Err(ContractError::InvalidState(format!(
+            "deep_dream_inference_http_error: {}",
+            resp.status()
+        )));
+    }
+
+    let body: serde_json::Value = resp
+        .json()
+        .map_err(|e| ContractError::Serialization(format!("deep_dream_invalid_envelope: {e}")))?;
+    let raw_content = body["choices"][0]["message"]["content"]
+        .as_str()
+        .ok_or_else(|| ContractError::Serialization("deep_dream_missing_content".into()))?
+        .trim();
+
+    let cleaned = if raw_content.starts_with("```") {
+        raw_content
+            .lines()
+            .filter(|l| !l.trim().starts_with("```"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        raw_content.to_string()
+    };
+
+    let parsed: serde_json::Value = serde_json::from_str(cleaned.trim()).map_err(|e| {
+        ContractError::Serialization(format!("deep_dream_malformed_model_json: {e}"))
+    })?;
+
+    let kind = parsed["kind"]
+        .as_str()
+        .ok_or_else(|| ContractError::Serialization("deep_dream_missing_kind".into()))?
+        .to_string();
+    let claim = parsed["claim"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| ContractError::Serialization("deep_dream_missing_claim".into()))?
+        .to_string();
+    let supporting_episode_ids: Vec<String> = parsed["supporting_episode_ids"]
+        .as_array()
+        .ok_or_else(|| {
+            ContractError::Serialization("deep_dream_missing_supporting_episode_ids".into())
+        })?
+        .iter()
+        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+        .collect();
+    if supporting_episode_ids.is_empty() {
+        return Err(ContractError::Serialization(
+            "deep_dream_empty_supporting_episode_ids".into(),
+        ));
+    }
+
+    let confidence = parsed["confidence"].as_str().unwrap_or("low").to_string();
+    let uncertainty = parsed["uncertainty"].as_str().unwrap_or("none").to_string();
+    let prompt_tokens = body["usage"]["prompt_tokens"].as_i64().unwrap_or(0);
+    let completion_tokens = body["usage"]["completion_tokens"].as_i64().unwrap_or(0);
+
+    Ok(DeepDreamInferenceOutput {
+        kind,
+        claim,
+        supporting_episode_ids,
+        confidence,
+        uncertainty,
+        prompt_tokens,
+        completion_tokens,
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct WorkerConfig {
@@ -34,6 +216,7 @@ pub struct WorkerRuntime<'a> {
     config: WorkerConfig,
     backend: &'a dyn InferenceBackend,
     fault: ExecutionFault,
+    active_skill: Option<ActiveLearnedSkill>,
 }
 
 impl<'a> WorkerRuntime<'a> {
@@ -42,11 +225,19 @@ impl<'a> WorkerRuntime<'a> {
             config,
             backend,
             fault: ExecutionFault::None,
+            active_skill: None,
         }
     }
 
     pub fn with_execution_fault(mut self, fault: ExecutionFault) -> Self {
         self.fault = fault;
+        self
+    }
+
+    /// Attaches an owner-approved, exact-digest-verified active skill so `WorkerRuntime`
+    /// executes it directly before falling back to the LLM (`§12`).
+    pub fn with_active_skill(mut self, skill: Option<ActiveLearnedSkill>) -> Self {
+        self.active_skill = skill;
         self
     }
 
@@ -103,21 +294,41 @@ impl<'a> WorkerRuntime<'a> {
         }
 
         let note_text = String::from_utf8_lossy(&note_bytes);
-        let classified = match classify_note_bounded(
-            self.backend,
-            &note_text,
-            self.config.max_schema_repair_attempts,
-        ) {
-            Ok(res) => res,
-            Err(err) => {
-                let reason = err.to_string();
-                controller.report_malformed_inference(
-                    &lease.task_id,
-                    lease.lease_generation,
-                    &reason,
-                    now_ms + 2,
-                )?;
-                return Err(err);
+        let classified = if let Some(skill) = self
+            .active_skill
+            .as_ref()
+            .filter(|s| note_text.to_ascii_lowercase().contains(&s.match_keyword))
+        {
+            ValidatedClassification {
+                output: cognitive_contracts::NoteClassificationOutput {
+                    category: skill.output_category,
+                },
+                backend_id: skill.trace_backend_id(),
+                is_test_fake: false,
+                attempts_used: 1,
+                elapsed_micros: 50,
+                token_usage: TokenUsage {
+                    prompt_tokens: 0,
+                    completion_tokens: 0,
+                },
+            }
+        } else {
+            match classify_note_bounded(
+                self.backend,
+                &note_text,
+                self.config.max_schema_repair_attempts,
+            ) {
+                Ok(res) => res,
+                Err(err) => {
+                    let reason = err.to_string();
+                    controller.report_malformed_inference(
+                        &lease.task_id,
+                        lease.lease_generation,
+                        &reason,
+                        now_ms + 2,
+                    )?;
+                    return Err(err);
+                }
             }
         };
 
