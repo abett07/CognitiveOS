@@ -83,9 +83,9 @@ bench-dream:
 bench-skill-speedup:
     cargo run --release --offline --example bench_dream_and_skill
 
-# MC0-MC8 & WM0-WM8 Metacognitive / World-Model / Causal / Composition acceptance suites & benchmarks
+# MC0-MC8 & WM0-WM8 & CI Metacognitive / World-Model / Conceptual acceptance suites & benchmarks
 test-metacognition:
-    cargo test --offline --test metacognition_mc0_mc1 --test metacognition_mc2_mc5 --test metacognition_mc6_mc8 --test adversarial_cognitive_eval --test wm0_wm2_telemetry_and_4b_evolution --test wm3_wm5_world_model_and_causal --test wm6_wm8_predictive_counterfactual_composition
+    cargo test --offline --test metacognition_mc0_mc1 --test metacognition_mc2_mc5 --test metacognition_mc6_mc8 --test adversarial_cognitive_eval --test wm0_wm2_telemetry_and_4b_evolution --test wm3_wm5_world_model_and_causal --test wm6_wm8_predictive_counterfactual_composition --test ci_wm4_wm7_wm8_integration
 
 bench-metacognition:
     cargo run --release --offline --example bench_metacognition_mc1
@@ -101,6 +101,9 @@ bench-cognitive-e2e:
 
 bench-wm1-4b:
     cargo run --release --offline --example bench_wm1_4b_classification
+
+bench-ci-fresh-4b:
+    cargo run --release --offline --example bench_ci_fresh_4b
 
 # Controlled performance benchmarks (inference table + real Chromium 158 UI benchmark)
 bench: bench-inference bench-ui

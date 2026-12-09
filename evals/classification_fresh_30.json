@@ -1,0 +1,163 @@
+{
+  "version": "1.0.0",
+  "name": "CognitiveOS Fresh Protected 30-Note Classification Set (\u00a723)",
+  "total": 30,
+  "class_counts": {
+    "project": 10,
+    "reminder": 10,
+    "other": 8,
+    "abstain": 2
+  },
+  "tasks": [
+    {
+      "id": "FRESH-01",
+      "label": "project",
+      "text": "Add Prometheus histogram buckets to the Rust worker heartbeat loop"
+    },
+    {
+      "id": "FRESH-02",
+      "label": "project",
+      "text": "Audit the SQLite foreign key cascade behavior on tombstoned episodes"
+    },
+    {
+      "id": "FRESH-03",
+      "label": "project",
+      "text": "Write a regression test for expired Bearer tokens on SSE reconnect"
+    },
+    {
+      "id": "FRESH-04",
+      "label": "project",
+      "text": "Compare Q4_K_M and PTQ1_0 KV-cache memory footprints under 8K context"
+    },
+    {
+      "id": "FRESH-05",
+      "label": "project",
+      "text": "Refactor the reminder notification daemon to use Tokio select timers"
+    },
+    {
+      "id": "FRESH-06",
+      "label": "project",
+      "text": "Implement deterministic topological sorting for composed skill DAGs"
+    },
+    {
+      "id": "FRESH-07",
+      "label": "project",
+      "text": "Profile ARM64 binary startup time on the Raspberry Pi 4B SD card"
+    },
+    {
+      "id": "FRESH-08",
+      "label": "project",
+      "text": "Fix the HTML escaping edge case in the Evolution Center proposal table"
+    },
+    {
+      "id": "FRESH-09",
+      "label": "project",
+      "text": "Design a zero-copy parser for streaming NDJSON inference logs"
+    },
+    {
+      "id": "FRESH-10",
+      "label": "project",
+      "text": "Set up nightly offline cargo clippy checks in the local test harness"
+    },
+    {
+      "id": "FRESH-11",
+      "label": "reminder",
+      "text": "Pick up my prescription from CVS before 7pm tonight"
+    },
+    {
+      "id": "FRESH-12",
+      "label": "reminder",
+      "text": "Call the mechanic tomorrow morning to ask about the brake pads"
+    },
+    {
+      "id": "FRESH-13",
+      "label": "reminder",
+      "text": "Pay the internet bill before the autopay cutoff on Wednesday"
+    },
+    {
+      "id": "FRESH-14",
+      "label": "reminder",
+      "text": "Buy fresh basil, cherry tomatoes, and mozzarella on the way home"
+    },
+    {
+      "id": "FRESH-15",
+      "label": "reminder",
+      "text": "Submit the reimbursement receipt to HR before Friday at 5pm"
+    },
+    {
+      "id": "FRESH-16",
+      "label": "reminder",
+      "text": "Take the trash and compost bins down to the street tonight"
+    },
+    {
+      "id": "FRESH-17",
+      "label": "reminder",
+      "text": "Book train tickets for next weekend's family visit"
+    },
+    {
+      "id": "FRESH-18",
+      "label": "reminder",
+      "text": "Renew the library card before checking out audiobooks"
+    },
+    {
+      "id": "FRESH-19",
+      "label": "reminder",
+      "text": "Send Sarah the signed lease addendum before noon tomorrow"
+    },
+    {
+      "id": "FRESH-20",
+      "label": "reminder",
+      "text": "Schedule an annual eye exam with the optometrist next Tuesday"
+    },
+    {
+      "id": "FRESH-21",
+      "label": "other",
+      "text": "Golden afternoon light filtering through the kitchen curtains"
+    },
+    {
+      "id": "FRESH-22",
+      "label": "other",
+      "text": "Remember how peaceful the mountain lake looked at sunrise"
+    },
+    {
+      "id": "FRESH-23",
+      "label": "other",
+      "text": "Finished reading a wonderful essay on the history of printing presses"
+    },
+    {
+      "id": "FRESH-24",
+      "label": "other",
+      "text": "The new Ethiopian light roast has bright blueberry and jasmine notes"
+    },
+    {
+      "id": "FRESH-25",
+      "label": "other",
+      "text": "Watched two red-tailed hawks circling above the meadow after lunch"
+    },
+    {
+      "id": "FRESH-26",
+      "label": "other",
+      "text": "Favorite quote from tonight's chapter: clarity is kindness"
+    },
+    {
+      "id": "FRESH-27",
+      "label": "other",
+      "text": "Tried baking rosemary focaccia with cold-fermented dough overnight"
+    },
+    {
+      "id": "FRESH-28",
+      "label": "other",
+      "text": "Soft rain drumming against the bedroom window before midnight"
+    },
+    {
+      "id": "FRESH-29",
+      "label": "abstain",
+      "text": "Deal with that later"
+    },
+    {
+      "id": "FRESH-30",
+      "label": "abstain",
+      "text": "Pending \u2014 see notes"
+    }
+  ]
+}

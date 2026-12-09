@@ -1,5 +1,6 @@
 //! Deterministic System 0 scheduling for the local classification workflow.
 
+pub mod conceptual_intelligence;
 pub mod dag;
 pub mod depth;
 pub mod extensions_e;
@@ -7,6 +8,14 @@ pub mod metacognition;
 pub mod safety;
 pub mod workflow;
 pub mod world_intelligence;
+pub use conceptual_intelligence::{
+    detect_novelty_or_ood, evaluate_analogical_transfer, execute_composed_workflow,
+    extract_concept_from_experiences, plan_lowest_cost_observation,
+    validate_neuro_symbolic_proposal, AnalogicalTransferVerdict, ComposedExecutionTrace,
+    ComposedStepTrace, DiscoveredConcept, ExperiencePatternInput, NeuroSymbolicProposal,
+    NeuroSymbolicVerdict, NoveltyAssessment, ObservationOption, ObservationPlan,
+    ObservationSource, StructuralTaskCase,
+};
 pub use world_intelligence::{
     evaluate_counterfactual_replay, evaluate_predictions_against_outcomes, predict_task_outcome,
     simulate_composed_workflow, validate_and_compose_skills, ComposableSkillSpec,

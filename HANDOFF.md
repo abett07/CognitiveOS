@@ -4,6 +4,18 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## `WM4`, `WM7`, Actual `WM8` Compositional Execution & Fresh Protected `4B` Generalization — T-118..T-121 (2026-12-09)
+
+- **Kernel (`crates/cognition/src/conceptual_intelligence.rs`):**
+  - **WM4:** `plan_lowest_cost_observation` (active perception selecting lowest-cost fresh authorized source, falling back to `OwnerClarification`) & `validate_neuro_symbolic_proposal` (policy + symbolic arithmetic/constraint gate).
+  - **Concept Formation & WM7:** `extract_concept_from_experiences` (hypothesis-by-default preserving prerequisites), `evaluate_analogical_transfer` (structural overlap over superficial keywords, rejecting misleading traps & negative transfer), and `detect_novelty_or_ood` (safe fallback on unsupported formats/zero evidence).
+  - **Actual WM8 Executor:** `execute_composed_workflow` runs validated multi-skill DAGs step-by-step in topological order, enforcing per-step permission & `global_pause` checks, parent token/wall budgets, failure propagation, and exact input/output SHA-256 traces.
+- **Fresh Protected `4B` Generalization (`evals/classification_fresh_30.json`, `just bench-ci-fresh-4b`, `docs/benchmarks/ci-fresh-4b-and-wm4-wm7-wm8.md`, `var/audit-evolution/ci-fresh-4b-eval.json`):**
+  - Zero overlap with `classification_100.json`, real `4B` CPU inference (`127.0.0.1:18083`, `0 MiB` VRAM, real backend token counters): **A** `11/30` (`36.7%`, `0.177` F1) -> **B (`human_designed_prompt`)** **`30/30` (`100.0%`, `1.000` F1)** -> **B+F (`human_designed_hybrid`)** **`30/30` (`100.0%`, `1.000` F1, `3,740` vs `3,990` real tokens, `2.05 s` faster)**.
+- **Verification:** `just test-metacognition` (`17/17` pass including `tests/ci_wm4_wm7_wm8_integration.rs` `3/3`), `just check && just test-all` PASS. All 4 live workstation services remain `active` and untouched; Pi 4B remains on schema v13 collecting 24h soak toward `2026-12-10 03:10 CST`.
+
+---
+
 ## `WM6` + `WM8`: Empirical Prediction, Counterfactual Replay & Compositional Intelligence — T-115..T-117 (2026-12-09)
 
 - **Kernel (`crates/cognition/src/world_intelligence.rs`):**
