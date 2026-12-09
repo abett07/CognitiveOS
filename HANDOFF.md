@@ -4,6 +4,21 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Metacognitive Memory, Strategy Evolution, Meta-Audit & UI (`MC6`–`MC8`) — T-097..T-100 (2026-12-09)
+
+- **Schema v14 & Store (`migrations/0014_metacognition_memory.sql`, `crates/memory/src/metacognition_store.rs`):**
+  - Durable `metacognitive_records` & `metacognitive_strategy_evals` tables with restart persistence (`META-T27`), task deletion propagation into both `metacognitive_records` and `experience_episodes` (`META-T26`), and automatic forwarding of verified cognitive lessons to the Dream Engine when evolution is opted in (`META-T29`).
+  - Empirical calibration (`compute_empirical_calibration`: Brier score & 5-bin ECE, `META-T21`) and historical strategy recommendation (`recommend_strategy_from_history`, `META-T08`/`META-T30`).
+  - Independent baseline-vs-candidate strategy evaluation (`evaluate_strategy_candidate_independently`) enforcing immutable `trusted_evaluator_criteria_sha256()` (`META-T33`), rejecting inferior candidates (`META-T31`), requiring exact SHA-256 digest on promotion (`META-T30`), and bounded offline meta-metacognitive audit (`run_meta_metacognitive_audit`, `MC8`).
+- **API & Metacognition Center UI (`crates/api/src/workspace_api.rs`, `crates/dashboard/src/views.rs`):**
+  - Mounted `GET /v1/evolution/metacognition` and `POST /v1/evolution/metacognition/record`; extended `/dashboard/evolution` with strict-CSP, zero-`<script>` **Metacognition Center** displaying real empirical accuracy, Brier score, mean tokens/task, harmful revisions blocked, evaluated strategies, and recent records (`META-T35`).
+- **Verification & Real-Hardware Live Benchmark:**
+  - `just test-metacognition` -> **PASS** (`4/4` across `metacognition_mc0_mc1` + `metacognition_mc6_mc8`).
+  - `just bench-metacognition-live` (`docs/benchmarks/metacognition-mc6-mc8.md`, `var/audit-evolution/metacognition-mc6-mc8-live.json`) against live `127.0.0.1:18083` (`4B` CPU, `0 MiB` VRAM): **`100%` accuracy (`6/6`)**, **`2.50×` speedup (`1,340.24 ms -> 536.00 ms`)**, **`-50%` tokens**, **Brier `0.0200`**, **ECE `0.1050`**, independent strategy eval **`pass`** (`meval-2ea0357185993ecf`).
+  - Live Pi 4B (schema v13) and all workstation services remain `active` and untouched pending 24h soak completion (`2026-12-10 03:10 CST`) and owner authorization (`MC9`).
+
+---
+
 ## Metacognitive Architecture & Executive Control (`MC0`–`MC1`) — T-095..T-096 (2026-12-09)
 
 - **MC0 Audit (`docs/reports/metacognition-mc0-audit.md`):** Audited `d524091` across `cognition`, `worker`, `inference`, `controller`, `memory`, `verifier`, and `policy`.

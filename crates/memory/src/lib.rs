@@ -13,6 +13,7 @@ pub mod health_ops;
 pub mod inbox_today;
 pub mod ingestion;
 pub mod intelligence_d;
+pub mod metacognition_store;
 pub mod research_and_projects;
 pub mod review_ops;
 pub mod standing;
@@ -69,7 +70,7 @@ pub struct DurableStore {
 
 impl DurableStore {
     pub fn open(path: &Path) -> Result<Self, ContractError> {
-        Self::open_up_to_version(path, 13)
+        Self::open_up_to_version(path, 14)
     }
 
     pub fn open_up_to_version(path: &Path, max_version: i64) -> Result<Self, ContractError> {
@@ -275,6 +276,17 @@ impl DurableStore {
                 .map_err(world::storage)?;
             tx.execute_batch(include_str!(
                 "../../../migrations/0013_evolution_candidates_and_evals.sql"
+            ))
+            .map_err(world::storage)?;
+            tx.commit().map_err(world::storage)?;
+        }
+
+        if current_ver < 14 && max_version >= 14 {
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(world::storage)?;
+            tx.execute_batch(include_str!(
+                "../../../migrations/0014_metacognition_memory.sql"
             ))
             .map_err(world::storage)?;
             tx.commit().map_err(world::storage)?;

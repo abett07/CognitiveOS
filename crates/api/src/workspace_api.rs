@@ -347,6 +347,14 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
         now_ms: i64,
     ) -> Result<(DreamRunView, usize, usize), ContractError>;
     fn tick_scheduled_dreams(&mut self, now_ms: i64) -> Result<Vec<String>, ContractError>;
+    fn metacognition_dashboard_summary(
+        &self,
+    ) -> Result<cognitive_memory::metacognition_store::MetacognitionDashboardSummary, ContractError>;
+    fn record_metacognitive_outcome(
+        &mut self,
+        req: &cognitive_memory::metacognition_store::RecordMetacognitiveOutcomeRequest,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::metacognition_store::MetacognitiveRecordView, ContractError>;
 }
 
 // --- Route builders ---
@@ -479,6 +487,14 @@ pub(crate) fn extended_v1_routes() -> Router<ApiServerState> {
         )
         .route("/v1/evolution/dreams/tick", post(handle_v1_tick_dreams))
         .route("/v1/evolution/faults", get(handle_v1_diagnose_faults))
+        .route(
+            "/v1/evolution/metacognition",
+            get(handle_v1_metacognition_summary),
+        )
+        .route(
+            "/v1/evolution/metacognition/record",
+            post(handle_v1_record_metacognitive_outcome),
+        )
         .route(
             "/v1/evolution/active/{kind}/{scope}/{name}",
             get(handle_v1_active_candidate),
@@ -2060,6 +2076,9 @@ fn render_evolution_page(
     let faults = ctl
         .diagnose_runtime_faults(None)
         .map_err(map_error_response)?;
+    let metacognition = ctl
+        .metacognition_dashboard_summary()
+        .map_err(map_error_response)?;
     Ok(Html(render_evolution_html(
         &st,
         &eps,
@@ -2067,6 +2086,7 @@ fn render_evolution_page(
         &props,
         &candidates,
         &faults,
+        &metacognition,
         announcement,
     )))
 }
@@ -2485,4 +2505,33 @@ async fn handle_v1_tick_dreams(
     Ok(Json(serde_json::json!({
         "created_dream_runs": runs
     })))
+}
+
+#[derive(Debug, Deserialize)]
+struct RecordMetacogWire {
+    #[serde(flatten)]
+    req: cognitive_memory::metacognition_store::RecordMetacognitiveOutcomeRequest,
+    now_ms: Option<i64>,
+}
+
+async fn handle_v1_metacognition_summary(
+    State(state): State<ApiServerState>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    let summary = ctl
+        .metacognition_dashboard_summary()
+        .map_err(map_error_response)?;
+    Ok(Json(serde_json::json!(summary)))
+}
+
+async fn handle_v1_record_metacognitive_outcome(
+    State(state): State<ApiServerState>,
+    Json(body): Json<RecordMetacogWire>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(body.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let rec = ctl
+        .record_metacognitive_outcome(&body.req, now_ms)
+        .map_err(map_error_response)?;
+    Ok(Json(serde_json::json!(rec)))
 }

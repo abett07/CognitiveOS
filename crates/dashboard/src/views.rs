@@ -9,6 +9,7 @@ use cognitive_memory::evolution::{
     DreamRunView, EvolutionStatusView, ExperienceEpisodeView, LearningProposalView,
 };
 use cognitive_memory::evolution_e3::EvolutionCandidateView;
+use cognitive_memory::metacognition_store::MetacognitionDashboardSummary;
 use cognitive_memory::compartments::{CompartmentView, ConnectorView};
 use cognitive_memory::ingestion::UniversalSearchHit;
 use cognitive_memory::intelligence_d::DecisionJournalEntry;
@@ -925,6 +926,7 @@ pub fn render_evolution_html(
     proposals: &[LearningProposalView],
     candidates: &[EvolutionCandidateView],
     faults: &[FaultCluster],
+    metacognition: &MetacognitionDashboardSummary,
     announcement: Option<&str>,
 ) -> String {
     let mut html = page_head(
@@ -1106,6 +1108,73 @@ pub fn render_evolution_html(
                 ec = html_escape(&f.error_class),
                 cnt = f.count,
                 act = f.recommended_action
+            ));
+        }
+    }
+    html.push_str("</tbody></table>\n</section>\n");
+
+    let brier_str = metacognition
+        .audit
+        .brier_score
+        .map(|b| format!("{b:.4}"))
+        .unwrap_or_else(|| "n/a".into());
+    html.push_str("<section aria-labelledby=\"evo-metacog\">\n<h2 id=\"evo-metacog\">Metacognition Center (Empirical Calibration &amp; Strategy Control)</h2>\n");
+    html.push_str("<div class=\"kpi-grid\">\n");
+    html.push_str(&format!(
+        "<div class=\"kpi-card\"><div class=\"kpi-label\">Verified Accuracy (n={})</div><div class=\"kpi-val\">{:.1}%</div></div>\n",
+        metacognition.audit.total_records,
+        metacognition.audit.overall_accuracy * 100.0
+    ));
+    html.push_str(&format!(
+        "<div class=\"kpi-card\"><div class=\"kpi-label\">Empirical Brier Score</div><div class=\"kpi-val\">{brier_str}</div></div>\n"
+    ));
+    html.push_str(&format!(
+        "<div class=\"kpi-card\"><div class=\"kpi-label\">Mean Tokens / Task</div><div class=\"kpi-val\">{:.1}</div></div>\n",
+        metacognition.audit.mean_tokens_per_task
+    ));
+    html.push_str(&format!(
+        "<div class=\"kpi-card\"><div class=\"kpi-label\">Harmful Revisions Blocked / Strategies (Act/Rej)</div><div class=\"kpi-val\">{} / {}-{}</div></div>\n",
+        metacognition.audit.harmful_revisions_blocked,
+        metacognition.audit.active_strategies,
+        metacognition.audit.rejected_strategies
+    ));
+    html.push_str("</div>\n");
+
+    html.push_str("<table aria-label=\"Evaluated cognitive strategies\"><thead><tr><th>Strategy</th><th>Category</th><th>Baseline vs Candidate Acc</th><th>Tokens (Base vs Cand)</th><th>Verdict</th><th>Status</th></tr></thead><tbody>\n");
+    if metacognition.strategy_evals.is_empty() {
+        html.push_str("<tr><td colspan=\"6\">No cognitive strategies independently evaluated yet.</td></tr>\n");
+    } else {
+        for s in &metacognition.strategy_evals {
+            html.push_str(&format!(
+                "<tr><td><code>{nm}</code> v{ver}</td><td>{cat}</td><td>{ba:.1}% &rarr; {ca:.1}%</td><td>{bt:.1} &rarr; {ct:.1}</td><td>{vd}</td><td>{st}</td></tr>\n",
+                nm = html_escape(&s.strategy_name),
+                ver = s.version,
+                cat = html_escape(&s.task_category),
+                ba = s.baseline_success_rate * 100.0,
+                ca = s.candidate_success_rate * 100.0,
+                bt = s.baseline_mean_tokens,
+                ct = s.candidate_mean_tokens,
+                vd = html_escape(&s.verdict),
+                st = html_escape(&s.status),
+            ));
+        }
+    }
+    html.push_str("</tbody></table>\n");
+
+    html.push_str("<table aria-label=\"Recent metacognitive outcomes\"><thead><tr><th>Task</th><th>Model</th><th>Strategy</th><th>Conf</th><th>Verified</th><th>Tokens</th><th>Revision</th></tr></thead><tbody>\n");
+    if metacognition.recent_records.is_empty() {
+        html.push_str("<tr><td colspan=\"7\">No metacognitive execution records persisted yet.</td></tr>\n");
+    } else {
+        for r in &metacognition.recent_records {
+            html.push_str(&format!(
+                "<tr><td><code>{tid}</code></td><td>{mdl}</td><td>{strg}</td><td>{conf:.2}</td><td>{ok}</td><td>{tok}</td><td>{rev}</td></tr>\n",
+                tid = html_escape(&r.task_id),
+                mdl = html_escape(&r.model_id),
+                strg = html_escape(&r.strategy),
+                conf = r.predicted_confidence,
+                ok = if r.verified_correct { "yes" } else { "no" },
+                tok = r.tokens_used,
+                rev = html_escape(&r.revision_outcome),
             ));
         }
     }

@@ -1344,4 +1344,19 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
     fn tick_scheduled_dreams(&mut self, now_ms: i64) -> Result<Vec<String>, ContractError> {
         self.store.tick_scheduled_dreams(now_ms)
     }
+
+    fn metacognition_dashboard_summary(
+        &self,
+    ) -> Result<cognitive_memory::metacognition_store::MetacognitionDashboardSummary, ContractError>
+    {
+        self.store.metacognition_dashboard_summary()
+    }
+
+    fn record_metacognitive_outcome(
+        &mut self,
+        req: &cognitive_memory::metacognition_store::RecordMetacognitiveOutcomeRequest,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::metacognition_store::MetacognitiveRecordView, ContractError> {
+        self.store.record_metacognitive_outcome(req, now_ms)
+    }
 }
