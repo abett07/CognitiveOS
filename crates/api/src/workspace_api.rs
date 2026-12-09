@@ -222,6 +222,12 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
     ) -> Result<(), ContractError>;
     fn list_decisions(&self, scope: &str) -> Result<Vec<DecisionJournalEntry>, ContractError>;
     fn generate_period_review(&self, scope: &str) -> Result<PeriodReviewSummary, ContractError>;
+    fn sync_external_connector(
+        &mut self,
+        connector_id: &str,
+        req: &ConnectorSyncRequest,
+        now_ms: i64,
+    ) -> Result<serde_json::Value, ContractError>;
 }
 
 // --- Route builders ---
@@ -239,6 +245,7 @@ pub(crate) fn extended_dashboard_routes() -> Router<ApiServerState> {
         .route("/dashboard/compartments/grant", post(handle_dash_grant_compartment))
         .route("/dashboard/connectors/install", post(handle_dash_install_connector))
         .route("/dashboard/connectors/action", post(handle_dash_connector_action))
+        .route("/dashboard/connectors/sync", post(handle_dash_connector_sync))
         .route("/dashboard/workflows", get(handle_dash_workflows).post(handle_dash_save_workflow))
         .route("/dashboard/workflows/{id}/{ver}", get(handle_dash_workflow_graph))
         .route("/dashboard/workflows/action", post(handle_dash_workflow_action))
@@ -265,6 +272,7 @@ pub(crate) fn extended_v1_routes() -> Router<ApiServerState> {
         .route("/v1/connectors/{id}/enable", post(handle_v1_enable_connector))
         .route("/v1/connectors/{id}/disable", post(handle_v1_disable_connector))
         .route("/v1/connectors/{id}/revoke", post(handle_v1_revoke_connector))
+        .route("/v1/connectors/{id}/sync", post(handle_v1_sync_connector))
         .route("/v1/threads", get(handle_v1_list_threads).post(handle_v1_create_thread))
         .route(
             "/v1/threads/{id}/messages",
@@ -588,6 +596,27 @@ pub struct RecordDecisionWire {
     pub now_ms: Option<i64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectorSyncRequest {
+    pub base_url: String,
+    pub path_or_repo: String,
+    pub allowed_host: String,
+    pub scope: String,
+    pub owner_tz: Option<String>,
+    pub now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashConnectorSyncForm {
+    connector_id: String,
+    base_url: String,
+    allowed_host: String,
+    path_or_repo: Option<String>,
+    scope: String,
+    owner_tz: Option<String>,
+    now_ms: Option<i64>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct WebhookIngressWire {
     pub event_id: String,
@@ -825,6 +854,35 @@ async fn handle_dash_connector_action(
             conn.connector_id, conn.enabled, conn.revoked
         )),
     )
+}
+
+async fn handle_dash_connector_sync(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashConnectorSyncForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let req = ConnectorSyncRequest {
+        base_url: form.base_url,
+        path_or_repo: form.path_or_repo.unwrap_or_default(),
+        allowed_host: form.allowed_host,
+        scope: form.scope,
+        owner_tz: form.owner_tz,
+        now_ms: form.now_ms,
+    };
+    let cid = form.connector_id.clone();
+    let controller = std::sync::Arc::clone(&state.controller);
+    tokio::task::spawn_blocking(move || {
+        let mut ctl = controller.lock().expect("controller mutex");
+        let _summary = ctl
+            .sync_external_connector(&cid, &req, now_ms)
+            .map_err(map_error_response)?;
+        render_connectors_for(
+            ctl.as_ref(),
+            Some(&format!("Read-only sync completed for connector {cid}")),
+        )
+    })
+    .await
+    .map_err(|e| map_error_response(ContractError::Storage(format!("sync task join: {e}"))))?
 }
 
 fn render_workflows_for(
@@ -1162,6 +1220,23 @@ async fn handle_v1_revoke_connector(
     ctl.revoke_connector(&id, now_ms)
         .map(Json)
         .map_err(map_error_response)
+}
+
+async fn handle_v1_sync_connector(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<ConnectorSyncRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(req.now_ms);
+    let controller = std::sync::Arc::clone(&state.controller);
+    tokio::task::spawn_blocking(move || {
+        let mut ctl = controller.lock().expect("controller mutex");
+        ctl.sync_external_connector(&id, &req, now_ms)
+            .map(Json)
+            .map_err(map_error_response)
+    })
+    .await
+    .map_err(|e| map_error_response(ContractError::Storage(format!("sync task join: {e}"))))?
 }
 
 async fn handle_v1_list_threads(

@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 cognitive-career.workspace = true
 cognitive-cognition.workspace = true
+cognitive-connectors.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 clap.workspace = true

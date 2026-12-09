@@ -302,6 +302,15 @@ pub fn render_connectors_html(
          <input type=\"text\" name=\"scopes\" value=\"research\" aria-label=\"Comma-separated scopes\">\
          <button type=\"submit\">Install (Disabled)</button></form>\n",
     );
+    html.push_str(
+        "<form class=\"stack\" method=\"post\" action=\"/dashboard/connectors/sync\" aria-label=\"Run read-only connector sync\">\
+         <input type=\"text\" name=\"connector_id\" placeholder=\"connector_id\" aria-label=\"Sync Connector ID\" required>\
+         <input type=\"text\" name=\"base_url\" placeholder=\"http://127.0.0.1:PORT\" aria-label=\"Connector Base URL\" required>\
+         <input type=\"text\" name=\"allowed_host\" placeholder=\"127.0.0.1:PORT\" aria-label=\"Allowed Host\" required>\
+         <input type=\"text\" name=\"path_or_repo\" placeholder=\"/feed.xml or owner/repo\" aria-label=\"Feed Path or Repo\">\
+         <input type=\"text\" name=\"scope\" value=\"research\" aria-label=\"Target Scope\" required>\
+         <button type=\"submit\">Run Read-Only Sync</button></form>\n",
+    );
     html.push_str("<table aria-label=\"Connectors table\"><thead><tr><th>ID</th><th>Kind</th><th>Scopes</th><th>State</th><th>Last Health</th><th>Actions</th></tr></thead><tbody>\n");
     if connectors.is_empty() {
         html.push_str("<tr><td colspan=\"6\">No connectors installed.</td></tr>\n");

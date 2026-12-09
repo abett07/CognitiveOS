@@ -15,7 +15,18 @@ PI_PORT=${PI_PORT:-18788}
 WORKER_ID=${WORKER_ID:-workstation-nitro-anv15}
 INFERENCE_ENDPOINT=${INFERENCE_ENDPOINT:-http://127.0.0.1:8080/v1/chat/completions}
 MODEL_ID=${MODEL_ID:-bonsai-2.5-27b}
+FALLBACK_INFERENCE_ENDPOINT=${FALLBACK_INFERENCE_ENDPOINT:-}
+FALLBACK_MODEL_ID=${FALLBACK_MODEL_ID:-ternary-bonsai-2-4b-ptq1_0}
 SANDBOX_ROOT="$HOME/.local/share/cognitive-os-worker/artifacts"
+
+if [ -z "$FALLBACK_INFERENCE_ENDPOINT" ] && curl -fsS --noproxy '*' --max-time 2 http://127.0.0.1:18083/health >/dev/null 2>&1; then
+    FALLBACK_INFERENCE_ENDPOINT="http://127.0.0.1:18083/v1/chat/completions"
+fi
+
+EXTRA_FALLBACK=""
+if [ -n "$FALLBACK_INFERENCE_ENDPOINT" ]; then
+    EXTRA_FALLBACK="--fallback-inference-endpoint ${FALLBACK_INFERENCE_ENDPOINT} --fallback-model-id ${FALLBACK_MODEL_ID}"
+fi
 
 test "$(findmnt -T "$HOME" -no FSTYPE)" = ext4
 curl -fsS --noproxy '*' http://127.0.0.1:8080/health >/dev/null
@@ -60,13 +71,7 @@ Type=simple
 UMask=0077
 EnvironmentFile=%h/.config/cognitive-os/worker.env
 WorkingDirectory=%h/.local/share/cognitive-os-worker
-ExecStart=%h/.local/bin/cognitive-worker \\
-    --controller-url \${COGNITIVE_CONTROLLER_URL} \\
-    --sandbox-root %h/.local/share/cognitive-os-worker/artifacts \\
-    --worker-id ${WORKER_ID} \\
-    --inference-endpoint ${INFERENCE_ENDPOINT} \\
-    --model-id ${MODEL_ID} \\
-    --poll-seconds 5
+ExecStart=%h/.local/bin/cognitive-worker --controller-url \${COGNITIVE_CONTROLLER_URL} --sandbox-root %h/.local/share/cognitive-os-worker/artifacts --worker-id ${WORKER_ID} --inference-endpoint ${INFERENCE_ENDPOINT} --model-id ${MODEL_ID} ${EXTRA_FALLBACK} --poll-seconds 5
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30

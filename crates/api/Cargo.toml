@@ -8,6 +8,7 @@ license.workspace = true
 axum.workspace = true
 cognitive-career.workspace = true
 cognitive-cognition.workspace = true
+cognitive-connectors.workspace = true
 cognitive-contracts.workspace = true
 cognitive-dashboard.workspace = true
 cognitive-memory.workspace = true

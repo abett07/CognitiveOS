@@ -7,7 +7,8 @@ use cognitive_api::RemoteControllerClient;
 use cognitive_contracts::ops::{WorkerRegistration, ACTIVE_PROTOCOL_VERSION};
 use cognitive_controller::ControllerService;
 use cognitive_inference::{
-    InferenceBackend, LabeledFixtureClassifierBackend, LocalHttpLlamaBackend,
+    FailoverInferenceBackend, InferenceBackend, LabeledFixtureClassifierBackend,
+    LocalHttpLlamaBackend,
 };
 use cognitive_policy::PolicyConfig;
 use cognitive_worker::{WorkerConfig, WorkerRuntime};
@@ -38,6 +39,14 @@ struct Args {
 
     #[arg(long, default_value = "bonsai-2.5-27b")]
     model_id: String,
+
+    /// Optional resident fallback endpoint used automatically if primary inference fails.
+    #[arg(long)]
+    fallback_inference_endpoint: Option<String>,
+
+    /// Model ID reported to the fallback inference endpoint.
+    #[arg(long, default_value = "ternary-bonsai-2-4b-ptq1_0")]
+    fallback_model_id: String,
 
     /// HTTP timeout for local inference requests in seconds.
     #[arg(long, default_value_t = 60)]
@@ -97,12 +106,29 @@ fn main() -> Result<()> {
     let backend: Box<dyn InferenceBackend> = if args.allow_labeled_test_fake {
         Box::new(LabeledFixtureClassifierBackend::new_deterministic())
     } else {
-        Box::new(LocalHttpLlamaBackend::new_loopback(
+        let timeout = Duration::from_secs(args.inference_timeout_seconds.max(5));
+        let primary: Box<dyn InferenceBackend> = Box::new(LocalHttpLlamaBackend::new_loopback(
             args.inference_endpoint.clone(),
             args.model_id.clone(),
             128,
-            Duration::from_secs(args.inference_timeout_seconds.max(5)),
-        )?)
+            timeout,
+        )?);
+        if let Some(fb_endpoint) = args
+            .fallback_inference_endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let fallback: Box<dyn InferenceBackend> = Box::new(LocalHttpLlamaBackend::new_loopback(
+                fb_endpoint.to_string(),
+                args.fallback_model_id.clone(),
+                128,
+                timeout,
+            )?);
+            Box::new(FailoverInferenceBackend::new(primary, fallback))
+        } else {
+            primary
+        }
     };
 
     let worker = WorkerRuntime::new(

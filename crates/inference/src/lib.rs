@@ -374,3 +374,75 @@ impl InferenceBackend for LabeledFixtureClassifierBackend {
             .map_err(|e| ContractError::Serialization(e.to_string()))
     }
 }
+
+/// Hybrid inference backend that tries `primary` first (e.g., 27B GPU server) and
+/// automatically fails over to `fallback` (e.g., resident 0-VRAM 4B CPU server) on any error.
+pub struct FailoverInferenceBackend {
+    primary: Box<dyn InferenceBackend>,
+    fallback: Box<dyn InferenceBackend>,
+}
+
+impl FailoverInferenceBackend {
+    pub fn new(primary: Box<dyn InferenceBackend>, fallback: Box<dyn InferenceBackend>) -> Self {
+        Self { primary, fallback }
+    }
+
+    pub fn fallback_backend_id(&self) -> &str {
+        self.fallback.backend_id()
+    }
+}
+
+impl InferenceBackend for FailoverInferenceBackend {
+    fn backend_id(&self) -> &str {
+        self.primary.backend_id()
+    }
+
+    fn is_test_fake(&self) -> bool {
+        self.primary.is_test_fake() && self.fallback.is_test_fake()
+    }
+
+    fn health_check(&self) -> Result<(), ContractError> {
+        self.primary
+            .health_check()
+            .or_else(|_| self.fallback.health_check())
+    }
+
+    fn complete_structured_note(
+        &self,
+        note_text: &str,
+        repair_hint: Option<&str>,
+    ) -> Result<String, ContractError> {
+        self.complete_structured_note_with_usage(note_text, repair_hint)
+            .map(|(text, _)| text)
+    }
+
+    fn complete_structured_note_with_usage(
+        &self,
+        note_text: &str,
+        repair_hint: Option<&str>,
+    ) -> Result<(String, TokenUsage), ContractError> {
+        match self
+            .primary
+            .complete_structured_note_with_usage(note_text, repair_hint)
+        {
+            Ok(ok) => Ok(ok),
+            Err(primary_err) => {
+                eprintln!(
+                    "{{\"event\":\"inference_failover\",\"primary\":\"{}\",\"fallback\":\"{}\",\"error\":\"{}\"}}",
+                    self.primary.backend_id(),
+                    self.fallback.backend_id(),
+                    primary_err
+                );
+                self.fallback
+                    .complete_structured_note_with_usage(note_text, repair_hint)
+                    .map_err(|fallback_err| {
+                        ContractError::Storage(format!(
+                            "primary '{}' failed ({primary_err}); fallback '{}' failed ({fallback_err})",
+                            self.primary.backend_id(),
+                            self.fallback.backend_id()
+                        ))
+                    })
+            }
+        }
+    }
+}

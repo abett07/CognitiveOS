@@ -945,4 +945,73 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
     ) -> Result<cognitive_memory::research_and_projects::PeriodReviewSummary, ContractError> {
         self.store.generate_period_review(scope)
     }
+
+    fn sync_external_connector(
+        &mut self,
+        connector_id: &str,
+        req: &cognitive_api::workspace_api::ConnectorSyncRequest,
+        now_ms: i64,
+    ) -> Result<serde_json::Value, ContractError> {
+        let conn = self.store.get_connector(connector_id)?;
+        let cfg = cognitive_connectors::ConnectorHttpConfig {
+            connector_id: connector_id.to_string(),
+            base_url: req.base_url.clone(),
+            allowed_hosts: vec![req.allowed_host.clone()],
+            allow_writes: false,
+            ..Default::default()
+        };
+        match conn.kind.as_str() {
+            "rss" => {
+                let rep = cognitive_connectors::rss::sync_rss_or_atom_feed(
+                    &mut self.store,
+                    &cfg,
+                    &req.path_or_repo,
+                    &req.scope,
+                    now_ms,
+                )?;
+                serde_json::to_value(rep).map_err(|e| ContractError::Serialization(e.to_string()))
+            }
+            "git_forge" => {
+                let (owner, repo) = req.path_or_repo.split_once('/').ok_or_else(|| {
+                    ContractError::InvalidState(
+                        "git_forge path_or_repo must be 'owner/repo'".into(),
+                    )
+                })?;
+                let rep = cognitive_connectors::git_forge::sync_repo_issues(
+                    &mut self.store,
+                    &cfg,
+                    owner.trim(),
+                    repo.trim(),
+                    &req.scope,
+                    now_ms,
+                )?;
+                serde_json::to_value(rep).map_err(|e| ContractError::Serialization(e.to_string()))
+            }
+            "home_assistant" => {
+                let states = cognitive_connectors::home_assistant::fetch_entity_states(
+                    &mut self.store,
+                    &cfg,
+                    &req.scope,
+                    now_ms,
+                )?;
+                serde_json::to_value(states)
+                    .map_err(|e| ContractError::Serialization(e.to_string()))
+            }
+            "ics" => {
+                let tz = req.owner_tz.as_deref().unwrap_or("UTC");
+                let rep = cognitive_connectors::caldav::sync_ics_feed(
+                    &mut self.store,
+                    &cfg,
+                    &req.path_or_repo,
+                    &req.scope,
+                    tz,
+                    now_ms,
+                )?;
+                serde_json::to_value(rep).map_err(|e| ContractError::Serialization(e.to_string()))
+            }
+            other => Err(ContractError::InvalidState(format!(
+                "unsupported external connector kind '{other}'"
+            ))),
+        }
+    }
 }

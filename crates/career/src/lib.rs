@@ -8,6 +8,7 @@
 //! - CAPTCHA/MFA pages pause; there is no bypass path.
 //! - Application snapshots are immutable and content-addressed (SHA-256).
 
+pub mod chromium_cdp;
 pub mod extensions;
 pub mod html_ats;
 pub mod mock_ats;

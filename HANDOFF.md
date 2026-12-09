@@ -4,6 +4,21 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Latest verified batch — T-047, T-048 & T-049 (Live Connector Sync UI, Hybrid 27B+4B/9B Inference, & Real Headless Chromium 158 ATS Harness)
+
+- **`T-047` Live Connector Sync UI & API (`crates/api/src/workspace_api.rs`, `crates/controller/src/lib.rs`, `crates/dashboard/src/views.rs`):**
+  - Added `ConnectorSyncRequest` and `sync_external_connector` dispatching read-only RSS, GitHub/Gitea issue, Home Assistant `/api/states`, and CalDAV `.ics` syncs over `POST /v1/connectors/{id}/sync` and `POST /dashboard/connectors/sync` inside `tokio::task::spawn_blocking` (preventing blocking-HTTP drops on async Tokio threads).
+- **`T-048` Hybrid Inference Architecture (`27B` Primary GPU + `4B` 0-VRAM CPU Fallback + `9B`/`27B` GPU Switcher):**
+  - Added `FailoverInferenceBackend` (`crates/inference/src/lib.rs`) + `--fallback-inference-endpoint` / `--fallback-model-id` in `crates/worker/src/main.rs` and updated `scripts/deploy-workstation-worker-systemd.sh`.
+  - Added `scripts/start-hybrid-fallback-4b-cpu.sh` launching `Ternary-Bonsai-2-4B-PTQ1_0.gguf` on `127.0.0.1:18083` (`--device none -ngl 0`, verified `0 MiB` GPU VRAM overhead: `before=5772 MiB, after=5772 MiB`) and `scripts/switch-gpu-model.sh [9b|27b]` to swap port `8080` cleanly between `27B` CUDA and `9B` Vulkan (`2.1 GiB` VRAM).
+  - **Real Production Failover Observed:** When `bonsai-llama-8080.service` hit a CUDA OOM during `deploy-workstation-worker-systemd.sh` (`02:52:40`), `cognitive-worker.service` logged `inference_failover` -> `127.0.0.1:18083` (`02:52:41`) and completed Tailscale `goal-7a8093dc1d79cea5` at `02:52:45` (`attempt=1`, verified digest). Restored `8080` cleanly via `sh scripts/switch-gpu-model.sh 27b` (`5586 MiB`, `236 MiB` free).
+- **`T-049` Real Headless Chromium 158 ATS Harness (`crates/career/src/chromium_cdp.rs`):**
+  - Added `find_chromium_binary` + `render_loopback_ats_preview` driving `/snap/bin/chromium` (`Chromium 158.0.8127.88 snap`) strictly on loopback HTTP URLs (`PolicyDenied` on external URLs) and extracting `<title>`, `<form>`, field names, and DOM SHA-256 without submitting.
+- **Verification (`[Host: Ubuntu 26.04.1 Workstation]` + `[Target: Pi 4B Debian 13.6]`):**
+  - `cargo test --workspace --offline`: **exit 0 (`76 passed; 0 failed`, 0 warnings)** across `59` test suites including `hybrid_and_chromium_e2e` (`3 passed`).
+  - Live Pi 4B rebuilt & deployed (`sh scripts/build-t008-pi-controller.sh && sh scripts/deploy-pi-user-systemd.sh`, backup `cognitive-backup-20261209T085203Z-3918.db`, `35.0°C`, `throttled=0x0`, `/dashboard/connectors` serves `/dashboard/connectors/sync` `HTTP 200`).
+  - All 3 workstation services (`bonsai-llama-8080.service`, `bonsai-llama-fallback-18083.service`, `cognitive-worker.service`) verified `active`.
+
 ## Latest verified slice — T-046 (Phase 11 Three-Model Benchmark & Selection Gate Complete!)
 
 - **`T-046` Phase 11 (§18) RTX 4050 Comparison (`4B` vs `9B` vs `27B`):**
