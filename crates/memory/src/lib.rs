@@ -2,6 +2,7 @@
 
 pub mod budgets;
 pub mod career_ops;
+pub mod dag;
 pub mod health_ops;
 pub mod inbox_today;
 pub mod review_ops;
@@ -57,7 +58,7 @@ pub struct DurableStore {
 
 impl DurableStore {
     pub fn open(path: &Path) -> Result<Self, ContractError> {
-        Self::open_up_to_version(path, 6)
+        Self::open_up_to_version(path, 7)
     }
 
     pub fn open_up_to_version(path: &Path, max_version: i64) -> Result<Self, ContractError> {
@@ -188,6 +189,17 @@ impl DurableStore {
                 .map_err(world::storage)?;
             tx.execute_batch(include_str!("../../../migrations/0006_goal_budgets.sql"))
                 .map_err(world::storage)?;
+            tx.commit().map_err(world::storage)?;
+        }
+
+        if current_ver < 7 && max_version >= 7 {
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(world::storage)?;
+            tx.execute_batch(include_str!(
+                "../../../migrations/0007_goal_dag_and_device_revocation.sql"
+            ))
+            .map_err(world::storage)?;
             tx.commit().map_err(world::storage)?;
         }
 
@@ -441,6 +453,7 @@ impl DurableStore {
         lease_duration_ms: i64,
         now_ms: i64,
     ) -> Result<Option<LeasedTask>, ContractError> {
+        self.ensure_worker_not_revoked(worker_id)?;
         if self.global_pause_reason()?.is_some() {
             return Ok(None);
         }
@@ -634,6 +647,19 @@ impl DurableStore {
         now_ms: i64,
     ) -> Result<i64, ContractError> {
         self.verify_active_lease(task_id, lease_generation, now_ms)?;
+        let owner_worker: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT lease_worker_id FROM tasks WHERE task_id = ?1",
+                [task_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| ContractError::Storage(e.to_string()))?
+            .flatten();
+        if let Some(worker_id) = owner_worker {
+            self.ensure_worker_not_revoked(&worker_id)?;
+        }
         let new_deadline = now_ms + extend_ms;
         self.conn
             .execute(

@@ -4,6 +4,19 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Latest verified slices — Addendum Merge + T-024 & T-025 (Increment A Foundation)
+
+- **Specification Merge (`CognitiveOS_v3_Coding_Agent_Master_Prompt (1).md`):**
+  - Appended the complete **Missing Features & Specification Addendum (§21.0–§21.14)** covering all 12 domain tables (`COG`, `MEM`, `AGT`, `AUT`, `PERS`, `INT`, `UI`, `MM`, `RES`, `JOB`, `SEC`, `LRN`), Increments A–E, and cross-cutting acceptance gates while preserving §1–§20 verbatim.
+- **`T-024` Hierarchical Goal DAG, Dry-Run Preview & Dynamic Replanning (`COG-01`, `COG-02`, `AGT-01`, `AGT-08`):**
+  - Added migration `0007_goal_dag_and_device_revocation.sql` (`goal_nodes`, `goal_node_deps`, `revoked_workers`), pure Kahn DAG validator & side-effect-free `preview_plan` (`crates/cognition/src/dag.rs`), durable DAG execution/failure propagation/replanning (`crates/memory/src/dag.rs`), and `cogctl plan-preview`, `plan-create`, `plan-status`.
+- **`T-025` Worker Device Revocation (`SEC-02`):**
+  - Added `DurableStore::revoke_worker`, `cogctl worker-revoke`, and strict fail-closed enforcement across `register_worker_heartbeat`, `claim_next_task`, `claim_next_task_for_registered_worker`, and `heartbeat` (with `sqlite_master` compatibility guard for pre-v7 upgrade tests).
+- **Verification (`[Host: Ubuntu 26.04.1 Workstation]`):**
+  - `cargo test --workspace --offline`: **exit 0 (`51 passed; 0 failed`, 0 warnings)** including `goal_dag_and_replan` (`4 passed`).
+  - `cargo check --workspace --all-targets --offline`: **exit 0**.
+  - `git diff --check`: **exit 0**.
+
 ## Latest verified slices — T-022 & T-023
 
 - **`T-022` Continuous Worker Daemon & Live Two-Node Tailscale Execution (`[Host: Ubuntu 26.04.1 Workstation]` + `[Target: Pi 4B Debian 13.6]`):**
@@ -126,9 +139,9 @@ All executed on `[Host: Ubuntu 26.04.1 Workstation]` after final edits:
 - **Branch / last commit:** `main` @ `e23fcf1`; current `T-007` fix + `T-012`/`T-013`/`T-014` work is in the working tree awaiting owner review/commit or next slice.
 - **Running jobs:** `0` background tasks; `0` running `llama-server`, `cargo`, `cognitive-*`, or `cogctl` processes.
 - **Next unblocked / owner-gated steps:**
-  1. **Git Commit Checkpoint**: Review and commit the verified working tree (`T-007`, `T-008`, `T-012`–`T-021`) cleanly on `main`.
-  2. **Phase 12 Live Service Installation (Approval-Gated)**: Owner approval to install `deploy/systemd/*` units on Pi 4B / workstation and run the 24-hour Pi soak.
+  1. **Increment A Remaining P0s (`T-026+`)**: Implement `SEC-01`/`SEC-04` (dashboard auth session, CSRF/origin/CSP) and `SEC-11`/`SEC-12` (clock drift & resource admission control).
+  2. **Phase 12 Release Artifacts & Soak**: Generate SBOM/license report, consolidated benchmarks/limitations report, and 24-hour Pi soak log from active services.
 - **Next command on takeover:**
-  `cd /home/gypsy/Documents/Projects/CognitiveOS && git status --short --branch && cargo test --workspace --offline` -> expect **47 passed; 0 failed**.
+  `cd /home/gypsy/Documents/Projects/CognitiveOS && git status --short --branch && cargo test --workspace --offline` -> expect **51 passed; 0 failed**.
 - **Pending owner decisions:**
   1. **Optional Phase 7/11:** Install `chromium` if full headless CDP browser execution (`chromiumoxide`) is desired beyond the local HTTP HTML/multipart harness; optionally test `Ternary-Bonsai-2-9B` (`Q2_0`/`PTQ1_0`) on RTX 4050 (`1181 MiB` used by 4B leaves `>4.5 GiB` free VRAM!).

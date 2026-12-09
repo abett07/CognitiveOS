@@ -158,6 +158,7 @@ impl DurableStore {
         reg: &WorkerRegistration,
         now_ms: i64,
     ) -> Result<NodeHealthView, ContractError> {
+        self.ensure_worker_not_revoked(&reg.worker_id)?;
         let compatible = reg.protocol_version == ACTIVE_PROTOCOL_VERSION;
         let compatibility_reason = if compatible {
             None
@@ -232,6 +233,7 @@ impl DurableStore {
         lease_duration_ms: i64,
         now_ms: i64,
     ) -> Result<Option<LeasedTask>, ContractError> {
+        self.ensure_worker_not_revoked(worker_id)?;
         let row: Option<(i32, Option<String>, String, i32, Option<String>, i64)> = self
             .conn
             .query_row(

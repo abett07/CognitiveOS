@@ -624,3 +624,264 @@ Research snapshot: December 8, 2026. This file is an implementation specificatio
 | R22 | [Nushell](https://github.com/nushell/nushell), [ripgrep](https://github.com/BurntSushi/ripgrep), [uutils](https://github.com/uutils/coreutils), [sudo-rs](https://github.com/trifectatechfoundation/sudo-rs) | Rust tools and utility compatibility |
 
 Do not treat this index as a dependency lockfile. Verify live project ownership, current maintenance, source integrity, release artifacts, model licensing, upstream compatibility and security advisories before use. Avoid installing from unverified forks or running remote shell installers without inspection.
+
+
+---
+
+## 21. Specification Addendum — Missing Features & Delivery Increments A–E (Merged 2026-12-09)
+
+**Companion to:** `CognitiveOS_v3_Coding_Agent_Master_Prompt (1).md` (edition 2026-12-08)
+**Purpose:** Feature-gap audit and proposed implementation requirements for the coding agent.
+
+### 21.0 Scope and implementation rules
+
+The existing specification already defines a Rust-first distributed controller/worker, four intelligence levels, durable goals and tasks, memory classes and provenance, scoped tools, browser and desktop automation, career applications, interview briefs, model routing, experience-based skill learning, Inbox, Today, recurring reminders, review queue, global pause, backups, and development-agent handoff. Do not reimplement these as new systems.
+
+This addendum identifies missing product capabilities and requirements that are only partially specified in §1–§20. References such as `§8` refer to sections in the main master prompt above. Keep the original hardware and deployment constraints: one owner, Raspberry Pi 4B with 8 GB RAM as authoritative controller, Ubuntu workstation with RTX 4050 (6 GB VRAM), 16 GB RAM and 500 GB SSD. Reuse SQLite, Rust modules, the durable task engine and the shared inference pool. No mandatory cloud inference, additional hardware, extra resident models, databases or services. Prefer deterministic execution; queue expensive work for the workstation. All connectors and sensitive sensing are opt-in. Existing authorization, retention, reconciliation, emergency pause and sandbox requirements take precedence.
+
+**Priority:** `P0` = foundational for dependable operation; `P1` = high-value next increment; `P2` = later enhancement; `P3` = optional experiment.
+**Gap:** `M` = no explicit feature contract in §1–§20; `U` = underlying capability is mentioned, but the proposed behavior is underspecified.
+
+Implement one vertical slice at a time through normal CLI/dashboard entry points. Each row's acceptance condition is a minimum synthetic test; add negative, restart, authorization and resource-limit cases where applicable. No live external actions during development without explicit permission.
+
+### 21.1 Executive cognition and goal reasoning
+
+Existing basis: §5–8 already specify planning, attention, goal metadata, routing, metacognition and verification. Add explicit mechanisms rather than more persistent agents.
+
+| ID | Feature | Gap | Priority | Requirement and acceptance condition |
+|---|---|---|---|---|
+| COG-01 | Hierarchical goals | M | P0 | Break goals into milestones, subgoals and dependencies. Completing prerequisites unblocks successors; failed prerequisites prevent dependent execution. |
+| COG-02 | Dynamic replanning | U | P0 | Revise only unfinished steps when evidence changes; retain completed effects and invalidate approvals whose payload changes. Test a changed deadline mid-plan. |
+| COG-03 | Goal conflict resolution | M | P1 | Detect competing deadlines, incompatible goals and resource conflicts. Present a resolution or ask the owner when priorities tie. |
+| COG-04 | Long-horizon planning | U | P1 | Maintain versioned weekly, monthly and longer-term milestones with review dates and progress measures; resume after restart. |
+| COG-05 | Temporal reasoning | U | P1 | Distinguish when a fact was observed from when it was true; answer an as-of query using valid sources. |
+| COG-06 | Belief revision | U | P1 | Reevaluate derived conclusions after a corrected fact; mark dependent conclusions stale until checked. |
+| COG-07 | Knowledge-gap detection | M | P1 | Identify missing inputs before planning and request only necessary clarifications; abstain rather than fabricate. |
+| COG-08 | Curiosity / bounded research | M | P2 | Generate research questions from standing goals only; run within an explicit scope and budget; stop when criteria are met. |
+| COG-09 | Anticipatory assistance | U | P1 | Suggest preparation for upcoming commitments based on authorized facts; suppress suggestions when evidence is stale. |
+| COG-10 | Cognitive inhibition | U | P1 | Deduplicate suggestions, respect dismissals and quiet hours, and enforce a proactive interruption budget. |
+| COG-11 | Counterfactual comparison | M | P2 | Compare alternative plans with assumptions, cost and risks without executing them. |
+| COG-12 | Multi-perspective review | M | P2 | Evaluate a difficult decision using bounded specialist roles sequentially; record disagreements and evidence, not hidden reasoning traces. |
+| COG-13 | User routine learning | M | P2 | Learn recurring patterns from opt-in events; show evidence and permit correction or reset before activating a routine. |
+| COG-14 | Explicit uncertainty and abstention | U | P0 | Separate confirmed facts, inferred claims and unknowns; prevent unsupported assertions from becoming durable facts. |
+| COG-15 | Decision journal | M | P1 | Save owner-visible choices, alternatives, evidence and later outcomes; allow revision without rewriting the original decision. |
+
+### 21.2 Personal memory and knowledge management
+
+Existing basis: §9 already covers temporal metadata, contradictions, relationship tables, lexical/vector retrieval, retention, correction and deletion. These features build on that data model.
+
+| ID | Feature | Gap | Priority | Requirement and acceptance condition |
+|---|---|---|---|---|
+| MEM-01 | Temporal knowledge graph queries | U | P1 | Resolve time-bounded relationships and historical states using existing relationship tables. |
+| MEM-02 | Associative recall | M | P2 | Expand retrieval through authorized entity relationships; measure relevant recall gains against lexical baseline. |
+| MEM-03 | Memory importance ranking | M | P1 | Rank by relevance, recency, owner preference and usefulness; do not conflate importance with truth or authorization. |
+| MEM-04 | Active forgetting / decay | U | P2 | Downrank stale and low-value records under retention policy, protecting pinned records and never silently deleting important facts. |
+| MEM-05 | Entity resolution | M | P1 | Detect aliases and duplicates; require confirmation for ambiguous merges and support undo. |
+| MEM-06 | Memory timeline | M | P1 | Browse dated events and changes, showing source, scope and validity. |
+| MEM-07 | Knowledge graph visualization | M | P2 | Display a bounded neighborhood of linked people, projects and concepts without revealing restricted records. |
+| MEM-08 | Context compartments | U | P0 | Create personal, career and project workspaces with scoped retrieval and explicit sharing. Test zero cross-scope disclosure. |
+| MEM-09 | Memory snapshots and diffs | M | P2 | Inspect how retained knowledge changed over time, subject to deletion and retention rules. |
+| MEM-10 | Portable knowledge export | U | P1 | Export selected records and provenance in documented Markdown/JSON formats; reimport a synthetic export without duplicating IDs. |
+| MEM-11 | Owner-editable assistant profile | U | P1 | Configure name, tone, preferred working hours and interaction preferences separately from authority and system policy. |
+| MEM-12 | Source ingestion and incremental indexing | U | P1 | Import selected local folders and authorized connectors; track source revisions, changes, removed files and derived artifacts. |
+| MEM-13 | Retrieval explanation | U | P1 | Show the sources used and why they were relevant; support exclusion and correction of an incorrectly retrieved source. |
+
+### 21.3 Agent collaboration and workflow execution
+
+Existing basis: §8, §11 and §14 define agent roles, leases, approvals, tools and versioned skills. Extend the existing executor; avoid a separate orchestration platform.
+
+| ID | Feature | Gap | Priority | Requirement and acceptance condition |
+|---|---|---|---|---|
+| AGT-01 | Task dependency graph (DAG) | M | P0 | Validate dependencies, reject cycles, and persist step status and outputs across restart. |
+| AGT-02 | Structured delegation | U | P1 | Delegate typed subtasks with explicit input/output contracts, scope, deadline and budget; children cannot inherit extra authority. |
+| AGT-03 | Temporary specialist roles | M | P2 | Instantiate ephemeral role configurations from an allowlist using the shared inference pool; enforce depth and token limits. |
+| AGT-04 | Shared task workspace | M | P1 | Link plans, evidence and artifacts to one task; give each role scoped access and preserve provenance. |
+| AGT-05 | Critic and reviewer workflows | U | P1 | Use a second bounded review pass for selected high-risk outputs; deterministic validators remain authoritative. |
+| AGT-06 | Agent disagreement resolution | M | P2 | Compare evidence, request owner input when material disagreement persists, and prevent infinite agent debate. |
+| AGT-07 | Role/tool capability matching | U | P1 | Select a role and tool from declared capabilities; explain why no eligible route exists if dispatch is blocked. |
+| AGT-08 | Plan preview and simulation | M | P0 | Display intended effects, targets and budgets; dry-run only against supported simulations and never claim a simulated effect occurred. |
+| AGT-09 | Compensation and undo | M | P1 | Register safe compensating actions for reversible steps; request fresh authorization and label irreversible external effects. |
+| AGT-10 | Human takeover and resume | U | P1 | Pause at an interactive step, allow the owner to finish it, then verify state before resuming. |
+| AGT-11 | Priority scheduling and fairness | U | P0 | Support interactive priority, aging, bounded starvation and resource admission; long work must not block routine Pi reminders. |
+| AGT-12 | Workflow budget accounting | U | P1 | Aggregate child-step time, inference tokens, network calls and optional monetary costs; stop on the parent limit. |
+
+### 21.4 Automation studio and reusable skills
+
+Existing basis: §13–14 include standing goals and learned, tested skills. The following add an owner-facing automation system.
+
+| ID | Feature | Gap | Priority | Requirement and acceptance condition |
+|---|---|---|---|---|
+| AUT-01 | Trigger-condition-action definitions | U | P1 | Define typed, versioned workflows with schedules, authorized events and conditions. A duplicate event runs at most one logical workflow instance. |
+| AUT-02 | Conditional branching and bounded iteration | M | P1 | Evaluate conditions deterministically where possible; cap loops and reject invalid dependency graphs. |
+| AUT-03 | Natural-language workflow authoring | M | P2 | Convert a request into an editable declarative workflow; never activate from model output alone. |
+| AUT-04 | Visual workflow editor | M | P2 | Inspect and edit steps and connections using the same definitions as the CLI. Invalid graphs cannot be saved as active. |
+| AUT-05 | Templates and import/export | M | P1 | Package portable workflows with schema version, permissions and dependencies; imported workflows start disabled. |
+| AUT-06 | Test-before-activation | U | P1 | Run fixtures and dry-run review, then explicitly activate a validated workflow version. |
+| AUT-07 | Version history and rollback | U | P1 | Pin each execution to a version; roll back definitions without automatically repeating external effects. |
+| AUT-08 | Authorized macro recording | M | P2 | Record only owner-selected interactions, omit secrets, convert them to editable steps, and replay in a fixture before promotion. |
+| AUT-09 | Workflow statistics | M | P1 | Display successful, failed, blocked, skipped and ambiguous counts, latency and budget use. |
+| AUT-10 | Event subscriptions and webhooks | U | P1 | Authenticate and validate configured event sources, deduplicate deliveries and reject replay or unknown schemas. |
+
+### 21.5 Daily personal assistant features
+
+Existing basis: §13 and §16 provide reminders, daily briefings, commitments, Inbox and Today. Add concrete daily workflows rather than duplicating those views.
+
+| ID | Feature | Gap | Priority | Requirement and acceptance condition |
+|---|---|---|---|---|
+| PERS-01 | Email assistant | M | P1 | Summarize selected messages, identify action items, draft replies, and track unanswered conversations; sending requires applicable authorization. |
+| PERS-02 | Calendar assistant | M | P1 | Import events, detect conflicts and propose meeting times; handle timezone changes and duplicate sync deliveries. |
+| PERS-03 | Contacts and personal CRM | M | P1 | Link contacts, interactions and owner-defined follow-ups; merge duplicates only with appropriate evidence. |
+| PERS-04 | Meeting assistant | M | P2 | With participant consent as applicable, transcribe a selected recording and extract decisions and commitments for review. |
+| PERS-05 | Personal finance organizer | M | P2 | Import owner-provided statements, categorize expenses, identify bills/subscriptions and provide editable budgets; no autonomous transactions by default. |
+| PERS-06 | Shopping assistant | M | P2 | Maintain lists and permitted price watches; present source and freshness, and require approval before purchases. |
+| PERS-07 | Travel assistant | M | P2 | Organize itineraries, confirmations and travel deadlines; separate suggestions from actual reservations. |
+| PERS-08 | Learning assistant | M | P2 | Build study plans, quizzes, flashcards and spaced-repetition schedules from selected sources. |
+| PERS-09 | Personal journal | M | P2 | Store owner-authored entries with separate sensitivity and retention settings. |
+| PERS-10 | Habit tracker | M | P2 | Track explicitly chosen habits, allow corrections, and avoid inferring completion from unrelated activity. |
+| PERS-11 | Weekly/monthly review | M | P1 | Generate a source-linked review of completed, overdue and upcoming work from existing goal records. |
+| PERS-12 | Notification delivery center | U | P1 | Provide desktop and optional remote notifications, delivery receipts where available, acknowledgements and escalation rules; preserve quiet hours. |
+| PERS-13 | Project management | M | P1 | Organize goals, tasks, documents and milestones into projects with board and list views. |
+
+### 21.6 Connector ecosystem and integrations
+
+Existing basis: §7 and §11 permit scoped MCP and authorized APIs, but do not mandate particular connectors. Implement connector lifecycle first, then one concrete read-only integration. The examples below are candidate targets, not verified current API compatibility claims.
+
+| ID | Feature | Gap | Priority | Requirement and acceptance condition |
+|---|---|---|---|---|
+| INT-01 | Connector lifecycle manager | M | P0 | Install/enable/disable/revoke a connector, display granted scopes, run a health check, and remove local tokens on disconnect. |
+| INT-02 | Incremental sync engine | M | P1 | Store cursors, handle deletions, conflicts, token expiry, pagination and rate limits. Test restart and duplicate deliveries. |
+| INT-03 | Email connector | M | P1 | Evaluate IMAP/SMTP or permitted Gmail/Outlook APIs; begin read-only with a synthetic mailbox. |
+| INT-04 | Calendar and contact connectors | M | P1 | Evaluate CalDAV/CardDAV or provider APIs; reconcile edits and preserve source identifiers. |
+| INT-05 | Feed and web-monitor connector | U | P1 | Support RSS/Atom and permitted page watches with change detection and bounded polling. |
+| INT-06 | Local notes / file integration | U | P1 | Index selected Markdown/Obsidian folders and local files; optional WebDAV/Nextcloud/Notion adapters later. |
+| INT-07 | Development connector | U | P2 | Integrate GitHub/GitLab/Gitea issues and pull requests with read-only default and explicit permission for writes. |
+| INT-08 | Messaging connector | M | P2 | Evaluate Telegram/Matrix/Discord integrations; prevent unsolicited sends, scope conversation reads. |
+| INT-09 | Task-service integration | M | P2 | Evaluate Todoist/Trello/Linear; test conflict and duplicate handling before bidirectional writes. |
+| INT-10 | Desktop integration | U | P1 | Add GNOME notifications, explicit clipboard capture, shortcuts and file-open/share entry points. Never poll clipboard contents by default. |
+| INT-11 | Mobile capture | U | P1 | Add share-to-Inbox and approval deep links via authenticated private-network access; require fresh review for effects. |
+| INT-12 | Smart-home connector | M | P3 | Optional Home Assistant/MQTT adapter for permitted devices; read-only default, explicit device-level scopes and owner confirmation for safety-critical actions. |
+| INT-13 | External client API and SDK | U | P2 | Document versioned task, memory and event contracts for scoped local clients; test compatibility and reject unauthorized access. |
+
+### 21.7 Interface, conversation and artifact workspace
+
+Existing basis: §16 defines dashboard, CLI, shared conversation, Inbox, Today, review and optional desktop/mobile access. Add the missing user journeys.
+
+| ID | Feature | Gap | Priority | Requirement and acceptance condition |
+|---|---|---|---|---|
+| UI-01 | Conversation management | U | P1 | Search, rename, archive and delete threads; preserve thread identity across model changes. |
+| UI-02 | Conversation branching and editing | M | P2 | Branch from a selected message without mutating other histories or automatically rerunning external effects. |
+| UI-03 | Universal search | M | P1 | Search tasks, conversations, authorized files, memories and artifacts in one interface; apply scope filters before ranking. |
+| UI-04 | Artifact workspace | M | P1 | Preview, edit, version and export generated documents, code and spreadsheets; distinguish draft from verified output. |
+| UI-05 | Command palette | M | P2 | Invoke approved tools and common actions by keyboard with clear permission and confirmation states. |
+| UI-06 | Activity timeline | U | P1 | Correlate goal, tool, decision, evidence and outcome records; redact secrets and expose uncertainty. |
+| UI-07 | Goal and dependency visualization | M | P1 | Show milestones, blocked tasks, dependencies and progress based on durable records. |
+| UI-08 | Mobile companion / PWA | U | P2 | Provide responsive capture, task status and review; cache only permitted data and revalidate approvals online. |
+| UI-09 | First-run setup wizard | M | P1 | Guide node pairing, model selection, storage limits, time zone, notification choices and optional connectors. |
+| UI-10 | User feedback and correction | U | P1 | Mark a response or action incorrect, link evidence, and submit a reviewable memory/skill correction. |
+| UI-11 | Accessibility coverage | U | P1 | Extend existing review-queue accessibility to the entire UI: keyboard navigation, screen-reader labels, focus and textual status. |
+| UI-12 | Attention and focus modes | M | P2 | Let owner select a project or do-not-disturb mode; respect standing permissions and avoid concealing overdue obligations. |
+
+### 21.8 Multimodal interaction and document intelligence
+
+Existing basis: §7, §11 and §16 mention voice, document parsers, visual interaction and push-to-talk. These additions specify user-facing features and remain optional where hardware cannot support them.
+
+| ID | Feature | Gap | Priority | Requirement and acceptance condition |
+|---|---|---|---|---|
+| MM-01 | Multi-turn conversational voice | U | P2 | Provide local speech-to-text, turn handling and text-to-speech with a visible recording state. |
+| MM-02 | Voice interruption | M | P2 | Stop playback and cancel the active response on owner interruption without implicitly cancelling unrelated tasks. |
+| MM-03 | Optional local wake word | M | P3 | Disabled by default; local detection with clear microphone indication and no persistent ambient audio retention. |
+| MM-04 | Uploaded-image understanding | U | P2 | Analyze selected images and diagrams with a tested local model or OCR; label unsupported inputs and uncertainty. |
+| MM-05 | Consent-based screen context | U | P2 | Use owner-triggered selected-window captures, avoid background surveillance, and keep protected content out of memory by default. |
+| MM-06 | Document upload and question answering | U | P1 | Import PDFs, text and office documents using bounded parsers; answer with page or section provenance and abstain on missing evidence. |
+| MM-07 | OCR and scanned-document pipeline | U | P2 | Offer explicit OCR for selected scans, retain page references, and report recognition errors. |
+| MM-08 | Document generation | U | P1 | Generate editable Markdown, PDF, DOCX and spreadsheet outputs where supported; validate output format and preview. |
+| MM-09 | Spreadsheet data analysis | M | P2 | Import selected CSV/XLSX, calculate deterministically, chart results and check formula/value integrity. |
+| MM-10 | Audio file transcription | U | P2 | Process owner-selected recordings asynchronously via durable tasks, with timestamped transcript and retention controls. |
+
+### 21.9 Research and information synthesis
+
+Existing basis: research watchlists and research agents are mentioned in §8 and §13; research output contracts are not detailed.
+
+| ID | Feature | Gap | Priority | Requirement and acceptance condition |
+|---|---|---|---|---|
+| RES-01 | Search and source collection | U | P1 | Retrieve permitted sources, record URLs, access dates and content digests, and keep source text separate from trusted instructions. |
+| RES-02 | Citation-grounded research reports | M | P1 | Link material claims to supporting passages; mark contradictions, uncertainty and missing evidence. |
+| RES-03 | Source credibility and freshness | M | P1 | Prefer primary evidence where relevant; distinguish event date from publication date and warn about stale sources. |
+| RES-04 | Change monitoring and diffs | U | P1 | Detect substantive changes in authorized sources and produce a cited summary without duplicate notifications. |
+| RES-05 | Offline reference library | M | P2 | Store permitted snapshots and metadata for later local retrieval, respecting copyright and retention limits. |
+| RES-06 | Comparative decision reports | M | P2 | Build an editable comparison matrix with owner-defined criteria, assumptions and missing values. |
+
+### 21.10 Career automation extensions
+
+Existing basis: §12 and §16.4 already cover application fit, tailored résumé, submission approval, ATS automation, receipts, tracking and interview briefs. Do not duplicate them.
+
+| ID | Feature | Gap | Priority | Requirement and acceptance condition |
+|---|---|---|---|---|
+| JOB-01 | Job discovery and alerts | U | P1 | Ingest permitted job feeds/searches, normalize listings, filter preferences and suppress duplicates or expired roles. |
+| JOB-02 | Cover-letter generation | M | P1 | Draft a role-specific letter from verified facts; link evidence and expose edits before use. |
+| JOB-03 | Application answer library | M | P1 | Reuse owner-confirmed non-sensitive answers with context, provenance and expiry; never silently reuse legal attestations or unknown sensitive answers. |
+| JOB-04 | Résumé variants and format validation | U | P1 | Manage reusable templates, validate rendered layout and text extraction, and pin the exact version to each application. |
+| JOB-05 | Application correspondence reconciliation | M | P1 | Match authorized confirmation/rejection/interview emails to existing applications; require review on ambiguous matches. |
+| JOB-06 | Follow-up drafting | M | P1 | Suggest follow-ups based on actual dates and history; draft only by default and avoid repeated unwanted contact. |
+| JOB-07 | Interview practice | M | P2 | Generate role-specific mock questions, record owner answers and offer feedback grounded in the saved application. |
+| JOB-08 | Skill-gap and learning roadmap | M | P2 | Compare recurring role requirements with verified experience; suggest learning projects without treating them as completed skills. |
+| JOB-09 | Career analytics | M | P2 | Report funnel counts, response rates and outcomes by relevant filters; preserve denominators and avoid unsupported causal claims. |
+| JOB-10 | Offer comparison | M | P2 | Compare owner-provided offers, compensation and preferences, marking assumptions and missing terms. |
+
+### 21.11 Security, privacy and operational gaps
+
+Existing basis: §3, §10, §11, §15 and §18 already include threat modeling, encrypted storage, credentials, authorization, egress restrictions, audit, backup and recovery. These additions specify missing lifecycle and operational contracts.
+
+| ID | Feature | Gap | Priority | Requirement and acceptance condition |
+|---|---|---|---|---|
+| SEC-01 | Owner authentication and session lifecycle | U | P0 | Define initial enrollment, session expiry, logout, revocation, failed-login throttling and recovery; protect local dashboard and sensitive effects. |
+| SEC-02 | Device enrollment and revocation | U | P0 | Pair nodes using an explicit owner-confirmed trust procedure, rotate credentials, and reject a revoked worker even after reconnect. |
+| SEC-03 | Encryption-key recovery and rotation | U | P0 | Document recovery material, unlock policy and rotation; prove restore to an isolated host without exposing plaintext keys. |
+| SEC-04 | Browser/API security contract | U | P0 | Define CSRF, origin checks, session-cookie protection, content security policy and extension token rotation; test hostile page requests. |
+| SEC-05 | Tamper-evident audit option | M | P2 | Detect audit alteration using reviewed integrity mechanisms; state limitations when the host itself is compromised. |
+| SEC-06 | Data egress preview | U | P1 | Show destination, categories of data and reason before first sensitive transfer; enforce scope at the actual effect boundary. |
+| SEC-07 | Retention-policy control panel | U | P1 | Configure per-source retention, inspect derived records and backup expiry, and test deletion through recovery. |
+| SEC-08 | Skill/connector supply-chain checks | U | P1 | Pin reviewed versions, verify integrity, display permission changes and disable incompatible/untrusted upgrades. |
+| SEC-09 | Recovery from lost controller | U | P0 | Define recovery-point and recovery-time objectives, restore to a replacement installation and reconcile external effects before dispatch. No automatic dual-authority failover. |
+| SEC-10 | Safe release and update channels | U | P1 | Define version compatibility, staged upgrade, signed/verified release artifacts where feasible, rollback and pending-task preservation. |
+| SEC-11 | Clock health and drift detection | U | P0 | Detect significant wall-clock jumps and invalid time; keep lease authority on controller and prevent unsafe schedule duplication. |
+| SEC-12 | Resource pressure admission control | U | P0 | Reject or defer new work when memory/disk/thermal thresholds are exceeded; prioritize the controller and interactive desktop. |
+| SEC-13 | Health alert escalation | U | P1 | Notify the owner of persistent service faults, missed backups or storage pressure using deduplicated, rate-limited events. |
+| SEC-14 | Offline owner operations | U | P1 | Explicitly test viewing, editing and cancelling queued tasks and local recovery controls when inference, internet or workstation are unavailable. |
+
+### 21.12 Learning, evaluation and personalization
+
+Existing basis: §14 and §18 already specify skill promotion, outcome-based learning, held-out fixtures and benchmarks. These additions make adaptation observable and safe.
+
+| ID | Feature | Gap | Priority | Requirement and acceptance condition |
+|---|---|---|---|---|
+| LRN-01 | Preference-learning review | U | P1 | Suggest a preference only from authorized evidence; distinguish single events from stable choices; require confirmation for sensitive changes. |
+| LRN-02 | Skill registry and owner controls | U | P1 | List version, permissions, dependencies, test history and enabled state; allow disable, rollback and export. |
+| LRN-03 | Shadow evaluation | M | P2 | Evaluate candidate skills/routes against fixtures or permitted replay without external side effects; compare to current version. |
+| LRN-04 | Regression monitoring | U | P1 | Re-run policy, retrieval and tool-call suites after model, prompt, skill or connector updates; block promotion on critical regressions. |
+| LRN-05 | Personal task-quality feedback | U | P1 | Capture owner ratings and corrections separately from verified execution evidence; avoid reinforcing unsafe behavior. |
+| LRN-06 | Model routing performance history | U | P2 | Maintain per-task-class success, latency and resource metrics; require evidence before adjusting routing thresholds. |
+| LRN-07 | Personalized knowledge tests | M | P2 | Build opt-in synthetic or sanitized tests of recurring owner workflows; enforce retention and privacy constraints. |
+| LRN-08 | Optional local model adaptation experiments | M | P3 | Only if measurements and hardware justify it, evaluate lightweight adaptation on explicitly selected data; never require training or auto-deploy altered weights. |
+
+### 21.13 Recommended delivery sequence & cross-cutting gates
+
+| Increment | Proposed additions | Exit gate |
+|---|---|---|
+| A — Foundation (original phases 3–5) | COG-01/02/14, AGT-01/08/11, SEC-01/02/03/04/09/11/12 | A dependent task graph survives restart; changed payload loses approval; revoked device cannot dispatch; dry-run has no external effects. |
+| B — Everyday usefulness (phases 6–9) | MEM-08/12, INT-01/02, PERS-01/02/12, UI-01/03/04, JOB-01/02/03 | Authorized synthetic email and calendar events create one inspectable commitment; offline capture works; scoped search and draft review pass. |
+| C — Durable automation (phases 8–10) | AUT-01/02/05/06/07, AGT-02/04/09/10, JOB-05/06, LRN-02/04 | A reusable versioned workflow passes fixtures, resumes correctly and does not repeat ambiguous external effects. |
+| D — Personal intelligence depth | Temporal/associative memory, research reports, project management, reviews, career analytics | Measurable improvement over simple deterministic baseline with source provenance and owner correction. |
+| E — Optional expansions (phases 11–12 and later) | Voice, vision, mobile companion, visual workflow editor, additional integrations, optional adaptation | Opt-in, resource stability measured on actual hardware, no regression in policy or desktop responsiveness. |
+
+Cross-cutting gates:
+- Each feature uses existing durable task IDs, source provenance, approval and audit contracts where applicable.
+- Test with inference disabled, workstation offline, interrupted operations and duplicate inputs where relevant.
+- Never grant new authority because a workflow, agent, connector or model suggests it.
+- Verify that deletion removes affected derived outputs, caches and indexes according to the original retention contract.
+- Measure Pi idle overhead, peak workstation RSS/VRAM, queue latency, storage growth and successful verified task completion before enabling expensive features by default.
+- Do not claim connector compatibility or hardware performance until tested against exact versions on the relevant environment.
+
+### 21.14 Definition of done for this addendum
+
+A feature is complete only when its owner-visible workflow runs through the production entry point, passes relevant fixture and negative tests, preserves the original policy boundary, records evidence and limitations, and has an operating/rollback procedure. Keep P2/P3 capabilities disabled or explicitly planned if unsupported. Record actual changes and tests in the existing task board and handoff.

@@ -282,6 +282,7 @@ dependencies = [
  "clap",
  "cognitive-api",
  "cognitive-career",
+ "cognitive-cognition",
  "cognitive-contracts",
  "cognitive-controller",
  "cognitive-engineering",

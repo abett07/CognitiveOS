@@ -93,6 +93,30 @@ enum Subcommands {
         #[arg(long)]
         staging_dir: Option<PathBuf>,
     },
+    /// Preview a hierarchical goal plan DAG without mutating durable state or executing effects (AGT-08).
+    PlanPreview {
+        #[arg(long)]
+        file: PathBuf,
+    },
+    /// Persist a validated hierarchical goal plan DAG for an existing goal (COG-01, AGT-01).
+    PlanCreate {
+        #[arg(long)]
+        goal_id: String,
+        #[arg(long)]
+        file: PathBuf,
+    },
+    /// Inspect persisted hierarchical goal plan nodes and dependencies.
+    PlanStatus {
+        #[arg(long)]
+        goal_id: String,
+    },
+    /// Revoke a worker device ID so it cannot register or claim tasks even after reconnect (SEC-02).
+    WorkerRevoke {
+        #[arg(long)]
+        worker_id: String,
+        #[arg(long)]
+        reason: String,
+    },
     /// Submit a note classification goal (§8.1).
     SubmitNote {
         #[arg(long)]
@@ -525,6 +549,49 @@ fn main() -> Result<()> {
             let result =
                 cognitive_engineering::evaluate_patch_proposal(&repo, &staging, &parsed)?;
             println!("{}", serde_json::to_string_pretty(&result)?);
+            return Ok(());
+        }
+        Subcommands::PlanPreview { file } => {
+            let raw = std::fs::read_to_string(&file)?;
+            let spec: cognitive_cognition::GoalPlanSpec = serde_json::from_str(&raw)?;
+            let preview = cognitive_cognition::preview_plan(&spec)?;
+            println!("{}", serde_json::to_string_pretty(&preview)?);
+            return Ok(());
+        }
+        Subcommands::PlanCreate { goal_id, file } => {
+            let raw = std::fs::read_to_string(&file)?;
+            let spec: cognitive_cognition::GoalPlanSpec = serde_json::from_str(&raw)?;
+            let mut ctl = ControllerService::open(
+                &cli.database,
+                PolicyConfig::strict_local_slice(cli.sandbox_root, cli.allow_labeled_test_fake),
+            )?;
+            let view = ctl.store_mut().create_goal_plan(&goal_id, &spec, now_ms)?;
+            println!("{}", serde_json::to_string_pretty(&view)?);
+            return Ok(());
+        }
+        Subcommands::PlanStatus { goal_id } => {
+            let ctl = ControllerService::open(
+                &cli.database,
+                PolicyConfig::strict_local_slice(cli.sandbox_root, cli.allow_labeled_test_fake),
+            )?;
+            let view = ctl.store().get_goal_plan(&goal_id)?;
+            println!("{}", serde_json::to_string_pretty(&view)?);
+            return Ok(());
+        }
+        Subcommands::WorkerRevoke { worker_id, reason } => {
+            let mut ctl = ControllerService::open(
+                &cli.database,
+                PolicyConfig::strict_local_slice(cli.sandbox_root, cli.allow_labeled_test_fake),
+            )?;
+            ctl.store_mut().revoke_worker(&worker_id, &reason, now_ms)?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "revoked": true,
+                    "worker_id": worker_id,
+                    "reason": reason
+                })
+            );
             return Ok(());
         }
         Subcommands::CareerDelete { profile_id } => {

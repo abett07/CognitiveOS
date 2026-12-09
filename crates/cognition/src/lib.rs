@@ -1,5 +1,11 @@
 //! Deterministic System 0 scheduling for the local classification workflow.
 
+pub mod dag;
+pub use dag::{
+    preview_plan, validate_dag, GoalNodeSpec, GoalNodeStatus, GoalNodeView, GoalPlanSpec,
+    GoalPlanView, PlanPreview,
+};
+
 use cognitive_contracts::ContractError;
 use serde::{Deserialize, Serialize};
 
