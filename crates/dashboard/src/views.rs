@@ -185,8 +185,7 @@ pub fn render_workspace_html_with_start(
              <label class=\"sr-only\" for=\"assistant-input\">Message</label>\
              <textarea id=\"assistant-input\" rows=\"1\" name=\"content\" aria-describedby=\"composer-help\" placeholder=\"{placeholder}\" required></textarea>\
              <div class=\"composer-footer\"><span id=\"composer-help\" class=\"meta mono\">{help}</span>\
-             <div class=\"composer-actions\"><a href=\"/dashboard?view=inbox\">Capture to Inbox</a>\
-             <button type=\"submit\" class=\"primary\">{button}</button></div></div></form></div>"
+             <div class=\"composer-actions\"><button type=\"submit\" class=\"primary\">{button}</button></div></div></form></div>"
         ));
     } else {
         let note = if model_is_ready {
@@ -203,7 +202,7 @@ pub fn render_workspace_html_with_start(
                 <label class=\"sr-only\" for=\"assistant-start\">{}</label>\
                 <textarea id=\"assistant-start\" rows=\"1\" name=\"content\" maxlength=\"12000\" aria-describedby=\"assistant-start-help\" placeholder=\"{}\" required></textarea>\
                 <div class=\"composer-footer\"><span class=\"meta mono\">{}</span><div class=\"composer-actions\">\
-                <a href=\"/dashboard?view=inbox\">Capture to Inbox</a><button type=\"submit\" class=\"primary\">{}</button></div></div></form></div>",
+                <button type=\"submit\" class=\"primary\">{}</button></div></div></form></div>",
                 html_escape(start_token),
                 if model_is_ready { "Message" } else { "Private note" },
                 if model_is_ready { "Ask CognitiveOS, or delegate a local task…" } else { "Write a private note…" },
