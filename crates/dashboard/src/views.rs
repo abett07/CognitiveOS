@@ -92,7 +92,7 @@ pub fn render_workspace_html_with_start(
     let path = "/dashboard/workspace";
     let mut html = page_head("Assistant · CognitiveOS", path, "Assistant", announcement);
     let selected = selected_thread_id.and_then(|id| threads.iter().find(|t| t.thread_id == id));
-    let title = selected.map(|thread| thread.title.as_str()).unwrap_or("New conversation");
+    let title = selected.map(|thread| thread.title.as_str()).unwrap_or("Private session");
     let model_is_ready = chat_inference.is_some();
     html.push_str(&format!(
         "<div class=\"assistant-layout\"><div class=\"assistant-subbar\">\
