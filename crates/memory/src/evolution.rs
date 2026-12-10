@@ -1252,8 +1252,8 @@ impl DurableStore {
         })
     }
 
-    fn queue_scheduled_dream_job(
-        &mut self,
+    pub(crate) fn queue_scheduled_dream_job(
+        &self,
         scope: &str,
         kind: &str,
         idempotency_key: &str,

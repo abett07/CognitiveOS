@@ -13,3 +13,5 @@
 /tmp/
 *-inventory.json
 *-inventory.txt
+/scripts/__pycache__/
+/tests/__pycache__/

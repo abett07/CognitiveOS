@@ -14,6 +14,7 @@ use crate::asda_vertical_slice::fetch_bounded_http_text;
 /// Declarative selector specification for a single extracted field, with ordered
 /// fallback recovery when upstream page CSS classes change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FieldSelectorSpec {
     pub field_name: String,
     pub primary_class: String,
@@ -24,6 +25,7 @@ pub struct FieldSelectorSpec {
 
 /// Declarative, deterministic multi-page browser workflow skill artifact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BrowserWorkflowSkill {
     pub skill_id: String,
     pub version: String,
@@ -41,6 +43,72 @@ impl BrowserWorkflowSkill {
     pub fn digest_sha256(&self) -> String {
         let serialized = serde_json::to_vec(self).unwrap_or_default();
         sha256_hex(&serialized)
+    }
+
+    /// Extracts untrusted fields from an already collected page. The URL labels
+    /// the output, and links in the page are never followed here.
+    pub fn extract_items(
+        &self,
+        page_url: &str,
+        html: &str,
+    ) -> Result<Vec<ExtractedItem>, ContractError> {
+        self.validate_selectors()?;
+        if self.max_bytes_per_page == 0 || html.len() > self.max_bytes_per_page {
+            return Err(ContractError::PolicyDenied {
+                reason: "browser_workflow_page_exceeds_byte_budget".into(),
+            });
+        }
+        let (marker_idx, marker) = self
+            .item_block_markers
+            .iter()
+            .enumerate()
+            .find(|(_, marker)| !marker.is_empty() && html.contains(marker.as_str()))
+            .ok_or_else(|| {
+                ContractError::InvalidState("browser workflow item markers missing".into())
+            })?;
+
+        html.split(marker.as_str())
+            .skip(1)
+            .map(|block| {
+                let mut fields = BTreeMap::new();
+                let mut fallbacks = usize::from(marker_idx > 0);
+                for spec in &self.fields {
+                    let primary = extract_by_class(block, &spec.primary_class);
+                    let value = primary.or_else(|| {
+                        let fallback = extract_by_data_attr(block, &spec.fallback_data_attr)
+                            .or_else(|| extract_by_label_prefix(block, &spec.fallback_label_prefix));
+                        fallbacks += usize::from(fallback.is_some());
+                        fallback
+                    });
+                    if value.is_none() && spec.required {
+                        return Err(ContractError::InvalidState(format!(
+                            "required field '{}' missing on page '{}' after trying primary and fallback selectors",
+                            spec.field_name, page_url
+                        )));
+                    }
+                    fields.insert(spec.field_name.clone(), value);
+                }
+                Ok(ExtractedItem {
+                    page_url: page_url.into(),
+                    fields,
+                    selector_fallbacks_used: fallbacks,
+                })
+            })
+            .collect()
+    }
+
+    fn validate_selectors(&self) -> Result<(), ContractError> {
+        if self.requires_llm_at_runtime {
+            return Err(ContractError::PolicyDenied {
+                reason: "browser_workflow_requires_llm".into(),
+            });
+        }
+        if self.item_block_markers.is_empty() || self.fields.is_empty() {
+            return Err(ContractError::InvalidState(
+                "browser workflow skill requires item markers and fields".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -78,16 +146,7 @@ pub fn execute_browser_workflow_skill(
             "browser workflow skill max_pages must be > 0".into(),
         ));
     }
-    if skill.item_block_markers.is_empty() {
-        return Err(ContractError::InvalidState(
-            "browser workflow skill item_block_markers must be non-empty".into(),
-        ));
-    }
-    if skill.fields.is_empty() {
-        return Err(ContractError::InvalidState(
-            "browser workflow skill fields must be non-empty".into(),
-        ));
-    }
+    skill.validate_selectors()?;
 
     let mut visited_paths: BTreeSet<String> = BTreeSet::new();
     let mut next_path = Some(start_path.to_string());
@@ -117,46 +176,10 @@ pub fn execute_browser_workflow_skill(
         let page_url = format!("http://{host}:{port}{current_path}");
         let html = response.body.as_str();
 
-        if let Some((marker_idx, marker)) = skill
-            .item_block_markers
-            .iter()
-            .enumerate()
-            .find(|(_, m)| !m.is_empty() && html.contains(m.as_str()))
-        {
-            for block in html.split(marker.as_str()).skip(1) {
-                let mut extracted_fields = BTreeMap::new();
-                let mut item_fallbacks = usize::from(marker_idx > 0);
-
-                for spec in &skill.fields {
-                    if let Some(val) = extract_by_class(block, &spec.primary_class) {
-                        extracted_fields.insert(spec.field_name.clone(), Some(val));
-                    } else if let Some(val) = extract_by_data_attr(block, &spec.fallback_data_attr)
-                    {
-                        item_fallbacks += 1;
-                        extracted_fields.insert(spec.field_name.clone(), Some(val));
-                    } else if let Some(val) =
-                        extract_by_label_prefix(block, &spec.fallback_label_prefix)
-                    {
-                        item_fallbacks += 1;
-                        extracted_fields.insert(spec.field_name.clone(), Some(val));
-                    } else if spec.required {
-                        return Err(ContractError::InvalidState(format!(
-                            "required field '{}' missing on page '{}' after trying primary and fallback selectors",
-                            spec.field_name, page_url
-                        )));
-                    } else {
-                        missing_optional_fields += 1;
-                        extracted_fields.insert(spec.field_name.clone(), None);
-                    }
-                }
-
-                total_fallbacks_used += item_fallbacks;
-                items.push(ExtractedItem {
-                    page_url: page_url.clone(),
-                    fields: extracted_fields,
-                    selector_fallbacks_used: item_fallbacks,
-                });
-            }
+        for item in skill.extract_items(&page_url, html)? {
+            total_fallbacks_used += item.selector_fallbacks_used;
+            missing_optional_fields += item.fields.values().filter(|value| value.is_none()).count();
+            items.push(item);
         }
 
         if pages_visited < skill.max_pages {

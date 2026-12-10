@@ -1,17 +1,17 @@
 {
   "schema_version": 16,
-  "baseline_commit": "272db8d",
+  "baseline_commit": "77e5a7b",
   "generated_date": "2026-12-09",
   "master_prompt_source": "CognitiveOS_v3_Coding_Agent_Master_Prompt (1).md",
   "denominators": {
     "total_rows": 197,
     "required_rows": 170,
     "optional_rows": 27,
-    "runtime_integrated_rows": 133,
-    "production_enabled_rows": 93,
+    "runtime_integrated_rows": 132,
+    "production_enabled_rows": 92,
     "live_external_verified_rows": 0,
-    "pass_rows": 113,
-    "partial_rows": 41,
+    "pass_rows": 107,
+    "partial_rows": 47,
     "open_rows": 3,
     "blocked_rows": 1,
     "optional_disabled_rows": 10,
@@ -26,8 +26,8 @@
     "runtime_integrated_rows": 81,
     "production_enabled_rows": 75,
     "live_external_verified_rows": 0,
-    "pass_rows": 62,
-    "partial_rows": 33,
+    "pass_rows": 58,
+    "partial_rows": 37,
     "open_rows": 2,
     "blocked_rows": 1,
     "optional_disabled_rows": 9,
@@ -37,11 +37,11 @@
     "total_rows": 61,
     "required_rows": 51,
     "optional_rows": 10,
-    "runtime_integrated_rows": 52,
-    "production_enabled_rows": 18,
+    "runtime_integrated_rows": 51,
+    "production_enabled_rows": 17,
     "live_external_verified_rows": 0,
-    "pass_rows": 51,
-    "partial_rows": 8,
+    "pass_rows": 49,
+    "partial_rows": 10,
     "open_rows": 1,
     "blocked_rows": 0,
     "optional_disabled_rows": 1,
@@ -201,23 +201,29 @@
       "priority": "P1",
       "applicability": "required",
       "implementation_locations": [
+        "crates/memory/src/world.rs",
+        "crates/memory/src/ingestion.rs",
         "crates/memory/src/intelligence_d.rs"
       ],
       "production_entry_points": [
-        "GET /dashboard/intelligence"
+        "cogctl memory record --replaces",
+        "cogctl search",
+        "GET /v1/search"
       ],
       "runtime_callers": [
-        "DurableStore::revise_fact_and_mark_stale",
-        "DurableStore::list_conclusions"
+        "DurableStore::record_owner_fact",
+        "DurableStore::universal_search"
       ],
       "config_state": "enabled",
       "runtime_integrated": true,
       "production_enabled": true,
       "live_external_verified": false,
-      "evidence_path": "tests/increment_d_intelligence_depth.rs",
-      "verdict": "PASS",
-      "defect_refs": [],
-      "remaining_work": "None.",
+      "evidence_path": "crates/cli/tests/belief_revision_cli.rs",
+      "verdict": "PARTIAL",
+      "defect_refs": [
+        "DEF-012"
+      ],
+      "remaining_work": "Owner correction now withdraws dependent universal-search hits. Durable reevaluation and use by the unified executive cycle remain unverified.",
       "acceptance_owner": "owner"
     },
     {
@@ -2576,22 +2582,23 @@
         "crates/tools/src/public_research.rs"
       ],
       "production_entry_points": [
-        "GET /dashboard/research"
+        "POST /v1/research",
+        "POST /dashboard/research"
       ],
       "runtime_callers": [
-        "DurableStore::ingest_research_source",
-        "fetch_pinned_public_https"
+        "DurableStore::ingest_research_source"
       ],
       "config_state": "enabled",
       "runtime_integrated": true,
       "production_enabled": true,
       "live_external_verified": false,
-      "evidence_path": "tests/increment_d_intelligence_depth.rs",
-      "verdict": "PASS",
+      "evidence_path": "tests/research_scope_containment.rs",
+      "verdict": "PARTIAL",
       "defect_refs": [
-        "CLOSE-07"
+        "CLOSE-07",
+        "DEF-014"
       ],
-      "remaining_work": "Loopback & pinned public HTTPS verified (CLOSE-07); headless Chromium public DOM extraction remains fail-closed (CLOSE-08).",
+      "remaining_work": "Authenticated research inputs support scoped excerpt ingestion. Wire permitted retrieval through the controller, using pinned HTTPS and preserving verified fetch provenance.",
       "acceptance_owner": "owner"
     },
     {
@@ -2606,7 +2613,7 @@
         "crates/api/src/workspace_api.rs"
       ],
       "production_entry_points": [
-        "GET /dashboard/research"
+        "GET /v1/research"
       ],
       "runtime_callers": [
         "DurableStore::build_cited_research_report"
@@ -2615,10 +2622,12 @@
       "runtime_integrated": true,
       "production_enabled": true,
       "live_external_verified": false,
-      "evidence_path": "tests/increment_d_intelligence_depth.rs",
-      "verdict": "PASS",
-      "defect_refs": [],
-      "remaining_work": "None.",
+      "evidence_path": "tests/research_scope_containment.rs",
+      "verdict": "PARTIAL",
+      "defect_refs": [
+        "DEF-014"
+      ],
+      "remaining_work": "Scoped citations preserve the original excerpt across reopen. Verify claim-to-passage support, contradiction and uncertainty handling in ordinary reports.",
       "acceptance_owner": "owner"
     },
     {
@@ -2658,7 +2667,8 @@
         "crates/memory/src/research_and_projects.rs"
       ],
       "production_entry_points": [
-        "GET /dashboard/research"
+        "POST /v1/research",
+        "POST /dashboard/research"
       ],
       "runtime_callers": [
         "DurableStore::ingest_research_source"
@@ -2668,9 +2678,11 @@
       "production_enabled": true,
       "live_external_verified": false,
       "evidence_path": "tests/increment_d_intelligence_depth.rs",
-      "verdict": "PASS",
-      "defect_refs": [],
-      "remaining_work": "None.",
+      "verdict": "PARTIAL",
+      "defect_refs": [
+        "DEF-014"
+      ],
+      "remaining_work": "Reingestion detects changes by digest and preserves revisions. An authorized scheduled monitor, substantive diffs and deduplicated cited notifications are open.",
       "acceptance_owner": "owner"
     },
     {
@@ -3237,7 +3249,7 @@
       "defect_refs": [
         "DEF-007"
       ],
-      "remaining_work": "Offline restore drill passes (tests/backup_retention_and_deploy.rs), but live Pi replacement/recovery drill is OPEN pending 24h soak completion at 2026-12-10 03:10 CST and owner-present v16 rollout.",
+      "remaining_work": "Synthetic restore and retained deletion replay verified. Pending owner-authorized recovery on the exact release.",
       "acceptance_owner": "owner"
     },
     {
@@ -3269,7 +3281,7 @@
       "defect_refs": [
         "DEF-007"
       ],
-      "remaining_work": "Staged upgrade & rollback verified offline (tests/evolution_staged_upgrade_e7.rs); live Pi v13 -> v16 rollout is OPEN pending 24h soak sign-off at 2026-12-10 03:10 CST.",
+      "remaining_work": "Populated synthetic v13-to-v16 migration and rollback tested. Pending owner-authorized rollout.",
       "acceptance_owner": "owner"
     },
     {
@@ -3701,22 +3713,18 @@
         "crates/worker/src/lib.rs",
         "crates/memory/src/dream_router.rs"
       ],
-      "production_entry_points": [
-        "POST /v1/evolution/dreams/tick",
-        "WorkerRuntime"
-      ],
-      "runtime_callers": [
-        "DurableStore::commit_deep_dream_proposal",
-        "crates/worker/src/lib.rs"
-      ],
+      "production_entry_points": [],
+      "runtime_callers": [],
       "config_state": "opt_in_disabled",
-      "runtime_integrated": true,
+      "runtime_integrated": false,
       "production_enabled": false,
       "live_external_verified": false,
       "evidence_path": "tests/dream_intelligence_and_skill_acquisition.rs",
-      "verdict": "PASS",
-      "defect_refs": [],
-      "remaining_work": "Verified against local 4B CPU server; paused by default until owner opt-in post-v16 rollout.",
+      "verdict": "PARTIAL",
+      "defect_refs": [
+        "DEF-011"
+      ],
+      "remaining_work": "Prior isolated local-model experiment exercises reflection. Wire the normal scheduler's queued row to a fenced worker lease and durable outcome, then verify pause and source deletion with real processes.",
       "acceptance_owner": "owner"
     },
     {
@@ -4103,7 +4111,7 @@
       "defect_refs": [
         "DEF-007"
       ],
-      "remaining_work": "Software staged upgrade & downgrade guard pass offline; live Pi v13 -> v16 rollout is OPEN pending 24h soak at 2026-12-10 03:10 CST.",
+      "remaining_work": "Pending exact release rollout, live recovery and continuous soak on the matching deployed binary. Historical v13 telemetry cannot qualify it.",
       "acceptance_owner": "owner"
     },
     {
@@ -4634,21 +4642,25 @@
         "crates/worker/src/lib.rs"
       ],
       "production_entry_points": [
-        "WorkerRuntime::with_classical_classifier",
-        "DurableStore::run_classical_ml_learning_dream"
+        "cognitive-controller --classical-dream-once",
+        "cognitive-controller --standing-tick-seconds",
+        "cognitive-worker --no-llm"
       ],
       "runtime_callers": [
-        "WorkerRuntime::process_next_task",
-        "DurableStore::run_classical_ml_learning_dream"
+        "ControllerService::tick_classical_dream",
+        "DurableStore::tick_classical_dream",
+        "WorkerRuntime::process_next_task"
       ],
-      "config_state": "enabled",
+      "config_state": "opt_in_disabled",
       "runtime_integrated": true,
-      "production_enabled": true,
+      "production_enabled": false,
       "live_external_verified": false,
-      "evidence_path": "tests/ma10_hybrid_classical_llm_runtime.rs",
-      "verdict": "PASS",
-      "defect_refs": [],
-      "remaining_work": "None.",
+      "evidence_path": "crates/controller/tests/classical_dream_process.rs",
+      "verdict": "PARTIAL",
+      "defect_refs": [
+        "DEF-011"
+      ],
+      "remaining_work": "Isolated offline process verified on synthetic episodes. Verify HTTP timer and worker activation/revocation with separately authorized exact digest. Ordinary task episode capture lacks the labeled inputs used by this fixture.",
       "acceptance_owner": "owner"
     },
     {
@@ -4702,7 +4714,7 @@
       "evidence_path": "tests/ma4_ma8_classical_nollm_obsidian.rs",
       "verdict": "PASS",
       "defect_refs": [],
-      "remaining_work": "None.",
+      "remaining_work": "Local process confirmed deterministic and classical output plus typed refusal. Remote registration and distributed symbolic effects remain part of the Batch B contract.",
       "acceptance_owner": "owner"
     },
     {
@@ -5002,12 +5014,12 @@
       "runtime_integrated": false,
       "production_enabled": false,
       "live_external_verified": false,
-      "evidence_path": "tests/close07_close08_network_hardening.rs",
+      "evidence_path": "tests/asda10_browser_workflow_acquisition.rs",
       "verdict": "PARTIAL",
       "defect_refs": [
         "CLOSE-08"
       ],
-      "remaining_work": "Loopback mock workflow verified; live public headless Chromium is fail-closed by default per CLOSE-08 unless an independent egress proxy is configured.",
+      "remaining_work": "Offline fixture recovered changed-layout extraction after SQLite reopen with the same verified digest. Ordinary gap-to-research dispatch, containment, live pagination and Scrapling qualification remain open. Review: docs/reports/scrapling-research-adapter.md",
       "acceptance_owner": "owner"
     },
     {
@@ -5271,7 +5283,7 @@
       "defect_refs": [
         "CLOSE-08"
       ],
-      "remaining_work": "Fail-closed containment PASS; uncontained public Chromium remains disabled under ASDA-10.",
+      "remaining_work": "The denial path is independently verified, including unverified proxy and direct-lab settings. Actual browser network and filesystem containment is still unverified under ASDA-10.",
       "acceptance_owner": "owner"
     },
     {
@@ -5306,5 +5318,44 @@
       "remaining_work": "None.",
       "acceptance_owner": "owner"
     }
-  ]
+  ],
+  "later_acceptance_contracts": {
+    "batch_b_runtime": {
+      "verdict": "PARTIAL",
+      "acceptance": "Separate controller and worker processes consume every required Dream cycle with fenced recovery, durable outcomes, independent evaluation and exact-digest activation. Verify prompt, skill and classifier sync, stale capabilities and revocation, no-LLM routing, durable ASDA continuation and verified GOAP effects.",
+      "evidence": [
+        "crates/controller/tests/classical_dream_process.rs",
+        "crates/worker/tests/no_llm_process.rs"
+      ]
+    },
+    "batch_c_executive_cycle": {
+      "verdict": "PARTIAL",
+      "acceptance": "A normal request uses authorized events, intent and dialogue state, working memory and attention, goal arbitration, typed actions, resource budgets, metacognition, belief invalidation and independent verification. Prove no-LLM mode, restart, cancellation and scope boundaries.",
+      "evidence": [
+        "crates/cli/tests/belief_revision_cli.rs"
+      ]
+    },
+    "batch_d_feature_closure": {
+      "verdict": "PARTIAL",
+      "acceptance": "Close each required spec row. Qualify browser containment, including DNS, redirects, subresources, credentials and filesystem. Verify opt-in public research, normal-request autonomous acquisition, independent testing, exact-digest authorization, resumed execution and offline reuse. Exercise available local model tiers and non-LLM synthesis within authorization.",
+      "evidence": [
+        "tests/close07_close08_network_hardening.rs"
+      ]
+    },
+    "batch_e_independent_assurance": {
+      "verdict": "PARTIAL",
+      "acceptance": "Run available authorized complementary tools and report versions, commands, seeds, independent oracles and every skip. Target at least 90% workspace line coverage, 80% supported branch coverage, and 90% viable critical mutations killed. Require acceptance traceability and zero unresolved critical/high enabled-path defects.",
+      "evidence": [
+        "docs/testing/harness-runbook.md"
+      ]
+    },
+    "batch_f_release_qualification": {
+      "verdict": "PARTIAL",
+      "acceptance": "Qualify current revision v13-to-current migration, backup, restore and rollback, FK and app invariants, postmigration writes, deletion and reconciliation. Exercise exact x86-64 and ARM64 binaries and their actual continuous soak on authorized hardware.",
+      "evidence": [
+        "crates/memory/tests/v13_to_v16.rs",
+        "docs/testing/harness-runbook.md"
+      ]
+    }
+  }
 }

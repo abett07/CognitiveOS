@@ -16,8 +16,9 @@ use cognitive_cognition::skill_acquisition::{
     detect_capability_gap, scan_untrusted_research_content, CandidateAssessment, CapabilityGapKind,
     CapabilityInventory, SkillAcquisitionRegistry, SkillLifecycleState,
 };
-use cognitive_contracts::ContractError;
+use cognitive_contracts::{sha256_hex, ContractError};
 use cognitive_inference::{InferenceBackend, NoLlmInferenceBackend};
+use cognitive_memory::DurableStore;
 use cognitive_tools::browser_skill_acquisition::{
     execute_browser_workflow_skill, BrowserWorkflowSkill, FieldSelectorSpec,
 };
@@ -203,6 +204,133 @@ fn build_catalog_browser_skill() -> BrowserWorkflowSkill {
         timeout_ms: 2_000,
         requires_llm_at_runtime: false,
     }
+}
+
+#[test]
+fn offline_verified_catalog_skill_recovers_from_stored_layout_drift() {
+    const SCOPE: &str = "research.catalog";
+    const URL: &str = "https://docs.example.invalid/catalog";
+    let original = r#"<main><div class="job-card">
+        <h2 class="job-title">Packaging Engineer</h2>
+        <p class="job-loc">Oslo</p><span class="job-salary">NOK 700000</span>
+        </div></main>"#;
+    let changed = r#"<!doctype html><article data-item="listing">
+        <header><strong data-field="title">Materials Specialist</strong></header>
+        <aside>Location: Porto</aside>
+        </article><footer><a href="https://other.example.invalid/next" rel="next">More</a></footer>"#;
+
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let db = temp.path().join("research.db");
+    let artifact = temp.path().join("catalog-skill.json");
+    let mut store = DurableStore::open(&db).unwrap();
+    let skill = build_catalog_browser_skill();
+    let digest = skill.digest_sha256();
+    let candidate_id = format!("{}:{}", skill.skill_id, skill.version);
+    let mut registry = SkillAcquisitionRegistry::default();
+    let gap = detect_capability_gap(
+        "task-offline-catalog",
+        SCOPE,
+        &skill.skill_id,
+        None,
+        &CapabilityInventory::default(),
+        false,
+        100,
+    );
+    assert!(gap.eligible_for_research);
+    store.record_capability_gap_durable(&gap).unwrap();
+    let first = store
+        .ingest_research_source(SCOPE, URL, 90, original, 110)
+        .unwrap();
+    registry
+        .quarantine_candidate(CandidateAssessment {
+            candidate_id: candidate_id.clone(),
+            capability_name: skill.skill_id.clone(),
+            version: skill.version.clone(),
+            origin: "declarative_browser_workflow_skill".into(),
+            source_url: URL.into(),
+            requires_llm_at_runtime: false,
+            arm64_compatible: true,
+            x86_64_compatible: true,
+            license: "Apache-2.0".into(),
+            declared_permissions: vec![],
+            untrusted_scan: scan_untrusted_research_content(original),
+            independent_eval_passed: false,
+            artifact_digest_sha256: digest.clone(),
+            state: SkillLifecycleState::Researched,
+            rejection_reason: None,
+        })
+        .unwrap();
+    let items = skill.extract_items(URL, original).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].fields["title"].as_deref(), Some("Packaging Engineer"));
+    assert_eq!(items[0].fields["location"].as_deref(), Some("Oslo"));
+    assert_eq!(items[0].fields["salary"].as_deref(), Some("NOK 700000"));
+    assert_eq!(items[0].selector_fallbacks_used, 0);
+    registry
+        .record_independent_verification(
+            &candidate_id,
+            true,
+            "original fixture matches three expected values",
+        )
+        .unwrap();
+    registry
+        .authorize_and_activate(&candidate_id, &digest, false)
+        .unwrap();
+    std::fs::write(&artifact, serde_json::to_vec(&skill).unwrap()).unwrap();
+    store.save_asda_registry(&registry, 120).unwrap();
+    store
+        .ingest_research_source(SCOPE, URL, 130, changed, 140)
+        .unwrap();
+    drop(store);
+
+    let reopened = DurableStore::open(&db).unwrap();
+    let bytes = std::fs::read(&artifact).unwrap();
+    let skill: BrowserWorkflowSkill = serde_json::from_slice(&bytes).unwrap();
+    let registry = reopened.load_asda_registry().unwrap();
+    let active = registry.active_skill(&skill.skill_id).unwrap();
+    assert_eq!(active.artifact_digest_sha256, sha256_hex(&bytes));
+    assert!(!active.requires_llm_at_runtime);
+    let snapshots = reopened.list_research_sources(Some(SCOPE)).unwrap();
+    assert_eq!(snapshots.len(), 1);
+    let page = &snapshots[0];
+    assert_eq!(page.source_id, first.source_id);
+    assert_eq!(page.url, URL);
+    assert_eq!(page.revision, 2);
+    assert_eq!(page.fetched_at_ms, 140);
+    assert_eq!(page.content_sha256, sha256_hex(changed.as_bytes()));
+    let recovered = skill.extract_items(&page.url, &page.excerpt).unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].page_url, URL);
+    assert_eq!(recovered[0].fields["title"].as_deref(), Some("Materials Specialist"));
+    assert_eq!(recovered[0].fields["location"].as_deref(), Some("Porto"));
+    assert_eq!(recovered[0].fields["salary"], None);
+    assert_eq!(recovered[0].selector_fallbacks_used, 3);
+}
+
+#[test]
+fn offline_catalog_extraction_abstains_on_missing_structure_or_budget() {
+    const URL: &str = "https://docs.example.invalid/catalog";
+    let skill = build_catalog_browser_skill();
+    for invalid in [
+        "<main>unexpected layout</main>",
+        r#"<article data-item="listing"><aside>Location: Porto</aside></article>"#,
+    ] {
+        assert!(matches!(
+            skill.extract_items(URL, invalid),
+            Err(ContractError::InvalidState(_))
+        ));
+    }
+    let oversized = "x".repeat(skill.max_bytes_per_page + 1);
+    assert_eq!(
+        skill.extract_items(URL, &oversized),
+        Err(ContractError::PolicyDenied {
+            reason: "browser_workflow_page_exceeds_byte_budget".into(),
+        })
+    );
+
+    let mut artifact = serde_json::to_value(&skill).unwrap();
+    artifact["fields"][0]["unsupported_option"] = serde_json::Value::Bool(true);
+    assert!(serde_json::from_value::<BrowserWorkflowSkill>(artifact).is_err());
 }
 
 #[test]

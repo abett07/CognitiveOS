@@ -625,6 +625,7 @@ impl<'a> WorkerRuntime<'a> {
                         )?;
                         return Err(ContractError::InvalidState(reason));
                     }
+                    _ if classical_hit.is_some() => classical_hit.expect("classical hit matched"),
                     _ => {
                         let chosen_backend = if decision.action == MetaAction::EscalateModel {
                             self.escalated_backend.unwrap_or(self.backend)
@@ -636,7 +637,8 @@ impl<'a> WorkerRuntime<'a> {
                         // fingerprint or cognitive budget exhaustion (META-T09, META-T10, META-T17).
                         let mut final_res: Option<ValidatedClassification> = None;
                         let mut last_err_reason = String::new();
-                        let max_attempts = self.meta_budget.max_steps.max(1);
+                        let max_attempts = self.meta_budget.max_steps.max(1)
+                            .min(1 + self.config.max_schema_repair_attempts.min(1));
                         for step in 1..=max_attempts {
                             match classify_note_bounded(chosen_backend, &note_text, 0) {
                                 Ok(res) => {
@@ -659,6 +661,15 @@ impl<'a> WorkerRuntime<'a> {
                                 }
                                 Err(err) => {
                                     last_err_reason = err.to_string();
+                                    if matches!(err, ContractError::PolicyDenied { .. }) {
+                                        controller.report_malformed_inference(
+                                            &lease.task_id,
+                                            lease.lease_generation,
+                                            &last_err_reason,
+                                            now_ms + 2,
+                                        )?;
+                                        return Err(err);
+                                    }
                                     let ev = ProgressEvent {
                                         step_index: step,
                                         fingerprint: format!("err:{last_err_reason}"),

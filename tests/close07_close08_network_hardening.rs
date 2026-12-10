@@ -130,6 +130,27 @@ fn fetch_isolated_chromium_dom_fails_closed_without_independent_egress_containme
 }
 
 #[test]
+fn chromium_rejects_unverified_proxy_and_direct_lab_before_url_handling() {
+    for containment in [
+        ChromiumNetworkContainment::IndependentEgressProxy {
+            proxy_server: "http://localhost:18080".into(),
+        },
+        ChromiumNetworkContainment::AuditedDirectLabOverride,
+    ] {
+        let error = fetch_isolated_chromium_dom_strict(
+            "invalid fixture URL",
+            &BTreeSet::new(),
+            1,
+            1024,
+            containment,
+        ).unwrap_err();
+        assert_eq!(error, ContractError::PolicyDenied {
+            reason: "chromium_egress_and_filesystem_containment_unverified".into(),
+        });
+    }
+}
+
+#[test]
 fn verify_observed_peer_ip_rejects_mismatched_and_forbidden_ips() {
     let expected_public_v4 = ip("93.184.216.34");
     let expected_public_v6 = ip("2606:2800:220:1:248:1893:25c8:1946");

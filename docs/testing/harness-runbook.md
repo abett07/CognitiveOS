@@ -33,3 +33,33 @@ Concise operating guide for **Antigravity**, **Codex**, or any local coding agen
 3. Apply the smallest responsible fix.
 4. Run the focused test, then `just check`, `just test-all`, and `just verify-release`.
 5. Update `docs/testing/defect-register.md`, `docs/testing/feature-coverage.md` (`just inventory`), and `HANDOFF.md`.
+
+## Local-process acceptance
+
+- Run `cargo test --offline -p cognitive-controller --test classical_dream_process` for the classical Dream receipt and database oracle. The fixture uses a separate test controller on local ext4. To run one owner-authorized tick against an isolated fixture, use `cognitive-controller --database <fixture-db> --sandbox-root <fixture-artifacts> --classical-dream-once --classical-dream-eval <fixture-eval.json>`. The evaluation file is a JSON object with `scope` and `examples` (pairs of note text and expected category). Author the corpus independently, using all three closed categories. Both pause controls still apply. The resulting candidate requires separate review and activation.
+- Run `cargo test --offline -p cognitive-cli --test belief_revision_cli` for owner correction followed by fresh-process lookup and universal search.
+- Run `cargo test --offline -p cognitive-worker --test no_llm_process` for direct no-LLM refusal and independent verification of a classical worker effect.
+- Run `cargo test --offline -p cognitive-memory --test v13_to_v16` against an isolated, populated v13 fixture. The test uses the SQLite backup API, opens the candidate at v16, checks integrity and foreign keys, performs postmigration writes, and replays retained deletion onto the v13 rollback copy before using it.
+- [Host: Ubuntu 26.04.1 Workstation] The takeover baseline `just check` passed at `77e5a7b`. `just test-all` stopped in the Bubblewrap-dependent engineering CLI test, and a direct Bubblewrap 0.11.1 probe failed to create a namespace. The independent deterministic evaluation exited 0. The HTTP timer bind returned `EPERM`. These observations apply to the sandbox used for this session.
+
+## Complementary tool evidence
+
+| Run or tool | Observed result or blocker |
+| --- | --- |
+| Python 3.14.4 oracle and evaluation | Matrix validator and 25 oracle tests passed. `python3 evals/run_eval.py --verify` passed with seven deterministic records. |
+| Python 3.14.4 ZIP/XML OOXML verifier | Validated synthetic workbook text, numeric cells and provenance. Rejected one corrupt workbook and one valid workbook missing an expected value. |
+| Shell syntax checks | `sh -n` / `bash -n` passed for 13 scripts, selected by shebang. |
+| rustfmt, Clippy | Cargo reported no such commands. |
+| nextest, llvm-cov, mutants, fuzz, Miri, Kani | The corresponding CLI programs were not available on PATH. Coverage and mutation goals are unmeasured. |
+| proptest, Loom, Shuttle | No dedicated authorized cached run was identified. Property and scheduler exploration remain open. |
+| Chromium, Playwright, axe, ZAP | The Chromium snap failed at process startup. Playwright, axe and ZAP executables were unavailable. Browser containment beyond the fail-closed fixture remains unverified. |
+| Wiremock, Toxiproxy, k6, Locust | No executable identified. Controller loopback bind failed with `EPERM` in the runner. |
+| cargo-audit, cargo-deny, cargo-vet, OSV-Scanner, Gitleaks | No CLI on PATH. Independent vulnerability, dependency-policy and secret scans remain open. |
+| llama-bench | No CLI on PATH. Existing inference was left running without using it for these checks. |
+| ShellCheck, Bats | No CLI on PATH. Syntax checks above exercise parsing only. |
+
+## Release fixture evidence
+
+- [Host: Ubuntu 26.04.1 Workstation] [Fixture: Synthetic] The x86-64 controller, worker and CLI ran in separate processes from the release build. The controller opened an isolated database. The worker persisted a direct no-LLM refusal with zero artifacts, then completed a tagged reminder and produced an independently verified artifact. Raw SQLite reported integrity OK and zero foreign-key violations. Evidence is in `var/codex-takeover-tmp/native-smoke-verified.json`.
+- [Host: Ubuntu 26.04.1 Workstation] Both `cargo build --release --locked --offline` builds exited 0 for the three binaries. ARM64 was cross-built with the existing local Rust 1.93.1 toolchain and GNU GCC 15.2.0. ELF headers and SHA-256 values are recorded in `var/codex-takeover-tmp/release-binary-digests.txt`. Native Pi execution, actual elapsed soak, and qualification of a clean committed release remain open.
+- The combined postdeployment gate requires a clean checkout and an owner-present recovery receipt with full `release_commit`, running Pi `controller_binary_sha256`, and `rollout_started_at_utc`. Only samples at or after that rollout count. Each sample must attest the same running controller digest. The collector derives the digest from the executable of the service's `MainPID`. Historical unscoped samples remain available as telemetry.

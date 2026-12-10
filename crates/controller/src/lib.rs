@@ -12,12 +12,14 @@ use cognitive_contracts::{
     LeasedTask, ProposedAction, SubmitGoalRequest, TaskStatus, VerifiedEffectEvidence,
 };
 use cognitive_memory::career_ops::MockDecision;
+use cognitive_memory::classical_dream::ClassicalDreamEvaluation;
 use cognitive_memory::DurableStore;
 use cognitive_policy::{PolicyConfig, PolicyEngine};
 
 pub struct ControllerService {
     store: DurableStore,
     policy: PolicyEngine,
+    classical_dream_evaluation: Option<ClassicalDreamEvaluation>,
 }
 
 impl ControllerService {
@@ -64,7 +66,26 @@ impl ControllerService {
 
         let store = DurableStore::open(db_path)?;
         let policy = PolicyEngine::new(policy_config);
-        Ok(Self { store, policy })
+        Ok(Self { store, policy, classical_dream_evaluation: None })
+    }
+
+    pub fn configure_classical_dream(
+        &mut self,
+        evaluation: ClassicalDreamEvaluation,
+    ) -> Result<(), ContractError> {
+        evaluation.validate()?;
+        self.classical_dream_evaluation = Some(evaluation);
+        Ok(())
+    }
+
+    pub fn tick_classical_dream(
+        &mut self,
+        now_ms: i64,
+    ) -> Result<Option<cognitive_memory::classical_dream::ConsumedClassicalDream>, ContractError> {
+        let Some(evaluation) = &self.classical_dream_evaluation else {
+            return Ok(None);
+        };
+        self.store.tick_classical_dream(evaluation, now_ms)
     }
 
     pub fn policy(&self) -> &PolicyEngine {
@@ -1408,7 +1429,13 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
     }
 
     fn tick_scheduled_dreams(&mut self, now_ms: i64) -> Result<Vec<String>, ContractError> {
-        self.store.tick_scheduled_dreams(now_ms)
+        let mut completed = self.store.tick_scheduled_dreams(now_ms)?;
+        if let Some(run) = self.tick_classical_dream(now_ms)? {
+            if run.dream_status == "completed" {
+                completed.push(run.run_id);
+            }
+        }
+        Ok(completed)
     }
 
     fn metacognition_dashboard_summary(

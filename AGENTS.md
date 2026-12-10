@@ -18,3 +18,6 @@ Shared durable operating contract for **Google Antigravity** and **OpenAI Codex*
 5. **Filesystem & Privacy Rules:**
    - Keep SQLite WAL databases and atomic file staging strictly on local POSIX `ext4` storage (never on `/run/media/gypsy/Data` `ntfs` or network mounts).
    - Never commit secrets, personal resumes, unredacted hardware serials/MACs/IPs, or model weights (`*.gguf`, `*.safetensors`).
+6. **Development workflows (§13.1–13.3):**
+   - Both coding harnesses and any authorized delegated workers must use the exact [§13.1 development skills table](CognitiveOS_v3_Coding_Agent_Master_Prompt%20(1).md#131-skills-for-the-ai-coding-agent-building-cognitiveos). Apply 100x, Napkin, Ponytail, the Karpathy guidelines, systematic debugging, and verification before completion on their respective triggers, with one primary workflow at a time. Apply the table manually when a skill is unavailable. Runtime skill promotion remains governed by §14.
+   - Follow §13.2 for proportional checks and §13.3 for the single writer and handoff. Record each triggered skill, trigger, action, and observed evidence in `HANDOFF.md` or the existing task board at each milestone. For a contemplated upstream install, review the pinned commit, license, and scripts first and follow the project approval rules.

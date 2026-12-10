@@ -1,7 +1,7 @@
 # CognitiveOS v3 (Schema v16) — Exhaustive Closure Report (`docs/testing/closure-report.md`)
 
 - **Date:** `2026-12-09`
-- **Baseline Commit:** `272db8d` (plus `CLOSE-01..09` v16 closure hardening)
+- **Baseline Commit:** `77e5a7b`. Follow-up fixture results are from the working tree.
 - **Schema Version:** `16` (`migrations/0001`–`migrations/0016_asda_durable_state.sql`)
 - **Canonical Specification Source:** `CognitiveOS_v3_Coding_Agent_Master_Prompt (1).md` (§21.1–§21.12, 136 immutable IDs)
 - **Machine-Readable Matrix:** `docs/testing/closure-matrix.json`
@@ -17,23 +17,25 @@
 | `total_rows` | **197** | **136** | **61** |
 | `required_rows` | 170 | 119 | 51 |
 | `optional_rows` | 27 | 17 | 10 |
-| `PASS` | **113** | **62** | **51** |
-| `PARTIAL` | 41 | 33 | 8 |
+| `PASS` | 107 | 58 | 49 |
+| `PARTIAL` | 47 | 37 | 10 |
 | `OPEN` | 3 | 2 | 1 |
 | `BLOCKED` | 1 | 1 | 0 |
 | `OPTIONAL_DISABLED` | 10 | 9 | 1 |
 | `NOT_IMPLEMENTED` | 29 | 29 | 0 |
-| `runtime_integrated` | 133 | 81 | 52 |
-| `production_enabled` | 93 | 75 | 18 |
+| `runtime_integrated` | 132 | 81 | 51 |
+| `production_enabled` | 92 | 75 | 17 |
 | `live_external_verified` | 0 | 0 | 0 |
 
 ---
+
+Of the 170 required rows, 106 are PASS, 34 PARTIAL, 26 NOT_IMPLEMENTED, 3 OPEN and 1 BLOCKED. The Batch B–F contracts are recorded in the matrix outside the 197-row denominator. The [adaptive research audit](../reports/scrapling-research-adapter.md) regraded three research requirements after checking their ordinary callers.
 
 ## 2. §21 Canonical Requirement Breakdown (136 Exact IDs)
 
 | Family | Total | PASS | PARTIAL | OPEN | BLOCKED | OPTIONAL_DISABLED | NOT_IMPLEMENTED | Runtime Integrated | Production Enabled |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `COG` | 15 | 10 | 3 | 0 | 0 | 0 | 2 | 10 | 10 |
+| `COG` | 15 | 9 | 4 | 0 | 0 | 0 | 2 | 10 | 10 |
 | `MEM` | 13 | 7 | 3 | 0 | 0 | 0 | 3 | 9 | 8 |
 | `AGT` | 12 | 8 | 1 | 0 | 1 | 0 | 2 | 9 | 8 |
 | `AUT` | 10 | 5 | 3 | 0 | 0 | 0 | 2 | 8 | 8 |
@@ -41,7 +43,7 @@
 | `INT` | 13 | 3 | 2 | 0 | 0 | 7 | 1 | 4 | 4 |
 | `UI` | 12 | 7 | 1 | 0 | 0 | 0 | 4 | 8 | 8 |
 | `MM` | 10 | 1 | 5 | 0 | 0 | 1 | 3 | 2 | 2 |
-| `RES` | 6 | 3 | 2 | 0 | 0 | 0 | 1 | 5 | 5 |
+| `RES` | 6 | 0 | 5 | 0 | 0 | 0 | 1 | 5 | 5 |
 | `JOB` | 10 | 4 | 5 | 0 | 0 | 0 | 1 | 5 | 5 |
 | `SEC` | 14 | 8 | 3 | 2 | 0 | 0 | 1 | 13 | 11 |
 | `LRN` | 8 | 4 | 2 | 0 | 0 | 1 | 1 | 5 | 3 |
@@ -52,12 +54,12 @@
 
 | Family | Total | PASS | PARTIAL | OPEN | BLOCKED | OPTIONAL_DISABLED | NOT_IMPLEMENTED | Runtime Integrated | Production Enabled |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `DRM` | 11 | 10 | 0 | 0 | 0 | 1 | 0 | 10 | 0 |
+| `DRM` | 11 | 9 | 1 | 0 | 0 | 1 | 0 | 9 | 0 |
 | `EVO` | 7 | 5 | 1 | 1 | 0 | 0 | 0 | 6 | 1 |
 | `META` | 8 | 8 | 0 | 0 | 0 | 0 | 0 | 8 | 1 |
 | `WM` | 6 | 4 | 2 | 0 | 0 | 0 | 0 | 4 | 2 |
 | `DI` | 3 | 2 | 1 | 0 | 0 | 0 | 0 | 2 | 0 |
-| `MA` | 6 | 6 | 0 | 0 | 0 | 0 | 0 | 6 | 5 |
+| `MA` | 6 | 5 | 1 | 0 | 0 | 0 | 0 | 6 | 4 |
 | `ASDA` | 11 | 7 | 4 | 0 | 0 | 0 | 0 | 7 | 0 |
 | `CLOSE` | 9 | 9 | 0 | 0 | 0 | 0 | 0 | 9 | 9 |
 
@@ -68,16 +70,19 @@
 | ID | Priority | Verdict | Config State | Defects | Remaining Work |
 | --- | --- | --- | --- | --- | --- |
 | `AGT-10` | P1 | **BLOCKED** | `blocked` | DEF-006 | Workflow human pause/resume passes offline (tests/increment_c_automation_and_skills.rs), but live Antigravity (`agy`) <-> Codex CLI interactive takeover/handoff is BLOCKED because `agy` binary is absent on host (DEF-006). |
-| `SEC-09` | P0 | **OPEN** | `opt_in_disabled` | DEF-007 | Offline restore drill passes (tests/backup_retention_and_deploy.rs), but live Pi replacement/recovery drill is OPEN pending 24h soak completion at 2026-12-10 03:10 CST and owner-present v16 rollout. |
-| `SEC-10` | P1 | **OPEN** | `opt_in_disabled` | DEF-007 | Staged upgrade & rollback verified offline (tests/evolution_staged_upgrade_e7.rs); live Pi v13 -> v16 rollout is OPEN pending 24h soak sign-off at 2026-12-10 03:10 CST. |
-| `EVO-07` | P0 | **OPEN** | `opt_in_disabled` | DEF-007 | Software staged upgrade & downgrade guard pass offline; live Pi v13 -> v16 rollout is OPEN pending 24h soak at 2026-12-10 03:10 CST. |
+| `SEC-09` | P0 | **OPEN** | `opt_in_disabled` | DEF-007 | Synthetic backup restore and retained deletion replay passed. Pending authorized live Pi replacement and recovery for the exact release. |
+| `SEC-10` | P1 | **OPEN** | `opt_in_disabled` | DEF-007 | A populated synthetic v13 clone upgraded to v16 and passed SQLite integrity and foreign-key checks. Pending authorized live rollout. |
+| `EVO-07` | P0 | **OPEN** | `opt_in_disabled` | DEF-007 | Pending current release rollout, live recovery, and 24-hour continuity on the matching binary. The historical v13 soak cannot qualify the new release. |
 
 ---
 
-## 5. Partial Items (`PARTIAL`, n=41)
+## 5. Partial Items (`PARTIAL`, n=47)
 
 | ID | Priority | Title | Runtime Integrated | Remaining Work |
 | --- | --- | --- | --- | --- |
+| `COG-06` | P1 | Belief revision | yes | Owner correction now withdraws dependent universal-search hits. Durable reevaluation and use by the unified executive cycle remain unverified. |
+| `DRM-04` | P1 | Deep Dream | no | Prior isolated local-model experiment exercises reflection. Wire the normal scheduler's queued row to a fenced worker lease and durable outcome, then verify pause and source deletion with real processes. |
+| `MA-03` | P0 | Pure-Rust Classical ML Fast-Path & Non-LLM Learning Dream | yes | Isolated offline process verified on synthetic episodes. Verify HTTP timer and worker activation/revocation with separately authorized exact digest. Ordinary task episode capture lacks the labeled inputs used by this fixture. |
 | `COG-03` | P1 | Goal conflict resolution | `False` | Wire detect_goal_conflicts into ControllerService scheduling and Needs Review UI. |
 | `COG-08` | P2 | Curiosity / bounded research | `False` | Bounded curiosity/curriculum planner exists in library; not auto-scheduled from standing goals. |
 | `COG-11` | P2 | Counterfactual comparison | `False` | Counterfactual comparison is implemented in library/dream_router; not yet exposed as interactive pre-plan CLI/UI workflow. |
@@ -99,7 +104,10 @@
 | `MM-05` | P2 | Consent-based screen context | `False` | Only MediaConsentConfig struct exists; no real owner-triggered screen/window capture. |
 | `MM-08` | P1 | Document generation | `True` | Validated Markdown, CSV, and XLSX generation implemented; PDF and DOCX generation not yet implemented. |
 | `MM-09` | P2 | Spreadsheet data analysis | `False` | Deterministic CSV numeric column analysis exists in library; charting and XLSX formula validation not wired. |
+| `RES-01` | P1 | Search and source collection | `True` | Scoped excerpt intake is runtime-integrated. The controller still needs an authorized retrieval path with pinned HTTPS and fetch provenance. |
+| `RES-02` | P1 | Citation-grounded research reports | `True` | Scoped citations survived the containment regression and reopen. Verify claim-to-passage support, contradictions and uncertainty handling. |
 | `RES-03` | P1 | Source credibility and freshness | `True` | Access dates and digests are recorded; automatic primary-vs-secondary credibility scoring and stale-source warnings not yet wired. |
+| `RES-04` | P1 | Change monitoring and diffs | `True` | Manual reingestion records a digest revision. Authorized monitoring, substantive diffs and deduplicated cited notices remain open. |
 | `RES-05` | P2 | Offline reference library | `True` | Research source snapshots stored in SQLite; explicit copyright/retention limit enforcement for offline reference library not yet implemented. |
 | `JOB-04` | P1 | Résumé variants and format validation | `True` | Profile & snapshot pinning works; rendered PDF résumé layout & text-extraction validation not yet automated. |
 | `JOB-05` | P1 | Application correspondence reconciliation | `False` | reconcile_application_correspondence works on synthetic messages; not wired to live email connector (disabled by owner policy). |
@@ -118,7 +126,7 @@
 | `ASDA-07` | P2 | 9B Compiler-Guided Self-Rewrite Benchmark | `False` | Harness and safety rejection verified; 9B model patches honestly Rejected by compiler. |
 | `ASDA-08` | P2 | Classical Regression, Anomaly & Failure-Risk ML | `False` | Verified in standalone library & integration tests; not yet wired into live WorkerRuntime scheduling. |
 | `ASDA-09` | P2 | Self-Education Curriculum Planner | `False` | Verified in standalone library & integration tests; not auto-scheduled in live daemon loop. |
-| `ASDA-10` | P1 | Browser Workflow Acquisition & Isolated Chromium Containment | `False` | Loopback mock workflow verified; live public headless Chromium is fail-closed by default per CLOSE-08 unless an independent egress proxy is configured. |
+| `ASDA-10` | P1 | Browser Workflow Acquisition & Isolated Chromium Containment | `False` | The synthetic offline fixture recovered changed layout after SQLite reopen. Ordinary task dispatch, live browser containment and Scrapling qualification remain open. |
 
 ---
 

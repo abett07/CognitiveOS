@@ -348,6 +348,7 @@ dependencies = [
  "cognitive-memory",
  "cognitive-policy",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -459,6 +460,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
 ]

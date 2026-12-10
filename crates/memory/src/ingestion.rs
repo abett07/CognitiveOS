@@ -254,12 +254,27 @@ impl DurableStore {
 
         let sql = format!(
             "SELECT entity_kind, entity_id, scope, snippet FROM (
-                SELECT 'memory' AS entity_kind, record_id AS entity_id, scope, statement AS snippet
-                FROM memory_records
-                WHERE scope IN ({placeholders})
-                  AND superseded_by_id IS NULL
-                  AND record_id NOT IN (SELECT record_id FROM deletion_tombstones)
-                  AND LOWER(statement) LIKE ?{needle_idx}
+                SELECT 'memory' AS entity_kind, m.record_id AS entity_id, m.scope, m.statement AS snippet
+                FROM memory_records m
+                WHERE m.scope IN ({placeholders})
+                  AND m.superseded_by_id IS NULL
+                  AND m.record_id NOT IN (SELECT record_id FROM deletion_tombstones)
+                  AND LOWER(m.statement) LIKE ?{needle_idx}
+                  AND NOT EXISTS (
+                      WITH RECURSIVE ancestors(id) AS (
+                          SELECT parent_record_id FROM memory_derivations
+                           WHERE derived_kind='memory_record' AND derived_ref=m.record_id
+                          UNION
+                          SELECT edge.parent_record_id FROM ancestors a JOIN memory_derivations edge
+                            ON edge.derived_kind='memory_record' AND edge.derived_ref=a.id
+                      )
+                      SELECT 1 FROM ancestors
+                        LEFT JOIN memory_records parent ON parent.record_id=ancestors.id
+                        LEFT JOIN deletion_tombstones deleted ON deleted.record_id=ancestors.id
+                       WHERE parent.record_id IS NULL OR deleted.record_id IS NOT NULL
+                          OR parent.superseded_by_id IS NOT NULL
+                          OR parent.scope NOT IN ({placeholders})
+                  )
                 UNION ALL
                 SELECT 'goal' AS entity_kind, goal_id AS entity_id, scope, input_ref AS snippet
                 FROM goals

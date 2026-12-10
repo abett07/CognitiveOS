@@ -771,6 +771,8 @@ def evaluate_pi_soak_gate(
     soak_path: Path,
     min_hours: float = 24.0,
     max_gap_minutes: float = 45.0,
+    *,
+    release_identity: tuple[datetime, str] | None = None,
 ) -> dict:
     """Strictly validate Pi 24h soak JSONL telemetry for integrity, continuity, health, and duration."""
     base = {
@@ -866,6 +868,28 @@ def evaluate_pi_soak_gate(
                 "note": f"Missing or malformed ts_utc at line {line_no}: {ts_raw!r}",
             }
         rows.append((line_no, obj, ts_dt, str(ts_raw)))
+
+    if release_identity is not None:
+        rollout_started_at, binary_sha256 = release_identity
+        rows = [row for row in rows if row[2] >= rollout_started_at]
+        if not rows:
+            return {
+                **base,
+                "status": "open",
+                "reason": "no_current_release_samples",
+                "samples": 0,
+                "note": "No Pi soak samples at or after the current rollout.",
+            }
+        for line_no, obj, _, _ in rows:
+            if obj.get("controller_binary_sha256") != binary_sha256:
+                return {
+                    **base,
+                    "status": "fail",
+                    "reason": "soak_controller_binary_mismatch",
+                    "samples": len(rows),
+                    "failed_line": line_no,
+                    "note": "A sample did not attest the running controller binary for this rollout.",
+                }
 
     first_ts_dt = rows[0][2]
     last_ts_dt = rows[-1][2]
@@ -1334,7 +1358,9 @@ def _summarize_stage(gates: list[dict]) -> dict:
     }
 
 
-def evaluate_release_gates(root: Path = ROOT) -> dict:
+def evaluate_release_gates(
+    root: Path = ROOT, *, expected_release_commit: str | None = None
+) -> dict:
     """Evaluate all pre-deployment readiness and post-deployment acceptance release gates."""
     pre_gates: list[dict] = []
     post_gates: list[dict] = []
@@ -1412,31 +1438,54 @@ def evaluate_release_gates(root: Path = ROOT) -> dict:
     pre_gates.append(evaluate_migrations_gate(root / "migrations"))
 
     # --- Post-deployment acceptance (target hardware / owner-present gates) ---
-    # 7. 24-hour Pi soak gate (strictly validated)
-    post_gates.append(evaluate_pi_soak_gate(root / "var" / "pi-soak.jsonl"))
-
-    # 8. Owner-present live rollout & recovery drill
+    # Bind the soak to the same executable and rollout as the recovery drill.
+    soak_path = root / "var" / "pi-soak.jsonl"
     live_drill_path = root / "var" / "audit-daily" / "live-rollout-and-recovery.json"
     live_drill_status = "open"
     live_drill_note = "Pending owner-present rollout of latest release binaries and live restart drill."
+    release_identity = None
     if live_drill_path.exists():
         try:
             ld = json.loads(live_drill_path.read_text(encoding="utf-8"))
             if not isinstance(ld, dict):
                 live_drill_status = "fail"
                 live_drill_note = "Corrupt live-rollout-and-recovery.json: root must be object."
-            elif bool(ld.get("passed")) and bool(
+            elif ld.get("passed") is True and (
                 isinstance(ld.get("recovery_drill"), dict)
-                and ld["recovery_drill"].get("exact_state_match_after_restart")
+                and ld["recovery_drill"].get("exact_state_match_after_restart") is True
             ):
-                live_drill_status = "pass"
-                live_drill_note = "Live Pi 4B + Workstation deployed & controlled restart recovery verified (exact state match)."
+                binary_sha256 = ld.get("controller_binary_sha256")
+                started_at = _parse_utc_ts(ld.get("rollout_started_at_utc"))
+                if (
+                    isinstance(expected_release_commit, str)
+                    and re.fullmatch(r"[0-9a-f]{40}", expected_release_commit)
+                    and ld.get("release_commit") == expected_release_commit
+                    and isinstance(binary_sha256, str)
+                    and re.fullmatch(r"[0-9a-f]{64}", binary_sha256)
+                    and started_at is not None
+                ):
+                    live_drill_status = "pass"
+                    live_drill_note = "Recovery confirmed for the current release commit and Pi controller digest."
+                    release_identity = (started_at, binary_sha256)
+                else:
+                    live_drill_note = "Recovery receipt lacks rollout identity for the current clean release commit."
             elif ld.get("passed") is False:
                 live_drill_status = "fail"
                 live_drill_note = "Live rollout and recovery drill recorded passed=false."
         except (OSError, json.JSONDecodeError) as exc:
             live_drill_status = "fail"
             live_drill_note = f"Corrupt live-rollout-and-recovery.json: {exc}"
+    if release_identity is None:
+        post_gates.append({
+            "gate": "pi_24h_soak_and_recovery_drill",
+            "stage": "postdeployment_acceptance",
+            "status": "open",
+            "reason": "current_rollout_unverified",
+            "evidence": _evidence_ref(soak_path, root),
+            "note": "Awaiting exact-commit rollout identity before qualifying Pi soak samples.",
+        })
+    else:
+        post_gates.append(evaluate_pi_soak_gate(soak_path, release_identity=release_identity))
     post_gates.append(
         {
             "gate": "owner_present_live_deployment_and_recovery_drill",
@@ -1477,7 +1526,18 @@ def evaluate_release_gates(root: Path = ROOT) -> dict:
 
 
 def cmd_verify_release() -> int:
-    result = evaluate_release_gates(ROOT)
+    commit = None
+    try:
+        status = subprocess.check_output(
+            ["git", "status", "--porcelain"], cwd=ROOT, text=True, timeout=5
+        )
+        if not status:
+            commit = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, timeout=5
+            ).strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    result = evaluate_release_gates(ROOT, expected_release_commit=commit)
     write_run_record(
         "verify-release",
         result["overall_status"],

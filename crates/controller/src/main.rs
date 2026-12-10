@@ -1,8 +1,9 @@
+use std::io::Read;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use clap::Parser;
 use cognitive_api::{build_authenticated_router, validate_bind_security, ApiServerState};
 use cognitive_controller::ControllerService;
@@ -42,6 +43,14 @@ struct Args {
     /// Tick owner-configured note schedules on the running controller.
     #[arg(long, requires = "serve", value_parser = clap::value_parser!(u64).range(1..=3600))]
     standing_tick_seconds: Option<u64>,
+
+    /// Opt in to bounded classical Dream training for the scope in this local evaluation JSON.
+    #[arg(long)]
+    classical_dream_eval: Option<PathBuf>,
+
+    /// Run one classical Dream tick locally and exit.
+    #[arg(long, requires = "classical_dream_eval", conflicts_with = "serve")]
+    classical_dream_once: bool,
 
     #[arg(long)]
     allow_labeled_test_fake: bool,
@@ -83,12 +92,45 @@ async fn main() -> Result<()> {
         .init();
 
     let args = Args::parse();
+    if args.classical_dream_eval.is_some()
+        && args.standing_tick_seconds.is_none()
+        && !args.classical_dream_once
+    {
+        bail!("--classical-dream-eval requires --standing-tick-seconds or --classical-dream-once");
+    }
     let mut policy =
         PolicyConfig::strict_local_slice(args.sandbox_root, args.allow_labeled_test_fake);
     for w_root in args.worker_sandbox_root {
         policy = policy.with_remote_worker_sandbox_root(w_root);
     }
     let mut svc = ControllerService::open(&args.database, policy)?;
+    if let Some(path) = &args.classical_dream_eval {
+        const MAX_EVAL_FILE_BYTES: u64 = 1024 * 1024;
+        let file = std::fs::File::open(path).context("open classical dream evaluation file")?;
+        if !file.metadata()?.is_file() {
+            bail!("classical dream evaluation must be a regular file");
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_EVAL_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_EVAL_FILE_BYTES {
+            bail!("classical dream evaluation file exceeds 1 MiB");
+        }
+        let evaluation = serde_json::from_slice(&bytes)
+            .map_err(|_| anyhow!("invalid classical dream evaluation JSON"))?;
+        svc.configure_classical_dream(evaluation)?;
+    }
+    if args.classical_dream_once {
+        let outcome = svc.tick_classical_dream(now_unix_ms())?;
+        println!("{}", serde_json::json!({
+            "run": outcome.map(|run| serde_json::json!({
+                "run_id": run.run_id,
+                "status": run.dream_status,
+                "tokens_used": run.llm_tokens_used,
+                "candidate_id": run.registered_candidate_id,
+            })),
+        }));
+        return Ok(());
+    }
     let expired = if args.expire_stale_now {
         svc.expire_stale_leases(now_unix_ms())?
     } else {

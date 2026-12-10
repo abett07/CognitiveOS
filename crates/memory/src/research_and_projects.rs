@@ -2,7 +2,7 @@
 //! and Source-Linked Weekly/Monthly Reviews (`PERS-11`).
 
 use cognitive_contracts::{sha256_hex, ContractError};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::DurableStore;
@@ -86,53 +86,59 @@ impl DurableStore {
     ) -> Result<ResearchIngestResult, ContractError> {
         self.ensure_storage_writable()?;
         let sha = sha256_hex(excerpt.as_bytes());
-        let existing: Option<(String, String, i64)> = self
+        let tx = self
             .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        let existing: Option<(String, String, String, i64)> = tx
             .query_row(
-                "SELECT source_id, content_sha256, revision FROM research_sources WHERE url = ?1",
+                "SELECT source_id, scope, content_sha256, revision FROM research_sources WHERE url = ?1",
                 [url],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
             .map_err(storage)?;
 
         let (source_id, changed, revision) = match existing {
-            Some((sid, old_sha, old_rev)) if old_sha == sha => {
-                self.conn
-                    .execute(
-                        "UPDATE research_sources SET fetched_at_ms = ?1 WHERE source_id = ?2",
-                        params![now_ms, sid],
-                    )
-                    .map_err(storage)?;
+            Some((_, existing_scope, _, _)) if existing_scope != scope => {
+                return Err(ContractError::PolicyDenied {
+                    reason: "research_source_scope_mismatch".into(),
+                });
+            }
+            Some((sid, _, old_sha, old_rev)) if old_sha == sha => {
+                tx.execute(
+                    "UPDATE research_sources SET fetched_at_ms = ?1 WHERE source_id = ?2",
+                    params![now_ms, sid],
+                )
+                .map_err(storage)?;
                 (sid, false, old_rev)
             }
-            Some((sid, _, old_rev)) => {
+            Some((sid, _, _, old_rev)) => {
                 let next_rev = old_rev + 1;
-                self.conn
-                    .execute(
-                        "UPDATE research_sources
-                         SET fetched_at_ms = ?1, published_at_ms = ?2, content_sha256 = ?3,
-                             excerpt = ?4, revision = ?5
-                         WHERE source_id = ?6",
-                        params![now_ms, published_at_ms, sha, excerpt, next_rev, sid],
-                    )
-                    .map_err(storage)?;
+                tx.execute(
+                    "UPDATE research_sources
+                     SET fetched_at_ms = ?1, published_at_ms = ?2, content_sha256 = ?3,
+                         excerpt = ?4, revision = ?5
+                     WHERE source_id = ?6",
+                    params![now_ms, published_at_ms, sha, excerpt, next_rev, sid],
+                )
+                .map_err(storage)?;
                 (sid, true, next_rev)
             }
             None => {
                 let sid = format!("rsrc-{}", &sha256_hex(url.as_bytes())[..16]);
-                self.conn
-                    .execute(
-                        "INSERT INTO research_sources (
-                            source_id, scope, url, fetched_at_ms, published_at_ms,
-                            content_sha256, excerpt, revision
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
-                        params![sid, scope, url, now_ms, published_at_ms, sha, excerpt],
-                    )
-                    .map_err(storage)?;
+                tx.execute(
+                    "INSERT INTO research_sources (
+                        source_id, scope, url, fetched_at_ms, published_at_ms,
+                        content_sha256, excerpt, revision
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
+                    params![sid, scope, url, now_ms, published_at_ms, sha, excerpt],
+                )
+                .map_err(storage)?;
                 (sid, true, 1)
             }
         };
+        tx.commit().map_err(storage)?;
 
         let stale_warning = now_ms.saturating_sub(published_at_ms) > THIRTY_DAYS_MS;
         Ok(ResearchIngestResult {

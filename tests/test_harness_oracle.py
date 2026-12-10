@@ -369,7 +369,7 @@ class TestReleasePrePostSeparation(unittest.TestCase):
         self.assertEqual(result["predeployment_readiness"]["status"], "fail")
         self.assertEqual(result["exit_code"], 1)
 
-    def test_all_pre_and_post_pass_returns_exit_0(self) -> None:
+    def test_historical_soak_and_recovery_cannot_qualify_current_release(self) -> None:
         start = datetime(2026, 12, 9, 8, 0, 0, tzinfo=timezone.utc)
         lines = [_make_soak_row(start + timedelta(minutes=15 * i)) for i in range(99)]
         (self.root / "var" / "pi-soak.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -379,10 +379,45 @@ class TestReleasePrePostSeparation(unittest.TestCase):
         )
 
         result = harness.evaluate_release_gates(self.root)
+        self.assertFalse(result["postdeployment_acceptance"]["accepted"])
+        self.assertEqual(result["exit_code"], 2)
+
+    def test_all_pre_and_post_pass_returns_exit_0(self) -> None:
+        start = datetime(2026, 12, 9, 8, 0, 0, tzinfo=timezone.utc)
+        commit = "a" * 40
+        digest = "b" * 64
+        lines = []
+        for i in range(99):
+            row = json.loads(_make_soak_row(start + timedelta(minutes=15 * i)))
+            row["controller_binary_sha256"] = digest
+            lines.append(json.dumps(row))
+        (self.root / "var" / "pi-soak.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        (self.root / "var" / "audit-daily" / "live-rollout-and-recovery.json").write_text(
+            json.dumps({
+                "passed": True,
+                "recovery_drill": {"exact_state_match_after_restart": True},
+                "release_commit": commit,
+                "controller_binary_sha256": digest,
+                "rollout_started_at_utc": "2026-12-09T08:00:00Z",
+            }),
+            encoding="utf-8",
+        )
+
+        result = harness.evaluate_release_gates(self.root, expected_release_commit=commit)
         self.assertTrue(result["predeployment_readiness"]["ready_for_deployment"])
         self.assertTrue(result["postdeployment_acceptance"]["accepted"])
         self.assertEqual(result["overall_status"], "pass")
         self.assertEqual(result["exit_code"], 0)
+
+        wrong_commit = harness.evaluate_release_gates(self.root, expected_release_commit="c" * 40)
+        self.assertEqual(wrong_commit["exit_code"], 2)
+        self.assertFalse(wrong_commit["postdeployment_acceptance"]["accepted"])
+
+        lines[-1] = lines[-1].replace(digest, "d" * 64)
+        (self.root / "var" / "pi-soak.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        wrong_binary = harness.evaluate_release_gates(self.root, expected_release_commit=commit)
+        self.assertEqual(wrong_binary["exit_code"], 1)
+        self.assertFalse(wrong_binary["postdeployment_acceptance"]["accepted"])
 
 
 if __name__ == "__main__":

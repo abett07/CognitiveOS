@@ -8,7 +8,7 @@
 //!   CGNAT/Tailscale (`100.64.0.0/10`), unspecified, broadcast, multicast, ULA, or IPv4-mapped forbidden.
 //! - Pins the validated IP via `/usr/bin/curl --connect-to` to defeat DNS rebinding while preserving
 //!   full OpenSSL TLS certificate verification against the original hostname.
-//! - Isolated Chromium DOM snapshots always use a fresh ephemeral `--user-data-dir` deleted on drop.
+//! - Public Chromium execution stays disabled until its network and filesystem containment is verified.
 //! - Independent OOXML verification executes `/usr/bin/python3` stdlib `zipfile` + `xml.etree.ElementTree`,
 //!   100% independent of our Rust XLSX writer and reader.
 
@@ -506,61 +506,36 @@ pub struct IsolatedBrowserSnapshot {
     pub untrusted_content: bool,
 }
 
-/// Network egress containment policy for headless Chromium DOM extraction (CLOSE-08).
-///
-/// Headless Chromium can issue subresource, redirect, iframe, and WebSocket requests directly
-/// without honoring the initial URL allowlist check. Public browser execution therefore fails
-/// closed (`Unavailable`) unless an independent per-request egress proxy is configured or an
-/// explicit lab-only override is provided.
+/// Requested browser configuration. Neither a proxy address nor a lab override
+/// attests containment of every browser request or access to the host filesystem.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChromiumNetworkContainment {
-    /// Fail closed: independent per-request egress containment is not available.
     Unavailable,
-    /// Independent per-request egress proxy enforced via `--proxy-server=<proxy_server>`.
     IndependentEgressProxy { proxy_server: String },
-    /// Explicit audited lab-only override allowing direct Chromium execution (never default).
     AuditedDirectLabOverride,
 }
 
-/// Fail-closed isolated headless Chromium DOM snapshot (CLOSE-08).
-///
-/// By default, returns `Err(ContractError::PolicyDenied { reason: "chromium_independent_network_egress_containment_unavailable" })`
-/// because headless Chromium can issue subresource/redirect/WebSocket/iframe requests outside
-/// the initial URL check. To enable execution, configure an independent per-request egress proxy
-/// via `COGOS_CHROMIUM_EGRESS_PROXY` (or call `fetch_isolated_chromium_dom_strict` directly), or
-/// explicitly opt in for audited lab runs via `COGOS_ALLOW_UNCONTAINED_CHROMIUM_LAB=1`.
+/// Rejects public Chromium execution until containment has been qualified.
 pub fn fetch_isolated_chromium_dom(
     url: &str,
     allowed_hosts: &BTreeSet<String>,
     timeout_secs: u64,
     max_bytes: usize,
 ) -> Result<IsolatedBrowserSnapshot, ContractError> {
-    let containment = if let Ok(proxy) = std::env::var("COGOS_CHROMIUM_EGRESS_PROXY") {
-        let trimmed = proxy.trim();
-        if !trimmed.is_empty() {
-            ChromiumNetworkContainment::IndependentEgressProxy {
-                proxy_server: trimmed.to_string(),
-            }
-        } else {
-            ChromiumNetworkContainment::Unavailable
-        }
-    } else if std::env::var("COGOS_ALLOW_UNCONTAINED_CHROMIUM_LAB").as_deref() == Ok("1") {
-        ChromiumNetworkContainment::AuditedDirectLabOverride
-    } else {
-        ChromiumNetworkContainment::Unavailable
-    };
-
-    fetch_isolated_chromium_dom_strict(url, allowed_hosts, timeout_secs, max_bytes, containment)
+    fetch_isolated_chromium_dom_strict(
+        url,
+        allowed_hosts,
+        timeout_secs,
+        max_bytes,
+        ChromiumNetworkContainment::Unavailable,
+    )
 }
 
-/// Validates `containment` and `url`, launches headless Chromium with a cleared minimal
-/// environment and brand-new ephemeral `--user-data-dir` (deleted automatically on drop), bounds
-/// execution with `/usr/bin/timeout`, streams stdout with a hard `max_bytes` cap (killing and
-/// reaping on overflow), and strictly rejects ANY non-zero exit code even if stdout is non-empty
-/// (CLOSE-08).
+/// Keeps browser execution disabled even when the caller supplies unverified
+/// proxy or lab settings. Returns before URL resolution or process startup.
 pub fn fetch_isolated_chromium_dom_strict(
-    url: &str,
-    allowed_hosts: &BTreeSet<String>,
+    _url: &str,
+    _allowed_hosts: &BTreeSet<String>,
     timeout_secs: u64,
     max_bytes: usize,
     containment: ChromiumNetworkContainment,
@@ -576,92 +551,16 @@ pub fn fetch_isolated_chromium_dom_strict(
         ));
     }
 
-    let proxy_arg: Option<String> = match containment {
+    let reason = match containment {
         ChromiumNetworkContainment::Unavailable => {
-            return Err(ContractError::PolicyDenied {
-                reason: "chromium_independent_network_egress_containment_unavailable".into(),
-            });
+            "chromium_independent_network_egress_containment_unavailable"
         }
-        ChromiumNetworkContainment::IndependentEgressProxy { proxy_server } => {
-            let trimmed = proxy_server.trim();
-            if trimmed.is_empty()
-                || trimmed
-                    .chars()
-                    .any(|c| c.is_control() || c.is_whitespace())
-            {
-                return Err(ContractError::PolicyDenied {
-                    reason: "chromium_invalid_egress_proxy_spec".into(),
-                });
-            }
-            Some(format!("--proxy-server={trimmed}"))
+        ChromiumNetworkContainment::IndependentEgressProxy { .. }
+        | ChromiumNetworkContainment::AuditedDirectLabOverride => {
+            "chromium_egress_and_filesystem_containment_unverified"
         }
-        ChromiumNetworkContainment::AuditedDirectLabOverride => None,
     };
-
-    let target = resolve_and_validate_public_https(url, allowed_hosts)?;
-    let chromium_bin = locate_chromium_binary()?;
-    let isolated_profile = ScopedTempDir::new("cognitiveos-asda-chromium")?;
-    let user_data_arg = format!("--user-data-dir={}", isolated_profile.path().display());
-
-    let mut cmd = Command::new("/usr/bin/timeout");
-    cmd.env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("LC_ALL", "C")
-        .env("HOME", isolated_profile.path())
-        .env("XDG_CONFIG_HOME", isolated_profile.path())
-        .env("XDG_CACHE_HOME", isolated_profile.path())
-        .arg(format!("{timeout_secs}s"))
-        .arg(chromium_bin)
-        .arg("--headless=new")
-        .arg("--disable-gpu")
-        .arg("--no-first-run")
-        .arg("--disable-extensions")
-        .arg("--disable-sync")
-        .arg("--dump-dom")
-        .arg(&user_data_arg);
-
-    if let Some(ref proxy) = proxy_arg {
-        cmd.arg(proxy);
-    }
-
-    let mut child = cmd
-        .arg(&target.url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| ContractError::Storage(format!("spawn isolated chromium: {e}")))?;
-
-    let stdout = read_bounded_child_stdout(&mut child, max_bytes)?;
-
-    let dom_html = String::from_utf8_lossy(&stdout).into_owned();
-    let bytes_read = dom_html.len();
-    let dom_sha256 = sha256_hex(dom_html.as_bytes());
-
-    Ok(IsolatedBrowserSnapshot {
-        url: target.url,
-        resolved_ip: target.resolved_ip.to_string(),
-        dom_html,
-        dom_sha256,
-        bytes_read,
-        isolated_profile_used: true,
-        untrusted_content: true,
-    })
-}
-
-fn locate_chromium_binary() -> Result<&'static str, ContractError> {
-    for candidate in [
-        "/usr/bin/chromium-browser",
-        "/snap/bin/chromium",
-        "/usr/bin/chromium",
-    ] {
-        if Path::new(candidate).exists() {
-            return Ok(candidate);
-        }
-    }
-    Err(ContractError::Storage(
-        "no isolated chromium binary found (/usr/bin/chromium-browser or /snap/bin/chromium)".into(),
-    ))
+    Err(ContractError::PolicyDenied { reason: reason.into() })
 }
 
 // ============================================================================
@@ -840,44 +739,8 @@ pub fn verify_xlsx_independently_with_python(
 }
 
 // ============================================================================
-// 5. Zero-Dependency RAII Ephemeral Temp File & Temp Directory Guards
+// 5. Zero-Dependency RAII Ephemeral Temp File Guard
 // ============================================================================
-
-struct ScopedTempDir {
-    path: PathBuf,
-}
-
-impl ScopedTempDir {
-    fn new(prefix: &str) -> Result<Self, ContractError> {
-        let base = std::env::temp_dir();
-        for _ in 0..32 {
-            let candidate = base.join(unique_temp_name(prefix, None));
-            match fs::create_dir(&candidate) {
-                Ok(()) => return Ok(Self { path: candidate }),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => {
-                    return Err(ContractError::Storage(format!(
-                        "create isolated temp dir '{}': {e}",
-                        candidate.display()
-                    )));
-                }
-            }
-        }
-        Err(ContractError::Storage(
-            "failed to allocate unique isolated temp dir after 32 attempts".into(),
-        ))
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for ScopedTempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
 
 struct ScopedTempFile {
     path: PathBuf,

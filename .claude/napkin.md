@@ -36,3 +36,13 @@ Reusable, confirmed repository lessons across **Antigravity** and **Codex**. Upd
    - *Symptom:* Older upgrade tests (`DurableStore::open_up_to_version(&db, 2)`) fail if `claim_next_task` unconditionally queries newer migration tables (e.g. `revoked_workers` from v7).
    - *Cause:* Partial-version stores do not yet contain later tables.
    - *Check & Scope:* Guard newer-table lookups inside `claim_next_task` with `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=...)`.
+
+8. **Stale Derived Results in Universal Search (`crates/memory/src/ingestion.rs`)**
+   - *Symptom:* After `cogctl memory record --replaces`, `cogctl memory lookup` showed the correction while `cogctl search` still returned two generations of conclusions based on the old source.
+   - *Cause:* Universal search filtered supersession only on the matching row. The scoped FTS query already walks sources.
+   - *Check & Scope:* Match a two-hop derivation before correction, then repeat both entrypoints in fresh processes. Universal search must omit the dependent hits and retain an unrelated hit. Use the same ancestor checks when adding another memory search surface.
+
+9. **Research refresh scope (`crates/memory/src/research_and_projects.rs`)**
+   - *Symptom:* An ingest from a second scope changed the excerpt cited in the first scope.
+   - *Cause:* Schema v16 globally keys research sources by URL. The ingest lookup did not check the row's owning scope before changing it.
+   - *Check & Scope:* Try the same URL from a second scope with an identical excerpt and then a different excerpt. Both paths must deny the write before changing freshness, publication time, digest, revision or cited text. Reopen the controller before reading the evidence.
