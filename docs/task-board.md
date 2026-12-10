@@ -172,3 +172,11 @@
 | `T-181` | **PARTIAL** | Batch F soak identity oracle. [Host: Ubuntu 26.04.1 Workstation] [Fixture: Synthetic] A historical 24.5-hour series no longer qualifies a current release. Exact-commit and matching running-binary fixtures pass. Real rollout, native sample collection, and current-binary 24-hour continuity remain open. | `tests/test_harness_oracle.py`, `scripts/collect-pi-soak-sample.sh`, `DEF-007` |
 | `T-182` | **PARTIAL** | Batch D scoped research and offline layout recovery. [Host: Ubuntu 26.04.1 Workstation] [Fixture: Synthetic] Cross-scope refresh and replacement were denied. The same verified selector digest extracted revised SQLite input after reopen with three fallbacks and no network or model calls. Scrapling and browser paths remain unqualified. | [Qualification report](reports/scrapling-research-adapter.md), `DEF-014`, `RES-01`–`RES-05`, `ASDA-10` |
 
+
+### Full-system qualification checkpoint
+
+| Slice | Status | Evidence |
+|---|---|---|
+| T-183 · DOT-QA-001/002 | Engineering repair verified, independent retest pending | [Host: Ubuntu 26.04.1 Workstation] [Fixture: Loopback HTTP Wire Test] `cd8e545`, 205 workspace tests, two Chromium screenshots and independent SQLite confirmation. See `var/qualification/browser-stable.log`, `workspace-user.log` and `var/dot-qa/stable-build.json`. Browser form sign-in is loopback only. |
+| T-184 · ARM64 candidate | Native synthetic smoke passed, production gate open | [Target: Pi 4B Debian 13.6] [Fixture: Synthetic] Candidate `cd8e545` upgraded a separate ext4 backup from schema 13 to 16. Old and new queued tasks, integrity and foreign keys verified. See `var/qualification/pi-native.log` and [rollback runbook](runbooks/staged-upgrade-rollback.md). |
+| Ordinary research / learning | Partial | The existing scoped store and bounded HTTPS fetcher have no durable acquisition handoff from ordinary capability-gap dispatch. See [adapter audit](reports/scrapling-research-adapter.md). |

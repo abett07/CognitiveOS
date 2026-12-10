@@ -1,7 +1,7 @@
 # CognitiveOS v3 (Schema v16) — Feature Coverage & Traceability Matrix
 
 - **Baseline commit:** `77e5a7b`. Follow-up fixture results are from the working tree.
-- **Closure matrix:** 197 rows, including 170 required. There are 109 required PASS and 61 required unresolved. Live Pi recovery and rollout remain open under `SEC-09`, `SEC-10` and `EVO-07`. Agent handoff is blocked under `AGT-10`.
+- **Closure matrix:** 197 rows, including 170 required. There are 106 required PASS and 64 required unresolved. Live Pi recovery and rollout remain open under `SEC-09`, `SEC-10` and `EVO-07`. Agent handoff is blocked under `AGT-10`.
 
 > Exhaustive machine-checked closure matrix: `docs/testing/closure-matrix.json` (verified by `python3 -m unittest -v tests/test_closure_matrix.py`). Detailed closure summary: `docs/testing/closure-report.md`. Defect & closure register: `docs/testing/defect-register.md`.
 
