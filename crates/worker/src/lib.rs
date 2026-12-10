@@ -18,7 +18,9 @@ use cognitive_cognition::{
 };
 use cognitive_contracts::{
     sha256_hex, ActionType, ContractError, ControllerEndpoint, GoalSummary, IssuedApproval,
-    LeasedTask, NoteCategory, ProposedAction, WriteArtifactArgs, ACTION_SCHEMA_VERSION,
+    LeasedTask, NoteCategory, ProposedAction, RetrievedContextItem, ThreadMode,
+    ThreadReplyCompletion, ThreadReplyContext, WriteArtifactArgs,
+    ACTION_SCHEMA_VERSION, THREAD_MESSAGE_GOAL_KIND,
 };
 use cognitive_inference::{classify_note_bounded, InferenceBackend, TokenUsage, ValidatedClassification};
 use cognitive_policy::{PolicyConfig, PolicyEngine};
@@ -469,6 +471,38 @@ impl<'a> WorkerRuntime<'a> {
 
         let note_text = String::from_utf8_lossy(&note_bytes);
 
+        // Phase 1 slice B: a `thread_message` task goes through the reply
+        // path (retrieval + chat completion + append to the thread), not the
+        // note-classification dispatch below.
+        if lease.task_kind == THREAD_MESSAGE_GOAL_KIND {
+            return self.process_thread_message_task(
+                controller,
+                &lease,
+                &note_text,
+                now_ms,
+                before_dispatch,
+            );
+        }
+        self.process_note_task(controller, &lease, &note_text, now_ms, before_dispatch)
+    }
+
+    /// Existing note-classification dispatch, extracted unchanged from
+    /// `process_next_task_with_pre_dispatch_hook` in Phase 1 slice B so a
+    /// `thread_message` task can reuse it for Auto/Work executable
+    /// contracts: Observe -> Classify -> Authorize -> Revalidate ->
+    /// Reconcile/Execute -> Verify -> Complete.
+    fn process_note_task<E, F>(
+        &self,
+        controller: &mut E,
+        lease: &LeasedTask,
+        note_text: &str,
+        now_ms: i64,
+        before_dispatch: F,
+    ) -> Result<Option<GoalSummary>, ContractError>
+    where
+        E: ControllerEndpoint,
+        F: FnOnce(&mut E, &LeasedTask, &IssuedApproval),
+    {
         let classified = if let Some(table_body) = note_text
             .strip_prefix("asda:table_to_xlsx\n")
             .or_else(|| note_text.strip_prefix("asda:table_to_xlsx\r\n"))
@@ -906,6 +940,129 @@ impl<'a> WorkerRuntime<'a> {
         Ok(Some(summary))
     }
 
+    /// Answers a `thread_message` task (Phase 1 slice B): resolve the
+    /// thread/mode/history/retrieval via the controller, generate a reply
+    /// with the chat backend, and persist it to the thread through the
+    /// existing completion path. Never fabricates a reply: when inference
+    /// is unavailable (or the mode is unavailable) the task ends failed
+    /// with the honest reason recorded and no assistant message is appended.
+    /// `Auto` / `Work` requests that match an existing executable contract
+    /// (`asda:table_to_xlsx`, `goap:`) run that contract's dispatch
+    /// instead, then leave an outcome note in the thread.
+    fn process_thread_message_task<E, F>(
+        &self,
+        controller: &mut E,
+        lease: &LeasedTask,
+        note_text: &str,
+        now_ms: i64,
+        before_dispatch: F,
+    ) -> Result<Option<GoalSummary>, ContractError>
+    where
+        E: ControllerEndpoint,
+        F: FnOnce(&mut E, &LeasedTask, &IssuedApproval),
+    {
+        let ctx = match controller.get_thread_reply_context(&lease.task_id, now_ms) {
+            Ok(ctx) => ctx,
+            Err(err) => {
+                let reason = format!("thread_reply_context_unavailable: {err}");
+                controller.report_malformed_inference(
+                    &lease.task_id,
+                    lease.lease_generation,
+                    &reason,
+                    now_ms + 1,
+                )?;
+                return Err(ContractError::InvalidState(reason));
+            }
+        };
+
+        if let Some(reason) = ctx.mode.unavailable_reason() {
+            controller.report_malformed_inference(
+                &lease.task_id,
+                lease.lease_generation,
+                reason,
+                now_ms + 1,
+            )?;
+            return Err(ContractError::InvalidState(reason.to_string()));
+        }
+
+        if matches!(ctx.mode, ThreadMode::Auto | ThreadMode::Work) {
+            if let Some(contract) = executable_contract_name(note_text) {
+                let summary =
+                    self.process_note_task(controller, lease, note_text, now_ms, before_dispatch)?;
+                let outcome = match &summary {
+                    Some(done) => format!(
+                        "Ran the '{contract}' contract for this message. Task completed; result: {} (digest {}).",
+                        done.result_artifact_ref.as_deref().unwrap_or("none"),
+                        done.result_digest_sha256.as_deref().unwrap_or("none"),
+                    ),
+                    None => format!("No task was claimed for the '{contract}' contract."),
+                };
+                let backend_id = summary
+                    .as_ref()
+                    .and_then(|done| done.backend_id.clone())
+                    .unwrap_or_else(|| "thread_reply".to_string());
+                // The task already completed through its own path; a failed
+                // outcome note must not rewrite that, but it is an error the
+                // operator should see rather than a silent loss.
+                controller.append_thread_reply_message(
+                    &lease.task_id,
+                    &outcome,
+                    &backend_id,
+                    now_ms + 8,
+                )?;
+                return Ok(summary);
+            }
+        }
+
+        let history = build_thread_reply_history(&ctx);
+        let started = std::time::Instant::now();
+        let (mut reply_text, usage) = match self.backend.complete_chat(&history) {
+            Ok(ok) => ok,
+            Err(err) => {
+                let reason = format!("inference_unavailable: {err}");
+                controller.report_malformed_inference(
+                    &lease.task_id,
+                    lease.lease_generation,
+                    &reason,
+                    now_ms + 1,
+                )?;
+                return Err(err);
+            }
+        };
+        if ctx.mode == ThreadMode::Research {
+            reply_text.push_str(&research_provenance_footer(&ctx.retrieval));
+        }
+
+        controller.record_budget_usage(
+            &lease.task_id,
+            lease.lease_generation,
+            1,
+            usage.prompt_tokens,
+            usage.completion_tokens,
+            started.elapsed().as_millis() as u64,
+            now_ms + 2,
+        )?;
+        controller.heartbeat(
+            &lease.task_id,
+            &lease.attempt_id,
+            lease.lease_generation,
+            "thread_reply_generated",
+            self.config.lease_duration_ms,
+            now_ms + 3,
+        )?;
+        let summary = controller.complete_thread_reply(
+            &lease.task_id,
+            lease.lease_generation,
+            &ThreadReplyCompletion {
+                reply_text,
+                backend_id: self.backend.backend_id().to_string(),
+                retrieval: ctx.retrieval.clone(),
+            },
+            now_ms + 4,
+        )?;
+        Ok(Some(summary))
+    }
+
     /// `DI5` Durable Compositional Execution (`DI-T13`, `DI-T14`):
     /// Runs a real 2-step sandboxed workflow (`normalize_note_file` -> `classify_and_write_artifact`)
     /// through real filesystem I/O inside `sandbox_root`, `ControllerService` durable leases,
@@ -1241,5 +1398,69 @@ impl<'a> WorkerRuntime<'a> {
                 reason: format!("asda_skill_runtime_unsupported:{other}"),
             }),
         }
+    }
+}
+
+/// Existing executable contracts a thread message can match (Phase 1 slice
+/// B): the literal-prefix dispatches the worker already runs for notes.
+/// Only these count for `Auto` / `Work` contract matching — the general
+/// note-classification fallback is not a contract the request matches.
+fn executable_contract_name(note_text: &str) -> Option<&'static str> {
+    if note_text.starts_with("asda:table_to_xlsx\n")
+        || note_text.starts_with("asda:table_to_xlsx\r\n")
+    {
+        Some("asda:table_to_xlsx")
+    } else if note_text.starts_with("goap:") {
+        Some("goap")
+    } else {
+        None
+    }
+}
+
+/// Builds the chat history for a thread reply (Phase 1 slice B): a system
+/// instruction that binds the model to the conversation + labeled retrieved
+/// context (never presenting excerpts as live browsing), the retrieval block
+/// (or an explicit "none found" line), then the thread history.
+fn build_thread_reply_history(ctx: &ThreadReplyContext) -> Vec<(String, String)> {
+    let mut history = vec![(
+        "system".to_string(),
+        "You are the local CognitiveOS assistant. Answer briefly and only from the conversation history and the retrieved context below. Retrieved items are labeled by provenance: 'local memory' means a fact the owner stored locally; 'imported docs' means content from a document or artifact the owner imported; 'model inference' means your own reasoning, not a retrieved fact. Never present a retrieved excerpt as something you browsed or fetched live. Never invent a source. If the retrieved context does not answer the question, say so and answer from the thread context only.".to_string(),
+    )];
+    if ctx.retrieval.is_empty() {
+        history.push((
+            "system".to_string(),
+            "Retrieved context: none found in local memory or prior conversations; answer from the thread context only.".to_string(),
+        ));
+    } else {
+        let mut block = String::from("Retrieved context (provenance-labeled):");
+        for item in &ctx.retrieval {
+            block.push_str(&format!(
+                "\n- [{} | {}] {}: {}",
+                item.provenance, item.source_kind, item.source_ref, item.snippet
+            ));
+        }
+        history.push(("system".to_string(), block));
+    }
+    for message in &ctx.history {
+        history.push((message.role.clone(), message.content.clone()));
+    }
+    history
+}
+
+/// Provenance footer appended to a `research`-mode reply (Phase 1 slice B):
+/// every retrieved source the reply was generated from, labeled by
+/// provenance, or an explicit "none found" line — never a fabricated source.
+fn research_provenance_footer(retrieval: &[RetrievedContextItem]) -> String {
+    if retrieval.is_empty() {
+        "\n\nSources: none found in local memory or prior conversations; this reply uses only the thread context and model inference.".to_string()
+    } else {
+        let mut footer = String::from("\n\nSources:");
+        for item in retrieval {
+            footer.push_str(&format!(
+                "\n- [{}] {} ({})",
+                item.provenance, item.source_ref, item.source_kind
+            ));
+        }
+        footer
     }
 }

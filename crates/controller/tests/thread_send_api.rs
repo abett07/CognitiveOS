@@ -8,7 +8,6 @@ use axum::http::{Request, StatusCode};
 use axum::Router;
 use cognitive_api::{build_authenticated_router, ApiServerState};
 use cognitive_controller::ControllerService;
-use cognitive_contracts::ControllerHost;
 use cognitive_policy::PolicyConfig;
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -280,4 +279,199 @@ async fn thread_send_without_key_still_works_and_empty_content_rejected() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn thread_send_mode_mapping_rejects_unavailable_modes() {
+    let (_tmp, router, _state) = test_router();
+    let (status, _) = call(
+        router.clone(),
+        authed(
+            "POST",
+            "/v1/threads",
+            json!({"thread_id": "thread-modes", "scope": "personal", "title": "Modes", "model_id": "model-x", "now_ms": 1_000}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // research is accepted and echoed back.
+    let (status, sent) = call(
+        router.clone(),
+        authed(
+            "POST",
+            "/v1/threads/thread-modes/send",
+            json!({"content": "dig into this", "idempotency_key": "mode-research", "mode": "research", "now_ms": 2_000}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "research send: {sent}");
+    assert_eq!(sent["mode"], "research");
+    assert_eq!(sent["task_status"], "queued");
+
+    // No mode supplied: defaults to auto.
+    let (status, sent) = call(
+        router.clone(),
+        authed(
+            "POST",
+            "/v1/threads/thread-modes/send",
+            json!({"content": "default mode", "idempotency_key": "mode-default", "now_ms": 3_000}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "default-mode send: {sent}");
+    assert_eq!(sent["mode"], "auto");
+
+    // automate / learn / bogus are rejected with an honest reason and
+    // create no message and no task.
+    for mode in ["automate", "learn", "bogus"] {
+        let (status, err) = call(
+            router.clone(),
+            authed(
+                "POST",
+                "/v1/threads/thread-modes/send",
+                json!({"content": "do it", "idempotency_key": format!("mode-{mode}"), "mode": mode, "now_ms": 4_000}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "mode {mode}: {err}");
+        let err_text = err["error"].to_string();
+        if mode == "bogus" {
+            assert!(err_text.contains("unknown thread mode"), "{err_text}");
+        } else {
+            assert!(err_text.contains("not available"), "{err_text}");
+        }
+    }
+    let (status, messages) = call(
+        router.clone(),
+        Request::builder()
+            .method("GET")
+            .uri("/v1/threads/thread-modes/messages")
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "list messages: {messages}");
+    assert_eq!(
+        messages.as_array().unwrap().len(),
+        2,
+        "only the two accepted sends persisted"
+    );
+}
+
+#[tokio::test]
+async fn thread_send_journey_worker_claims_and_persists_assistant_reply() {
+    use cognitive_inference::LabeledFixtureClassifierBackend;
+    use cognitive_memory::MemoryEntryInput;
+    use cognitive_worker::{WorkerConfig, WorkerRuntime};
+
+    let (_tmp, router, state) = test_router();
+    // The router owns its controller behind a trait object, so the worker
+    // step runs through a second service on the same throwaway DB file
+    // (SQLite WAL allows the extra connection; the test is sequential).
+    let db_path = _tmp.path().join("controller.db");
+    let mut worker_ctl = ControllerService::open(
+        &db_path,
+        PolicyConfig::strict_local_slice(_tmp.path().join("worker-sandbox"), false),
+    )
+    .expect("open worker controller");
+
+    // Seed one owner fact so the reply path has retrieval to cite.
+    worker_ctl
+        .store_mut()
+        .insert_memory(
+            &MemoryEntryInput {
+                record_id: "mem-dog-1".to_string(),
+                memory_class: "semantic".to_string(),
+                scope: "personal".to_string(),
+                sensitivity: "personal".to_string(),
+                source_kind: "owner_confirmed".to_string(),
+                source_ref: "owner-note".to_string(),
+                statement: "The owner's dog is named Biscuit.".to_string(),
+                confidence_bp: 10000,
+                valid_from_ms: 1_000,
+                expires_at_ms: None,
+            },
+            1_500,
+        )
+        .expect("insert memory");
+
+    // 1. Create the conversation.
+    let (status, _) = call(
+        router.clone(),
+        authed(
+            "POST",
+            "/v1/threads",
+            json!({"thread_id": "thread-e2e", "scope": "personal", "title": "E2E", "model_id": "model-x", "now_ms": 1_000}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 2. Send via JSON, research mode.
+    let (status, sent) = call(
+        router.clone(),
+        authed(
+            "POST",
+            "/v1/threads/thread-e2e/send",
+            json!({"content": "What is my dog called?", "idempotency_key": "e2e-key-1", "mode": "research", "now_ms": 2_000}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "thread send: {sent}");
+    assert_eq!(sent["task_status"], "queued");
+    assert_eq!(sent["mode"], "research");
+    let task_id = sent["task_id"].as_str().expect("task_id").to_string();
+    let goal_id = sent["goal_id"].as_str().expect("goal_id").to_string();
+
+    // 3. A worker claims the task and generates the reply (fixture backend).
+    let backend =
+        LabeledFixtureClassifierBackend::with_scripted_chat_responses(["Your dog is Biscuit."]);
+    let sandbox = _tmp.path().join("worker-sandbox");
+    let worker = WorkerRuntime::new(WorkerConfig::new("worker-e2e", sandbox), &backend);
+    let summary = worker
+        .process_next_task(&mut worker_ctl, 3_000)
+        .expect("worker runs")
+        .expect("task claimed");
+    assert_eq!(summary.task_id, task_id);
+    assert_eq!(summary.task_status, cognitive_contracts::TaskStatus::Completed);
+    assert_eq!(summary.goal_status, "completed");
+    drop(worker_ctl);
+
+    // 4. The assistant reply is persisted in the thread, with provenance.
+    let (status, messages) = call(
+        router.clone(),
+        Request::builder()
+            .method("GET")
+            .uri("/v1/threads/thread-e2e/messages")
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "list messages: {messages}");
+    let messages = messages.as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["role"], "owner");
+    assert_eq!(messages[0]["content"], "What is my dog called?");
+    assert_eq!(messages[1]["role"], "assistant");
+    assert!(messages[1]["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("Your dog is Biscuit."));
+    assert!(messages[1]["content"]
+        .as_str()
+        .unwrap()
+        .contains("[local memory] mem-dog-1"));
+
+    // 5. The store confirms completion with the thread ref as the result.
+    let ctl = state.controller.lock().expect("controller mutex");
+    let summary = ctl.query_goal(&goal_id).expect("query goal");
+    assert_eq!(summary.task_status, cognitive_contracts::TaskStatus::Completed);
+    assert!(summary
+        .result_artifact_ref
+        .as_deref()
+        .unwrap()
+        .starts_with("thread:thread-e2e:"));
 }
