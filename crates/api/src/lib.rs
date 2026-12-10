@@ -35,7 +35,7 @@ use cognitive_contracts::{
     LeasedTask, ProposedAction, SubmitGoalRequest, VerifiedEffectEvidence,
 };
 use cognitive_dashboard::{
-    render_dashboard_html, render_mobile_companion_html, DashboardModel,
+    render_dashboard_surface, render_mobile_companion_html, render_sign_in_html, DashboardModel, DashboardSurface,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use subtle::ConstantTimeEq;
@@ -400,18 +400,7 @@ async fn browser_session_boundary(req: Request, next: Next) -> Response {
 }
 
 fn sign_in_page(status: StatusCode, message: &'static str) -> Response {
-    (status, Html(format!(r#"<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in to CognitiveOS</title>
-<style>body{{font:1rem system-ui;max-width:32rem;margin:3rem auto;padding:0 1rem}}
-label,input,button{{display:block;margin:.75rem 0}}input{{width:100%;box-sizing:border-box}}</style>
-</head><body><main><h1>Sign in to CognitiveOS</h1><p role="status">{message}</p>
-<form action="/sign-in" method="post">
-<label for="secret">Controller secret</label>
-<input type="password" id="secret" name="secret" required autocomplete="current-password">
-<button type="submit">Sign in</button>
-</form></main></body></html>"#))).into_response()
+    (status, Html(render_sign_in_html(message, status != StatusCode::OK))).into_response()
 }
 
 async fn browser_sign_in_page() -> Response {
@@ -435,7 +424,7 @@ async fn browser_sign_in(
         )
     };
     match result {
-        Ok((token, _)) => browser_session_redirect("/dashboard", &token, false),
+        Ok((token, _)) => browser_session_redirect("/dashboard/workspace", &token, false),
         Err((StatusCode::TOO_MANY_REQUESTS, _)) => sign_in_page(
             StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Wait one minute and try again.",
         ),
@@ -840,6 +829,7 @@ fn render_dashboard_from_controller(
     now_ms: i64,
     notice: Option<&str>,
     focus_row_id: Option<&str>,
+    surface: DashboardSurface,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let health = ctl.health_snapshot(now_ms).map_err(map_error_response)?;
     let today = ctl
@@ -856,7 +846,7 @@ fn render_dashboard_from_controller(
         .list_mock_applications()
         .map_err(map_error_response)?;
 
-    Ok(Html(render_dashboard_html(&DashboardModel {
+    Ok(Html(render_dashboard_surface(&DashboardModel {
         health: &health,
         today: &today,
         inbox: &inbox,
@@ -865,17 +855,25 @@ fn render_dashboard_from_controller(
         mock_applications: &mock_applications,
         status_announcement: notice,
         focus_row_id,
-    })))
+    }, surface, tz)))
+}
+
+#[derive(Deserialize)]
+struct DashboardQuery {
+    now_ms: Option<i64>,
+    tz: Option<String>,
+    notice: Option<String>,
+    view: Option<String>,
 }
 
 async fn handle_dashboard(
     State(state): State<ApiServerState>,
-    Query(q): Query<ClockQuery>,
+    Query(q): Query<DashboardQuery>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(q.now_ms);
     let tz = q.tz.as_deref().unwrap_or("America/Chicago");
     let ctl = state.controller.lock().expect("controller mutex");
-    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, q.notice.as_deref(), None)
+    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, q.notice.as_deref(), None, DashboardSurface::from_query(q.view.as_deref()))
 }
 
 async fn handle_dashboard_mobile(
@@ -959,7 +957,7 @@ async fn handle_dashboard_review_decide(
         form.review_id, res.current_state_note, res.committed
     );
     let focus_id = format!("review-row-{}", form.review_id);
-    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, Some(&msg), Some(&focus_id))
+    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, Some(&msg), Some(&focus_id), DashboardSurface::Review)
 }
 
 async fn handle_dashboard_mock_decide(
@@ -991,7 +989,7 @@ async fn handle_dashboard_mock_decide(
         view.draft.id, view.draft.state, view.draft.version
     );
     let focus_id = format!("mock-row-{}", view.draft.id);
-    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, Some(&msg), Some(&focus_id))
+    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, Some(&msg), Some(&focus_id), DashboardSurface::Overview)
 }
 
 async fn handle_dashboard_followup(
@@ -1017,7 +1015,7 @@ async fn handle_dashboard_followup(
         cmt.origin_inbox_id
     );
     let focus_id = format!("snap-row-{}", form.snapshot_id);
-    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, Some(&msg), Some(&focus_id))
+    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, Some(&msg), Some(&focus_id), DashboardSurface::Career)
 }
 
 async fn handle_dashboard_inbox_capture(
@@ -1047,7 +1045,7 @@ async fn handle_dashboard_inbox_capture(
         .map_err(map_error_response)?;
     let msg = format!("Captured Inbox item {}", item.inbox_id);
     let focus_id = format!("inbox-row-{}", item.inbox_id);
-    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, Some(&msg), Some(&focus_id))
+    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, Some(&msg), Some(&focus_id), DashboardSurface::Inbox)
 }
 
 /// DOT-QA-003: browser confirmation of an open Inbox capture. The confirm
@@ -1089,7 +1087,7 @@ async fn handle_dashboard_inbox_confirm(
             format!("inbox-row-{}", form.inbox_id),
         ),
     };
-    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, Some(&msg), Some(&focus_id))
+    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, Some(&msg), Some(&focus_id), DashboardSurface::Inbox)
 }
 
 /// DOT-QA-003: browser completion of a due commitment from Today. Completing
@@ -1121,7 +1119,7 @@ async fn handle_dashboard_commitment_complete(
             "heading-today".to_string(),
         ),
     };
-    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, Some(&msg), Some(&focus_id))
+    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, Some(&msg), Some(&focus_id), DashboardSurface::Today)
 }
 
 async fn handle_system_health(

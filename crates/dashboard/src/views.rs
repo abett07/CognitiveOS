@@ -26,101 +26,7 @@ use cognitive_memory::workspace_ui::{
 
 use crate::html_escape;
 
-pub(crate) const BASE_DASHBOARD_CSS: &str =
-    ":root{--bg:#f8fafc;--surface:#ffffff;--surface-alt:#f1f5f9;--text:#0f172a;--muted:#475569;--border:#cbd5e1;--border-soft:#e2e8f0;--accent:#1d4ed8;--accent-fg:#ffffff;--focus:#2563eb;--ok-bg:#dcfce7;--ok-fg:#166534;--warn-bg:#fef3c7;--warn-fg:#92400e;--err-bg:#fee2e2;--err-fg:#991b1b;--info-bg:#e0f2fe;--info-fg:#075985}\
-     @media(prefers-color-scheme:dark){:root{--bg:#0b1120;--surface:#111827;--surface-alt:#1e293b;--text:#f1f5f9;--muted:#94a3b8;--border:#334155;--border-soft:#1e293b;--accent:#60a5fa;--accent-fg:#0b1120;--focus:#93c5fd;--ok-bg:#052e16;--ok-fg:#86efac;--warn-bg:#451a03;--warn-fg:#fde68a;--err-bg:#450a0a;--err-fg:#fca5a5;--info-bg:#082f49;--info-fg:#7dd3fc}}\
-     @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}\
-     *{box-sizing:border-box}\
-     body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:1180px;margin:1.25rem auto;padding:0 1rem;line-height:1.5;color:var(--text);background:var(--bg)}\
-     .skip-link{position:absolute;left:-9999px;top:0;background:var(--accent);color:var(--accent-fg);padding:.5rem .85rem;border-radius:6px;font-weight:600;text-decoration:none;z-index:100}\
-     .skip-link:focus{left:1rem;top:.75rem}\
-     a{color:var(--accent)}a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--focus);outline-offset:2px}\
-     header,section{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:1rem 1.25rem;margin-bottom:1rem}\
-     nav.tabs{display:flex;flex-wrap:wrap;gap:.45rem;margin:.5rem 0 .75rem 0}\
-     nav.tabs a{text-decoration:none;padding:.35rem .7rem;border:1px solid var(--border);border-radius:6px;color:var(--text);background:var(--surface-alt);font-weight:500;font-size:.92rem}\
-     nav.tabs a.active{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}\
-     h1,h2,h3{margin-top:0;letter-spacing:-.01em}h1{font-size:1.45rem}h2{font-size:1.15rem}\
-     .muted{color:var(--muted);font-size:.9rem}\
-     table{width:100%;border-collapse:collapse;margin-top:.5rem;font-size:.92rem}\
-     th,td{text-align:left;padding:.45rem .55rem;border-bottom:1px solid var(--border-soft);vertical-align:top}\
-     th{font-weight:600;color:var(--muted);font-size:.82rem;text-transform:uppercase;letter-spacing:.03em}\
-     .badge-warn,.pill-warn{background:var(--warn-bg);color:var(--warn-fg);padding:.15rem .5rem;border-radius:999px;font-weight:600;font-size:.82rem;display:inline-block}\
-     .badge-ok,.pill-ok{background:var(--ok-bg);color:var(--ok-fg);padding:.15rem .5rem;border-radius:999px;font-weight:600;font-size:.82rem;display:inline-block}\
-     .pill-err{background:var(--err-bg);color:var(--err-fg);padding:.15rem .5rem;border-radius:999px;font-weight:600;font-size:.82rem;display:inline-block}\
-     .pill-info{background:var(--info-bg);color:var(--info-fg);padding:.15rem .5rem;border-radius:999px;font-weight:600;font-size:.82rem;display:inline-block}\
-     .kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:.75rem;margin:.5rem 0 .85rem 0}\
-     .kpi-card{background:var(--surface-alt);border:1px solid var(--border-soft);border-radius:8px;padding:.75rem .9rem}\
-     .kpi-label{font-size:.78rem;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}\
-     .kpi-val{font-size:1.3rem;font-weight:700;margin-top:.15rem;font-variant-numeric:tabular-nums}\
-     .grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem}\
-     @media(max-width:720px){.grid-3{grid-template-columns:1fr}table{display:block;overflow-x:auto}}\
-     .lane{border:1px solid var(--border-soft);border-radius:6px;padding:.75rem;background:var(--surface-alt)}\
-     form.inline{display:inline;margin-right:.35rem}form.stack{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center;margin-bottom:.75rem}\
-     input,select,textarea{padding:.35rem .5rem;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text)}\
-     textarea{width:100%;min-height:4.5rem;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}\
-     button{padding:.38rem .7rem;margin-right:.35rem;cursor:pointer;border:1px solid var(--border);border-radius:6px;background:var(--surface-alt);color:var(--text);font-weight:500}\
-     button[type=submit]{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}\
-     pre.mono,code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}\
-     pre.mono{background:var(--surface-alt);padding:.6rem;border-radius:6px;overflow-x:auto;white-space:pre-wrap}\n";
-
-pub(crate) fn render_nav(active_path: &str) -> String {
-    let links = [
-        ("/dashboard", "Overview"),
-        ("/dashboard/models", "Model Lab"),
-        ("/dashboard/observatory", "Observatory"),
-        ("/dashboard/evolution", "Evolution"),
-        ("/dashboard/mobile", "Mobile"),
-        ("/dashboard/search", "Search"),
-        ("/dashboard/memory", "Memory"),
-        ("/dashboard/workspace", "Threads & Artifacts"),
-        ("/dashboard/connectors", "Connectors & Compartments"),
-        ("/dashboard/workflows", "Workflows & Graphs"),
-        ("/dashboard/projects", "Projects Kanban"),
-        ("/dashboard/intelligence", "Research, Decisions & Review"),
-    ];
-    let mut out = String::from("<nav class=\"tabs\" aria-label=\"Dashboard navigation\">\n");
-    for (href, label) in links {
-        let cls = if active_path == href {
-            " class=\"active\" aria-current=\"page\""
-        } else {
-            ""
-        };
-        out.push_str(&format!(
-            "  <a href=\"{href}\"{cls}>{label}</a>\n",
-            href = html_escape(href),
-            label = html_escape(label),
-        ));
-    }
-    out.push_str("</nav>\n<form method=\"post\" action=\"/sign-out\"><button type=\"submit\">Sign out of local session</button></form>\n");
-    out
-}
-
-fn page_head(title: &str, active_path: &str, heading: &str, announcement: Option<&str>) -> String {
-    let mut html = String::with_capacity(2048);
-    html.push_str("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n");
-    html.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
-    html.push_str(&format!("<title>{}</title>\n<style>\n", html_escape(title)));
-    html.push_str(BASE_DASHBOARD_CSS);
-    html.push_str("</style>\n</head>\n<body>\n");
-    html.push_str("<a class=\"skip-link\" href=\"#main-content\">Skip to main content</a>\n");
-    html.push_str("<header role=\"banner\">\n");
-    html.push_str(&format!("<h1>{}</h1>\n", html_escape(heading)));
-    html.push_str(&render_nav(active_path));
-    if let Some(msg) = announcement {
-        html.push_str(&format!(
-            "<p role=\"status\" aria-live=\"polite\" class=\"pill-ok\">{}</p>\n",
-            html_escape(msg)
-        ));
-    } else {
-        html.push_str("<p role=\"status\" aria-live=\"polite\" class=\"muted\">Ready</p>\n");
-    }
-    html.push_str("</header>\n<main id=\"main-content\">\n");
-    html
-}
-
-fn page_tail() -> &'static str {
-    "</main>\n</body>\n</html>\n"
-}
+use crate::shell::{page_head, page_tail, query_value};
 
 pub fn render_search_html(
     query: &str,
@@ -131,7 +37,7 @@ pub fn render_search_html(
     let mut html = page_head(
         "CognitiveOS v3 — Universal Search",
         "/dashboard/search",
-        "Universal Scoped Search",
+        "Search",
         announcement,
     );
     html.push_str("<section aria-labelledby=\"search-heading\">\n<h2 id=\"search-heading\">Search Memory, Goals, Inbox, Artifacts &amp; Threads</h2>\n");
@@ -144,7 +50,7 @@ pub fn render_search_html(
         sc = html_escape(scope),
     ));
     html.push_str(&format!("<p>Results ({}):</p>\n", hits.len()));
-    html.push_str("<table aria-label=\"Search results\"><thead><tr><th>Kind</th><th>ID</th><th>Scope</th><th>Snippet</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Search results\"><thead><tr><th>Kind</th><th>ID</th><th>Scope</th><th>Snippet</th></tr></thead><tbody>\n");
     if hits.is_empty() {
         html.push_str("<tr><td colspan=\"4\">No matching scoped records found.</td></tr>\n");
     } else {
@@ -158,8 +64,8 @@ pub fn render_search_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
-    html.push_str(page_tail());
+    html.push_str("</tbody></table></div>\n</section>\n");
+    html.push_str(&page_tail("/dashboard/search"));
     html
 }
 
@@ -167,152 +73,169 @@ pub fn render_workspace_html(
     threads: &[ConversationThreadView],
     selected_thread_id: Option<&str>,
     messages: &[ConversationMessageView],
-    artifacts: &[WorkspaceArtifactView],
+    _artifacts: &[WorkspaceArtifactView],
     announcement: Option<&str>,
-    // Label of the explicitly configured isolated chat inference backend
-    // (e.g. `llama_http:ternary-bonsai-2-4b-ptq1_0`), or `None` when inference
-    // is disabled and no model reply can be generated (DOT-QA-005).
     chat_inference: Option<&str>,
 ) -> String {
-    let mut html = page_head(
-        "CognitiveOS v3 — Threads & Artifacts",
-        "/dashboard/workspace",
-        "Scoped Threads & Artifact Workspace",
-        announcement,
-    );
-
-    html.push_str("<section aria-labelledby=\"threads-heading\">\n<h2 id=\"threads-heading\">Conversation Threads</h2>\n");
-    html.push_str(
-        "<form class=\"stack\" method=\"post\" action=\"/dashboard/threads\" aria-label=\"Create conversation thread\">\
-         <input type=\"text\" name=\"thread_id\" placeholder=\"thread-id\" aria-label=\"Thread ID\" required>\
-         <input type=\"text\" name=\"scope\" value=\"personal\" aria-label=\"Thread scope\" required>\
-         <input type=\"text\" name=\"title\" placeholder=\"Thread title\" aria-label=\"Thread title\" required>\
-         <input type=\"text\" name=\"model_id\" value=\"bonsai-2.5-27b\" aria-label=\"Model ID\" required>\
-         <button type=\"submit\">Create Thread</button></form>\n",
-    );
-    html.push_str("<table aria-label=\"Conversation threads\"><thead><tr><th>Thread</th><th>Scope</th><th>Title</th><th>Model</th><th>Inspect</th></tr></thead><tbody>\n");
-    if threads.is_empty() {
-        html.push_str("<tr><td colspan=\"5\">No conversation threads yet.</td></tr>\n");
-    } else {
-        for t in threads {
-            html.push_str(&format!(
-                "<tr><td><code>{id}</code></td><td>{sc}</td><td>{ti}</td><td>{mo}</td>\
-                 <td><a href=\"/dashboard/workspace?thread_id={id}\">View Messages</a></td></tr>\n",
-                id = html_escape(&t.thread_id),
-                sc = html_escape(&t.scope),
-                ti = html_escape(&t.title),
-                mo = html_escape(&t.model_id),
-            ));
-        }
-    }
-    html.push_str("</tbody></table>\n");
-
-    if let Some(tid) = selected_thread_id {
-        html.push_str(&format!("<h3>Messages in {}</h3>\n", html_escape(tid)));
+    let path = "/dashboard/workspace";
+    let mut html = page_head("Assistant · CognitiveOS", path, "Assistant", announcement);
+    let selected = selected_thread_id.and_then(|id| threads.iter().find(|t| t.thread_id == id));
+    html.push_str("<div class=\"assistant-layout\"><div class=\"assistant-pane\">");
+    if let Some(thread) = selected {
+        let tid = html_escape(&thread.thread_id);
         html.push_str(&format!(
-            "<form class=\"stack\" method=\"post\" action=\"/dashboard/threads/message\" aria-label=\"Append thread message\">\
-             <input type=\"hidden\" name=\"thread_id\" value=\"{tid}\">\
-             <select name=\"role\" aria-label=\"Message role\">\
-               <option value=\"owner\">owner</option>\
-               <option value=\"assistant\">assistant</option>\
-               <option value=\"system\">system</option>\
-             </select>\
-             <input type=\"text\" name=\"content\" placeholder=\"Message content...\" aria-label=\"Message content\" required>\
-             <button type=\"submit\">Append Message</button></form>\n",
-            tid = html_escape(tid),
+            "<section aria-labelledby=\"threads-heading\"><h2 id=\"threads-heading\">{}</h2>\
+             <p class=\"meta\">{} conversation</p>",
+            html_escape(&thread.title), html_escape(&thread.scope),
         ));
-        // DOT-QA-005: a real Send action. It appends the owner message and asks the
-        // explicitly configured isolated inference backend for a reply; when no
-        // backend is configured it saves the message and says so honestly instead
-        // of fabricating a reply.
-        html.push_str(&format!(
-            "<form class=\"stack\" method=\"post\" action=\"/dashboard/threads/send\" aria-label=\"Send message and generate model reply\">\
-             <input type=\"hidden\" name=\"thread_id\" value=\"{tid}\">\
-             <input type=\"text\" name=\"content\" placeholder=\"Message the model...\" aria-label=\"Message to send to the model\" required>\
-             <button type=\"submit\">Send &amp; Generate Reply</button></form>\n",
-            tid = html_escape(tid),
-        ));
-        match chat_inference {
-            Some(label) => html.push_str(&format!(
-                "<p class=\"muted\">Model replies come from isolated loopback inference ({}) and are stored with that model as provenance.</p>\n",
-                html_escape(label)
-            )),
-            None => html.push_str(
-                "<p class=\"pill-warn\">Model reply unavailable: no isolated inference endpoint is configured for this controller. Send saves your message only; no reply is fabricated.</p>\n",
-            ),
-        }
-        html.push_str("<table aria-label=\"Thread messages\"><thead><tr><th>Role</th><th>Content</th><th>Model</th><th>Action</th></tr></thead><tbody>\n");
         if messages.is_empty() {
-            html.push_str("<tr><td colspan=\"4\">No messages in thread.</td></tr>\n");
+            html.push_str("<p class=\"empty\">Nothing in this conversation yet. Start with a question or a note.</p>");
         } else {
+            html.push_str("<ol class=\"thread-messages\" aria-label=\"Conversation messages\">");
             for m in messages {
-                let branch_form = format!(
-                    "<form class=\"inline\" method=\"post\" action=\"/dashboard/threads/branch\" aria-label=\"Branch thread from this message\">\
+                let (class, label) = match (m.role.as_str(), m.model_id.is_some()) {
+                    ("owner", _) => ("owner", "You"),
+                    ("assistant", true) => ("assistant", "Assistant"),
+                    ("assistant", false) => ("note", "Manual note"),
+                    _ => ("note", "System record"),
+                };
+                let model = m.model_id.as_deref().map(|v| format!("<span class=\"meta\">{}</span>", html_escape(v))).unwrap_or_default();
+                html.push_str(&format!(
+                    "<li class=\"thread-message {class}\"><article><div class=\"message-heading\"><strong>{label}</strong>{model}</div>\
+                     <p class=\"message-text\">{content}</p>\
+                     <details class=\"message-actions\"><summary>Message options</summary>\
+                     <form method=\"post\" action=\"/dashboard/threads/branch\" aria-label=\"Branch thread from this message\">\
                      <input type=\"hidden\" name=\"thread_id\" value=\"{tid}\">\
                      <input type=\"hidden\" name=\"message_id\" value=\"{mid}\">\
-                     <button type=\"submit\">Branch</button></form>",
-                    tid = html_escape(tid),
-                    mid = html_escape(&m.message_id),
-                );
+                     <button type=\"submit\">Branch from this message</button></form></details></article></li>",
+                    content = html_escape(&m.content), mid = html_escape(&m.message_id)
+                ));
+            }
+            html.push_str("</ol>");
+        }
+        let (action, button, help) = if let Some(model) = chat_inference {
+            ("/dashboard/threads/send", "Send", format!("Local model: {}", html_escape(model)))
+        } else {
+            ("/dashboard/threads/message", "Save note", "No model is configured. Notes are saved without an assistant reply.".into())
+        };
+        html.push_str(&format!(
+            "<form class=\"composer\" method=\"post\" action=\"{action}\" aria-label=\"Conversation composer\">\
+             <input type=\"hidden\" name=\"thread_id\" value=\"{tid}\">\
+             <input type=\"hidden\" name=\"role\" value=\"owner\">\
+             <label for=\"assistant-input\">Message</label>\
+             <textarea id=\"assistant-input\" name=\"content\" aria-describedby=\"composer-help\" placeholder=\"Write a message…\" required></textarea>\
+             <div class=\"composer-footer\"><span id=\"composer-help\" class=\"meta\">{help}</span>\
+             <button type=\"submit\" class=\"primary\">{button}</button></div></form>\
+             <p class=\"meta\"><a href=\"/dashboard?view=inbox\">Capture in Inbox</a> without a model.</p></section>"
+        ));
+    } else {
+        html.push_str("<section aria-labelledby=\"threads-heading\"><div class=\"empty\"><span class=\"eyebrow\">Conversations</span>\
+         <h2 id=\"threads-heading\">What would you like to work on?</h2>\
+         <p>Start a conversation to ask a question. To save something without a model, add it to Inbox.</p>\
+         <a class=\"button-link\" href=\"/dashboard?view=inbox\">Open Inbox</a></div>");
+        create_thread_form(&mut html);
+        html.push_str("</section>");
+    }
+    html.push_str("</div><aside class=\"thread-side\" aria-label=\"Conversation history\"><h2>Conversations</h2>");
+    if threads.is_empty() {
+        html.push_str("<p class=\"muted\">Your conversation history will appear here.</p>");
+    } else {
+        if selected.is_some() {
+            html.push_str("<details><summary>New conversation</summary>");
+            create_thread_form(&mut html);
+            html.push_str("</details>");
+        }
+        html.push_str("<ul>");
+        for thread in threads {
+            let current = if selected_thread_id == Some(thread.thread_id.as_str()) { " aria-current=\"page\"" } else { "" };
+            html.push_str(&format!(
+                "<li><a href=\"/dashboard/workspace?thread_id={}\"{}>{}</a></li>",
+                query_value(&thread.thread_id), current, html_escape(&thread.title)
+            ));
+        }
+        html.push_str("</ul>");
+    }
+    html.push_str("<p><a href=\"/dashboard/workspace?view=artifacts\">Open artifacts</a></p>\
+         <details class=\"advanced-nav\"><summary>Conversation settings</summary>\
+         <form class=\"create-thread\" method=\"post\" action=\"/dashboard/threads\" aria-label=\"Create scoped thread manually\">\
+         <label>Thread ID<input name=\"thread_id\" required></label>\
+         <label>Scope<input name=\"scope\" value=\"personal\" required></label>\
+         <label>Title<input name=\"title\" required></label>\
+         <label>Model ID<input name=\"model_id\" value=\"unconfigured\" required></label>\
+         <button type=\"submit\">Create scoped thread</button></form></details></aside></div>");
+    html.push_str(&page_tail(path));
+    html
+}
+
+fn create_thread_form(html: &mut String) {
+    html.push_str("<form class=\"create-thread\" method=\"post\" action=\"/dashboard/threads/new\" aria-label=\"New conversation\">\
+        <label>Conversation title<input name=\"title\" maxlength=\"120\" placeholder=\"For example, Weekly planning\" required></label>\
+        <button type=\"submit\" class=\"primary\">Start conversation</button></form>");
+}
+
+pub fn render_artifacts_html(artifacts: &[WorkspaceArtifactView], announcement: Option<&str>) -> String {
+    use cognitive_memory::workbook::{Workbook, WORKBOOK_MIME};
+    let path = "/dashboard/workspace?view=artifacts";
+    let mut html = page_head("Artifacts · CognitiveOS", path, "Artifacts", announcement);
+    html.push_str("<section aria-labelledby=\"artifacts-heading\"><h2 id=\"artifacts-heading\">Saved output</h2>\
+        <p class=\"muted\">Inspect drafts and download verified workbooks from completed tasks.</p><ul class=\"ledger-list\">");
+    if artifacts.is_empty() {
+        html.push_str("<li class=\"empty\">No saved artifacts yet. Draft an item below or open a task that produces a workbook.</li>");
+    }
+    for a in artifacts {
+        let id = html_escape(&a.artifact_id);
+        let sha = html_escape(&a.content_sha256);
+        html.push_str(&format!(
+            "<li class=\"ledger-row\"><div><h3>{}</h3><p class=\"meta\">{} · Version {} · {}</p></div>",
+            html_escape(&a.title), html_escape(&a.scope), a.version, html_escape(&a.status),
+        ));
+        if a.format == WORKBOOK_MIME && a.status == "verified" {
+            if let Ok(book) = serde_json::from_str::<Workbook>(&a.content) {
                 html.push_str(&format!(
-                    "<tr><td>{r}</td><td>{c}</td><td>{mo}</td><td>{act}</td></tr>\n",
-                    r = html_escape(&m.role),
-                    c = html_escape(&m.content),
-                    mo = html_escape(m.model_id.as_deref().unwrap_or("-")),
-                    act = branch_form,
+                    "<a class=\"button-link\" href=\"/dashboard/artifacts/download?id={}&amp;scope={}&amp;revision={}&amp;digest={}\">Download XLSX</a>\
+                     <details class=\"artifact-details\"><summary>Workbook details</summary>\
+                     <p class=\"meta\">{} bytes · {} independently checked cells</p>\
+                     <p class=\"meta\">Skill: {} · Verifier: {}</p><p class=\"meta\">Source SHA-256: <code>{}</code></p>\
+                     <p class=\"meta\">Workbook SHA-256: <code>{sha}</code></p></details>",
+                    query_value(&a.artifact_id), query_value(&a.scope), a.version, query_value(&a.content_sha256),
+                    book.byte_len, book.verified_cells, html_escape(&book.skill_version),
+                    html_escape(&book.verifier), html_escape(&book.source_sha256)
+                ));
+            } else {
+                html.push_str("<span class=\"pill-warn\">Workbook metadata unavailable</span>");
+            }
+        } else {
+            if a.status != "verified" && a.format != WORKBOOK_MIME {
+                html.push_str(&format!(
+                    "<form method=\"post\" action=\"/dashboard/artifacts/verify\">\
+                     <input type=\"hidden\" name=\"artifact_id\" value=\"{id}\">\
+                     <input type=\"hidden\" name=\"expected_sha256\" value=\"{sha}\">\
+                     <button type=\"submit\">Verify digest</button></form>",
+                ));
+            }
+            if a.format != WORKBOOK_MIME {
+                let preview: String = a.content.chars().take(8000).collect();
+                html.push_str(&format!(
+                    "<details class=\"artifact-details\"><summary>Preview &amp; provenance</summary>\
+                     <pre class=\"artifact-preview\">{}</pre><p class=\"meta\">SHA-256: <code>{sha}</code></p></details>",
+                    html_escape(&preview)
                 ));
             }
         }
-        html.push_str("</tbody></table>\n");
-        html.push_str("<p class=\"muted\">Assistant messages with a model ID are model-generated replies (provenance: that model). Rows with “-” were appended manually.</p>\n");
+        html.push_str("</li>");
     }
-    html.push_str("</section>\n");
-
-    html.push_str("<section aria-labelledby=\"artifacts-heading\">\n<h2 id=\"artifacts-heading\">Versioned Artifact Workspace</h2>\n");
-    html.push_str(
-        "<form method=\"post\" action=\"/dashboard/artifacts\" aria-label=\"Save workspace artifact\">\
-         <div class=\"stack\">\
-         <input type=\"text\" name=\"artifact_id\" placeholder=\"art-id\" aria-label=\"Artifact ID\" required>\
-         <input type=\"text\" name=\"scope\" value=\"personal\" aria-label=\"Artifact scope\" required>\
-         <input type=\"text\" name=\"title\" placeholder=\"Artifact title\" aria-label=\"Artifact title\" required>\
-         <input type=\"text\" name=\"format\" value=\"markdown\" aria-label=\"Artifact format\" required>\
-         </div>\
-         <textarea name=\"content\" placeholder=\"Artifact body...\" aria-label=\"Artifact content\" required></textarea>\
-         <p><button type=\"submit\">Save Draft Artifact</button></p></form>\n",
-    );
-    html.push_str("<table aria-label=\"Workspace artifacts\"><thead><tr><th>ID (v)</th><th>Scope</th><th>Title</th><th>Status</th><th>SHA-256</th><th>Action</th></tr></thead><tbody>\n");
-    if artifacts.is_empty() {
-        html.push_str("<tr><td colspan=\"6\">No workspace artifacts saved.</td></tr>\n");
-    } else {
-        for a in artifacts {
-            let verify_form = if a.status != "verified" {
-                format!(
-                    "<form class=\"inline\" method=\"post\" action=\"/dashboard/artifacts/verify\">\
-                     <input type=\"hidden\" name=\"artifact_id\" value=\"{id}\">\
-                     <input type=\"hidden\" name=\"expected_sha256\" value=\"{sha}\">\
-                     <button type=\"submit\">Verify SHA</button></form>",
-                    id = html_escape(&a.artifact_id),
-                    sha = html_escape(&a.content_sha256),
-                )
-            } else {
-                "<span class=\"badge-ok\">verified</span>".to_string()
-            };
-            html.push_str(&format!(
-                "<tr><td><code>{id}</code> (v{ver})</td><td>{sc}</td><td>{ti}</td><td>{st}</td><td><code>{short}</code></td><td>{act}</td></tr>\n",
-                id = html_escape(&a.artifact_id),
-                ver = a.version,
-                sc = html_escape(&a.scope),
-                ti = html_escape(&a.title),
-                st = html_escape(&a.status),
-                short = html_escape(&a.content_sha256[..16.min(a.content_sha256.len())]),
-                act = verify_form,
-            ));
-        }
-    }
-    html.push_str("</tbody></table>\n</section>\n");
-    html.push_str(page_tail());
+    html.push_str("</ul></section><section><h2>Save a text draft</h2>\
+        <form class=\"composer\" method=\"post\" action=\"/dashboard/artifacts\" aria-label=\"Save workspace artifact\">\
+        <div class=\"stack\"><label>Artifact ID <input name=\"artifact_id\" required></label>\
+        <label>Title <input name=\"title\" required></label>\
+        <label>Scope <input name=\"scope\" value=\"personal\" required></label></div>\
+        <input type=\"hidden\" name=\"format\" value=\"markdown\">\
+        <label for=\"artifact-content\">Draft content</label><textarea id=\"artifact-content\" name=\"content\" required></textarea>\
+        <button type=\"submit\" class=\"primary\">Save draft</button></form></section>");
+    html.push_str(&page_tail(path));
     html
 }
+
 
 pub fn render_connectors_html(
     compartments: &[CompartmentView],
@@ -346,7 +269,7 @@ pub fn render_connectors_html(
          <input type=\"text\" name=\"to_id\" placeholder=\"to_compartment_id\" aria-label=\"To Compartment ID\" required>\
          <button type=\"submit\">Grant Read Access</button></form>\n",
     );
-    html.push_str("<table aria-label=\"Compartments table\"><thead><tr><th>ID</th><th>Name</th><th>Kind</th><th>Scope</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Compartments table\"><thead><tr><th>ID</th><th>Name</th><th>Kind</th><th>Scope</th></tr></thead><tbody>\n");
     if compartments.is_empty() {
         html.push_str("<tr><td colspan=\"4\">No compartments configured.</td></tr>\n");
     } else {
@@ -360,7 +283,7 @@ pub fn render_connectors_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
+    html.push_str("</tbody></table></div>\n</section>\n");
 
     html.push_str("<section aria-labelledby=\"connectors-heading\">\n<h2 id=\"connectors-heading\">External Connectors (Opt-In, Disabled by Default)</h2>\n");
     html.push_str(
@@ -380,7 +303,7 @@ pub fn render_connectors_html(
          <input type=\"text\" name=\"scope\" value=\"research\" aria-label=\"Target Scope\" required>\
          <button type=\"submit\">Run Read-Only Sync</button></form>\n",
     );
-    html.push_str("<table aria-label=\"Connectors table\"><thead><tr><th>ID</th><th>Kind</th><th>Scopes</th><th>State</th><th>Last Health</th><th>Actions</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Connectors table\"><thead><tr><th>ID</th><th>Kind</th><th>Scopes</th><th>State</th><th>Last Health</th><th>Actions</th></tr></thead><tbody>\n");
     if connectors.is_empty() {
         html.push_str("<tr><td colspan=\"6\">No connectors installed.</td></tr>\n");
     } else {
@@ -425,10 +348,10 @@ pub fn render_connectors_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
+    html.push_str("</tbody></table></div>\n</section>\n");
 
     html.push_str("<section aria-labelledby=\"notif-heading\">\n<h2 id=\"notif-heading\">Recent Notifications</h2>\n");
-    html.push_str("<table aria-label=\"Notifications\"><thead><tr><th>ID</th><th>Scope</th><th>Title</th><th>Status</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Notifications\"><thead><tr><th>ID</th><th>Scope</th><th>Title</th><th>Status</th></tr></thead><tbody>\n");
     if notifications.is_empty() {
         html.push_str("<tr><td colspan=\"4\">No notifications logged.</td></tr>\n");
     } else {
@@ -443,8 +366,8 @@ pub fn render_connectors_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
-    html.push_str(page_tail());
+    html.push_str("</tbody></table></div>\n</section>\n");
+    html.push_str(&page_tail("/dashboard/connectors"));
     html
 }
 
@@ -473,7 +396,7 @@ pub fn render_workflows_html(
     );
 
     html.push_str("<h3>Saved Workflow Versions</h3>\n");
-    html.push_str("<table aria-label=\"Workflow versions\"><thead><tr><th>Workflow</th><th>Version</th><th>Status</th><th>Tested</th><th>Graph &amp; Actions</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Workflow versions\"><thead><tr><th>Workflow</th><th>Version</th><th>Status</th><th>Tested</th><th>Graph &amp; Actions</th></tr></thead><tbody>\n");
     if versions.is_empty() {
         html.push_str("<tr><td colspan=\"5\">No workflow versions saved.</td></tr>\n");
     } else {
@@ -513,10 +436,10 @@ pub fn render_workflows_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
+    html.push_str("</tbody></table></div>\n</section>\n");
 
     html.push_str("<section aria-labelledby=\"wf-runs-heading\">\n<h2 id=\"wf-runs-heading\">Workflow Runs</h2>\n");
-    html.push_str("<table aria-label=\"Workflow runs\"><thead><tr><th>Run ID</th><th>Workflow (v)</th><th>Trigger Event</th><th>Status</th><th>Reason</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Workflow runs\"><thead><tr><th>Run ID</th><th>Workflow (v)</th><th>Trigger Event</th><th>Status</th><th>Reason</th></tr></thead><tbody>\n");
     if runs.is_empty() {
         html.push_str("<tr><td colspan=\"5\">No workflow runs recorded.</td></tr>\n");
     } else {
@@ -532,8 +455,8 @@ pub fn render_workflows_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
-    html.push_str(page_tail());
+    html.push_str("</tbody></table></div>\n</section>\n");
+    html.push_str(&page_tail("/dashboard/workflows"));
     html
 }
 
@@ -624,7 +547,7 @@ pub fn render_projects_html(
         }
     }
 
-    html.push_str(page_tail());
+    html.push_str(&page_tail("/dashboard/projects"));
     html
 }
 
@@ -652,7 +575,7 @@ pub fn render_intelligence_html(
          <button type=\"submit\">Ingest Source</button></form>\n",
         sc = html_escape(scope),
     ));
-    html.push_str("<h3>Stored Sources</h3>\n<table aria-label=\"Research sources\"><thead><tr><th>ID</th><th>Rev</th><th>URL</th><th>Excerpt</th></tr></thead><tbody>\n");
+    html.push_str("<h3>Stored Sources</h3>\n<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Research sources\"><thead><tr><th>ID</th><th>Rev</th><th>URL</th><th>Excerpt</th></tr></thead><tbody>\n");
     if sources.is_empty() {
         html.push_str("<tr><td colspan=\"4\">No research sources ingested in scope.</td></tr>\n");
     } else {
@@ -666,7 +589,7 @@ pub fn render_intelligence_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n");
+    html.push_str("</tbody></table></div>\n");
     html.push_str(&format!(
         "<h3>Cited Synthesis ({} cited, {} unsupported)</h3>\n<ul>\n",
         report.cited_claims.len(),
@@ -693,7 +616,7 @@ pub fn render_intelligence_html(
          <button type=\"submit\">Record Decision</button></form>\n",
         sc = html_escape(scope),
     ));
-    html.push_str("<table aria-label=\"Decision journal\"><thead><tr><th>ID</th><th>Choice</th><th>Alternatives</th><th>Evidence</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Decision journal\"><thead><tr><th>ID</th><th>Choice</th><th>Alternatives</th><th>Evidence</th></tr></thead><tbody>\n");
     if decisions.is_empty() {
         html.push_str("<tr><td colspan=\"4\">No decisions logged in scope.</td></tr>\n");
     } else {
@@ -707,7 +630,7 @@ pub fn render_intelligence_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
+    html.push_str("</tbody></table></div>\n</section>\n");
 
     html.push_str("<section aria-labelledby=\"rev-heading\">\n<h2 id=\"rev-heading\">Source-Linked Period Review</h2>\n");
     html.push_str(&format!(
@@ -719,7 +642,7 @@ pub fn render_intelligence_html(
         oc = period_review.open_commitment_ids.len(),
     ));
     html.push_str("</section>\n");
-    html.push_str(page_tail());
+    html.push_str(&page_tail("/dashboard/intelligence"));
     html
 }
 
@@ -790,7 +713,7 @@ pub fn render_models_html(
     html.push_str("</section>\n");
 
     html.push_str("<section aria-labelledby=\"ml-evals\">\n<h2 id=\"ml-evals\">Benchmark Runs (evals/results)</h2>\n");
-    html.push_str("<table aria-label=\"Benchmark runs\"><thead><tr><th>Run ID</th><th>Model</th><th>Runtime</th><th>Suite</th><th>Pass</th><th>Decode tok/s</th><th>Peak VRAM</th><th>OOM</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Benchmark runs\"><thead><tr><th>Run ID</th><th>Model</th><th>Runtime</th><th>Suite</th><th>Pass</th><th>Decode tok/s</th><th>Peak VRAM</th><th>OOM</th></tr></thead><tbody>\n");
     if evals.is_empty() {
         html.push_str("<tr><td colspan=\"8\">No benchmark JSONL records loaded yet. Run <code>just eval</code> to populate <code>evals/results/baseline-2026-12-09.jsonl</code>.</td></tr>\n");
     } else {
@@ -822,10 +745,10 @@ pub fn render_models_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
+    html.push_str("</tbody></table></div>\n</section>\n");
 
     html.push_str("<section aria-labelledby=\"ml-lock\">\n<h2 id=\"ml-lock\">Locked Model Inventory (models.lock)</h2>\n");
-    html.push_str("<table aria-label=\"Locked models\"><thead><tr><th>ID</th><th>Tier</th><th>Target Node</th><th>Format</th><th>Size (MiB)</th><th>Ctx</th><th>Status</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Locked models\"><thead><tr><th>ID</th><th>Tier</th><th>Target Node</th><th>Format</th><th>Size (MiB)</th><th>Ctx</th><th>Status</th></tr></thead><tbody>\n");
     if models.is_empty() {
         html.push_str("<tr><td colspan=\"7\">No <code>models.lock</code> entries found in working directory.</td></tr>\n");
     } else {
@@ -850,8 +773,8 @@ pub fn render_models_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
-    html.push_str(page_tail());
+    html.push_str("</tbody></table></div>\n</section>\n");
+    html.push_str(&page_tail("/dashboard/models"));
     html
 }
 
@@ -899,7 +822,7 @@ pub fn render_observatory_html(
     html.push_str("</section>\n");
 
     html.push_str("<section aria-labelledby=\"obs-nodes\">\n<h2 id=\"obs-nodes\">Cluster Nodes</h2>\n");
-    html.push_str("<table aria-label=\"Cluster node health\"><thead><tr><th>Node</th><th>Role</th><th>Reachable</th><th>Protocol</th><th>Free Storage (B)</th><th>Sampled At</th><th>Status</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Cluster node health\"><thead><tr><th>Node</th><th>Role</th><th>Reachable</th><th>Protocol</th><th>Free Storage (B)</th><th>Sampled At</th><th>Status</th></tr></thead><tbody>\n");
     if health.nodes.is_empty() {
         html.push_str("<tr><td colspan=\"7\">No nodes registered yet.</td></tr>\n");
     } else {
@@ -926,10 +849,10 @@ pub fn render_observatory_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
+    html.push_str("</tbody></table></div>\n</section>\n");
 
     html.push_str("<section aria-labelledby=\"obs-soak\">\n<h2 id=\"obs-soak\">Raspberry Pi 24-Hour Soak Tail (var/pi-soak.jsonl)</h2>\n");
-    html.push_str("<table aria-label=\"Recent Pi soak samples\"><thead><tr><th>Timestamp (UTC)</th><th>Controller</th><th>Avail RAM (MiB)</th><th>Throttled</th><th>Temp (C)</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Recent Pi soak samples\"><thead><tr><th>Timestamp (UTC)</th><th>Controller</th><th>Avail RAM (MiB)</th><th>Throttled</th><th>Temp (C)</th></tr></thead><tbody>\n");
     if soak_samples.is_empty() {
         html.push_str("<tr><td colspan=\"5\">No local <code>var/pi-soak.jsonl</code> samples present in this deployment directory.</td></tr>\n");
     } else {
@@ -949,8 +872,8 @@ pub fn render_observatory_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
-    html.push_str(page_tail());
+    html.push_str("</tbody></table></div>\n</section>\n");
+    html.push_str(&page_tail("/dashboard/observatory"));
     html
 }
 
@@ -1018,7 +941,7 @@ pub fn render_evolution_html(
     html.push_str("</section>\n");
 
     html.push_str("<section aria-labelledby=\"evo-props\">\n<h2 id=\"evo-props\">Learning Proposals (Owner Review Required)</h2>\n");
-    html.push_str("<table aria-label=\"Learning proposals\"><thead><tr><th>Proposal</th><th>Scope</th><th>Claim</th><th>Citations</th><th>Status</th><th>Actions</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Learning proposals\"><thead><tr><th>Proposal</th><th>Scope</th><th>Claim</th><th>Citations</th><th>Status</th><th>Actions</th></tr></thead><tbody>\n");
     if proposals.is_empty() {
         html.push_str("<tr><td colspan=\"6\">No learning proposals generated yet.</td></tr>\n");
     } else {
@@ -1057,7 +980,7 @@ pub fn render_evolution_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
+    html.push_str("</tbody></table></div>\n</section>\n");
 
     html.push_str("<section aria-labelledby=\"evo-dreams\">\n<h2 id=\"evo-dreams\">Dream Journal</h2>\n");
     // DOT-QA-004: while experiments (or the whole system) are paused, dream actions
@@ -1084,7 +1007,7 @@ pub fn render_evolution_html(
          <button type=\"submit\"{dis}>Run Compaction (DRM-11)</button></form>\n",
         dis = disabled_attr,
     ));
-    html.push_str("<table aria-label=\"Dream runs\"><thead><tr><th>Run ID</th><th>Kind</th><th>Scope</th><th>Status</th><th>Tokens</th><th>Summary</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Dream runs\"><thead><tr><th>Run ID</th><th>Kind</th><th>Scope</th><th>Status</th><th>Tokens</th><th>Summary</th></tr></thead><tbody>\n");
     if dreams.is_empty() {
         html.push_str("<tr><td colspan=\"6\">No dream cycles executed yet.</td></tr>\n");
     } else {
@@ -1101,13 +1024,13 @@ pub fn render_evolution_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
+    html.push_str("</tbody></table></div>\n</section>\n");
 
     html.push_str(&format!(
         "<section aria-labelledby=\"evo-eps\">\n<h2 id=\"evo-eps\">Experience Reservoir ({} Active)</h2>\n",
         episodes.len()
     ));
-    html.push_str("<table aria-label=\"Experience episodes\"><thead><tr><th>Episode</th><th>Scope</th><th>Outcome</th><th>Summary</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Experience episodes\"><thead><tr><th>Episode</th><th>Scope</th><th>Outcome</th><th>Summary</th></tr></thead><tbody>\n");
     if episodes.is_empty() {
         html.push_str("<tr><td colspan=\"4\">No experience episodes captured yet.</td></tr>\n");
     } else {
@@ -1121,13 +1044,13 @@ pub fn render_evolution_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
+    html.push_str("</tbody></table></div>\n</section>\n");
 
     html.push_str(&format!(
         "<section aria-labelledby=\"evo-cands\">\n<h2 id=\"evo-cands\">Prompt &amp; Skill Candidates ({})</h2>\n",
         candidates.len()
     ));
-    html.push_str("<table aria-label=\"Prompt and skill candidates\"><thead><tr><th>Candidate</th><th>Kind</th><th>Scope / Name</th><th>Version</th><th>Digest</th><th>Status</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Prompt and skill candidates\"><thead><tr><th>Candidate</th><th>Kind</th><th>Scope / Name</th><th>Version</th><th>Digest</th><th>Status</th></tr></thead><tbody>\n");
     if candidates.is_empty() {
         html.push_str("<tr><td colspan=\"6\">No versioned prompt or skill candidates registered yet.</td></tr>\n");
     } else {
@@ -1144,13 +1067,13 @@ pub fn render_evolution_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
+    html.push_str("</tbody></table></div>\n</section>\n");
 
     html.push_str(&format!(
         "<section aria-labelledby=\"evo-faults\">\n<h2 id=\"evo-faults\">Runtime Fault Clusters ({})</h2>\n",
         faults.len()
     ));
-    html.push_str("<table aria-label=\"Runtime fault clusters\"><thead><tr><th>Signature</th><th>Component</th><th>Error Class</th><th>Count</th><th>Recommended Action</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Runtime fault clusters\"><thead><tr><th>Signature</th><th>Component</th><th>Error Class</th><th>Count</th><th>Recommended Action</th></tr></thead><tbody>\n");
     if faults.is_empty() {
         html.push_str("<tr><td colspan=\"5\">No runtime fault clusters observed.</td></tr>\n");
     } else {
@@ -1165,7 +1088,7 @@ pub fn render_evolution_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
+    html.push_str("</tbody></table></div>\n</section>\n");
 
     let brier_str = metacognition
         .audit
@@ -1194,7 +1117,7 @@ pub fn render_evolution_html(
     ));
     html.push_str("</div>\n");
 
-    html.push_str("<table aria-label=\"Evaluated cognitive strategies\"><thead><tr><th>Strategy</th><th>Category</th><th>Baseline vs Candidate Acc</th><th>Tokens (Base vs Cand)</th><th>Verdict</th><th>Status</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Evaluated cognitive strategies\"><thead><tr><th>Strategy</th><th>Category</th><th>Baseline vs Candidate Acc</th><th>Tokens (Base vs Cand)</th><th>Verdict</th><th>Status</th></tr></thead><tbody>\n");
     if metacognition.strategy_evals.is_empty() {
         html.push_str("<tr><td colspan=\"6\">No cognitive strategies independently evaluated yet.</td></tr>\n");
     } else {
@@ -1213,9 +1136,9 @@ pub fn render_evolution_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n");
+    html.push_str("</tbody></table></div>\n");
 
-    html.push_str("<table aria-label=\"Recent metacognitive outcomes\"><thead><tr><th>Task</th><th>Model</th><th>Strategy</th><th>Conf</th><th>Verified</th><th>Tokens</th><th>Revision</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Recent metacognitive outcomes\"><thead><tr><th>Task</th><th>Model</th><th>Strategy</th><th>Conf</th><th>Verified</th><th>Tokens</th><th>Revision</th></tr></thead><tbody>\n");
     if metacognition.recent_records.is_empty() {
         html.push_str("<tr><td colspan=\"7\">No metacognitive execution records persisted yet.</td></tr>\n");
     } else {
@@ -1232,7 +1155,7 @@ pub fn render_evolution_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
+    html.push_str("</tbody></table></div>\n</section>\n");
 
     html.push_str("<section aria-labelledby=\"evo-wm\">\n<h2 id=\"evo-wm\">Dynamic World Model &amp; Causal Hypotheses</h2>\n");
     html.push_str("<div class=\"kpi-grid\">\n");
@@ -1249,7 +1172,7 @@ pub fn render_evolution_html(
     ));
     html.push_str("</div>\n");
 
-    html.push_str("<table aria-label=\"World model observations\"><thead><tr><th>Entity</th><th>Attribute</th><th>Value</th><th>State</th><th>Source</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"World model observations\"><thead><tr><th>Entity</th><th>Attribute</th><th>Value</th><th>State</th><th>Source</th></tr></thead><tbody>\n");
     if world_model.recent_observations.is_empty() {
         html.push_str("<tr><td colspan=\"5\">No temporal world-model observations recorded yet.</td></tr>\n");
     } else {
@@ -1265,9 +1188,9 @@ pub fn render_evolution_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n");
+    html.push_str("</tbody></table></div>\n");
 
-    html.push_str("<table aria-label=\"Causal hypotheses\"><thead><tr><th>Cause</th><th>Effect</th><th>Strength</th><th>Status</th><th>Intervention</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Causal hypotheses\"><thead><tr><th>Cause</th><th>Effect</th><th>Strength</th><th>Status</th><th>Intervention</th></tr></thead><tbody>\n");
     if world_model.causal_hypotheses.is_empty() {
         html.push_str("<tr><td colspan=\"5\">No causal hypotheses recorded yet.</td></tr>\n");
     } else {
@@ -1282,7 +1205,7 @@ pub fn render_evolution_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
+    html.push_str("</tbody></table></div>\n</section>\n");
 
     html.push_str("<section aria-labelledby=\"evo-obsidian\">\n<h2 id=\"evo-obsidian\">Obsidian Knowledge Bridge (Optional, SQLite-Authoritative)</h2>\n");
     html.push_str("<div class=\"kpi-grid\">\n");
@@ -1306,7 +1229,7 @@ pub fn render_evolution_html(
     html.push_str("<p class=\"muted\">Autonomous capability-gap detection checks active skills, builtin tools, classical models, GOAP actions, and symbolic predicates before allowing bounded allowlisted HTTP/API research. Missing permissions are classified as <code>authorization</code> gaps and denied from research; quarantined candidates never execute automatically and require independent verification plus exact SHA-256 digest authorization before activation.</p>\n");
     html.push_str("</section>\n");
 
-    html.push_str(page_tail());
+    html.push_str(&page_tail("/dashboard/evolution"));
     html
 }
 /// Owner-facing memory inspection, correction and deletion (`UI-10`, DOT-QA-006).
@@ -1361,7 +1284,7 @@ pub fn render_memory_html(
         if ans.truncated {
             html.push_str("<p class=\"pill-warn\">Source list truncated at 64 records.</p>\n");
         }
-        html.push_str("<table aria-label=\"Source records\"><thead><tr><th>Statement</th><th>Record ID</th><th>Source Ref</th><th>Source Kind</th><th>Correct This Source</th></tr></thead><tbody>\n");
+        html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Source records\"><thead><tr><th>Statement</th><th>Record ID</th><th>Source Ref</th><th>Source Kind</th><th>Correct This Source</th></tr></thead><tbody>\n");
         if ans.claims.is_empty() {
             html.push_str("<tr><td colspan=\"5\">No source records.</td></tr>\n");
         } else {
@@ -1388,7 +1311,7 @@ pub fn render_memory_html(
                 }
             }
         }
-        html.push_str("</tbody></table>\n");
+        html.push_str("</tbody></table></div>\n");
     }
     html.push_str("</section>\n");
 
@@ -1421,7 +1344,7 @@ pub fn render_memory_html(
         q = html_escape(search_query),
         ss = html_escape(search_scope),
     ));
-    html.push_str("<table aria-label=\"Memory search results\"><thead><tr><th>Record ID</th><th>Statement</th><th>Source Kind</th><th>Source Ref</th><th>Sensitivity</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Memory search results\"><thead><tr><th>Record ID</th><th>Statement</th><th>Source Kind</th><th>Source Ref</th><th>Sensitivity</th></tr></thead><tbody>\n");
     if search_query.trim().is_empty() {
         html.push_str("<tr><td colspan=\"5\">Enter a keyword to search memory records.</td></tr>\n");
     } else if search_results.is_empty() {
@@ -1438,8 +1361,8 @@ pub fn render_memory_html(
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
+    html.push_str("</tbody></table></div>\n</section>\n");
 
-    html.push_str(page_tail());
+    html.push_str(&page_tail("/dashboard/memory"));
     html
 }

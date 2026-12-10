@@ -3,9 +3,11 @@
 //! Zero Node.js or external CDN dependencies; works offline and with inference disabled.
 //! Escapes all user/model/external text strictly to prevent XSS.
 
+mod shell;
 pub mod views;
+pub use shell::render_sign_in_html;
 pub use views::{
-    render_connectors_html, render_evolution_html, render_intelligence_html, render_memory_html,
+    render_artifacts_html, render_connectors_html, render_evolution_html, render_intelligence_html, render_memory_html,
     render_models_html, render_observatory_html, render_projects_html, render_search_html,
     render_workflows_html, render_workspace_html, EvalRecordSummary, ModelLabEntry,
     SoakSampleSummary,
@@ -43,45 +45,48 @@ pub struct DashboardModel<'a> {
     pub focus_row_id: Option<&'a str>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DashboardSurface { Overview, Today, Inbox, Review, Career, Health }
+
+impl DashboardSurface {
+    pub fn from_query(query: Option<&str>) -> Self {
+        match query {
+            Some("today") => Self::Today,
+            Some("inbox") => Self::Inbox,
+            Some("review") => Self::Review,
+            Some("career") => Self::Career,
+            Some("health") => Self::Health,
+            _ => Self::Overview,
+        }
+    }
+    fn name(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Overview => ("/dashboard", "Overview"),
+            Self::Today => ("/dashboard?view=today", "Today"),
+            Self::Inbox => ("/dashboard?view=inbox", "Inbox"),
+            Self::Review => ("/dashboard?view=review", "Needs review"),
+            Self::Career => ("/dashboard?view=career", "Career"),
+            Self::Health => ("/dashboard?view=health", "System health"),
+        }
+    }
+}
+
 pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
-    let mut html = String::with_capacity(12_288);
-    html.push_str("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n");
-    html.push_str("<meta charset=\"utf-8\">\n");
-    html.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
-    html.push_str("<title>CognitiveOS v3 — Local Operator Dashboard</title>\n");
-    html.push_str("<style>\n");
-    html.push_str(views::BASE_DASHBOARD_CSS);
-    html.push_str("</style>\n</head>\n<body>\n");
-    html.push_str("<a class=\"skip-link\" href=\"#main-content\">Skip to main content</a>\n");
+    render_dashboard_surface(model, DashboardSurface::Overview, "America/Chicago")
+}
 
-    // Live accessible status region (§16.3: announce changed status in text)
-    html.push_str("<header role=\"banner\">\n");
-    html.push_str("<h1>CognitiveOS v3 — Sovereign Local Controller</h1>\n");
-    html.push_str(&views::render_nav("/dashboard"));
-    let pause_banner = if model.health.global_pause_active {
-        format!(
-            "<span class=\"badge-warn\">GLOBAL PAUSE ACTIVE ({})</span>",
-            html_escape(
-                model
-                    .health
-                    .global_pause_reason
-                    .as_deref()
-                    .unwrap_or("paused")
-            )
-        )
-    } else {
-        "<span class=\"badge-ok\">ACTIVE (System 0 Policy Enforced)</span>".to_string()
-    };
-    html.push_str(&format!(
-        "<p role=\"status\" aria-live=\"polite\" id=\"operator-status-banner\">Status: {} {}",
-        pause_banner,
-        model
-            .status_announcement
-            .map(|msg| format!("— {}", html_escape(msg)))
-            .unwrap_or_default()
-    ));
-    html.push_str("</p>\n</header>\n<main id=\"main-content\">\n");
+pub fn render_dashboard_surface(model: &DashboardModel<'_>, surface: DashboardSurface, tz: &str) -> String {
+    let (active, heading) = surface.name();
+    let mut html = shell::page_head(&format!("{heading} · CognitiveOS"), active, heading, model.status_announcement);
+    if model.health.global_pause_active {
+        html.push_str(&format!(
+            "<p role=\"status\" class=\"notice warning\" id=\"operator-status-banner\">Global pause is active. {}</p>",
+            html_escape(model.health.global_pause_reason.as_deref().unwrap_or(""))
+        ));
+    }
+    let tz = html_escape(tz);
 
+    if matches!(surface, DashboardSurface::Overview | DashboardSurface::Today) {
     // 1. Today View & Daily Briefing (§16.2)
     html.push_str("<section aria-labelledby=\"heading-today\">\n");
     html.push_str(&format!(
@@ -89,7 +94,7 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
         html_escape(&model.today.owner_local_date),
         html_escape(&model.today.daily_briefing_text)
     ));
-    html.push_str("<table aria-label=\"Scheduled items due today\"><thead><tr><th>Due</th><th>Type</th><th>Title</th><th>Why Shown</th><th>Next Action</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Scheduled items due today\"><thead><tr><th>Due</th><th>Type</th><th>Title</th><th>Why Shown</th><th>Next Action</th></tr></thead><tbody>\n");
     if model.today.scheduled_items.is_empty() {
         html.push_str("<tr><td colspan=\"5\">No scheduled items due.</td></tr>\n");
     } else {
@@ -110,13 +115,14 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
                 format!(
                     "<form class=\"inline\" method=\"post\" action=\"/dashboard/commitments/complete\">\
                      <input type=\"hidden\" name=\"commitment_id\" value=\"{id}\">\
+                     <input type=\"hidden\" name=\"tz\" value=\"{tz}\">\
                      <input type=\"text\" name=\"outcome_note\" placeholder=\"Outcome note (optional)\" aria-label=\"Outcome note for {id}\">\
                      <button type=\"submit\" aria-label=\"Complete commitment {id}: {title}\">Complete</button></form>",
                     id = html_escape(&item.item_id),
                     title = html_escape(&item.title),
                 )
             } else if item.next_action == "open_needs_review" {
-                "<a href=\"#heading-review\">Open in Needs Review</a>".to_string()
+                "<a href=\"/dashboard?view=review#heading-review\">Open in Needs Review</a>".to_string()
             } else {
                 html_escape(&item.next_action)
             };
@@ -131,10 +137,10 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
             ));
         }
     }
-    html.push_str("</tbody></table>\n");
+    html.push_str("</tbody></table></div>\n");
 
     if !model.today.undated_items.is_empty() {
-        html.push_str("<h3>Items Without Deadline</h3>\n<table aria-label=\"Items without deadline\"><thead><tr><th>ID</th><th>Type</th><th>Title</th><th>Reason</th><th>Next Action</th></tr></thead><tbody>\n");
+        html.push_str("<h3>Items Without Deadline</h3>\n<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Items without deadline\"><thead><tr><th>ID</th><th>Type</th><th>Title</th><th>Reason</th><th>Next Action</th></tr></thead><tbody>\n");
         for item in &model.today.undated_items {
             let title_cell = match &item.origin_inbox_id {
                 Some(origin) => format!(
@@ -150,13 +156,14 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
                 format!(
                     "<form class=\"inline\" method=\"post\" action=\"/dashboard/commitments/complete\">\
                      <input type=\"hidden\" name=\"commitment_id\" value=\"{id}\">\
+                     <input type=\"hidden\" name=\"tz\" value=\"{tz}\">\
                      <input type=\"text\" name=\"outcome_note\" placeholder=\"Outcome note (optional)\" aria-label=\"Outcome note for {id}\">\
                      <button type=\"submit\" aria-label=\"Complete commitment {id}: {title}\">Complete</button></form>",
                     id = html_escape(&item.item_id),
                     title = html_escape(&item.title),
                 )
             } else if item.next_action == "open_needs_review" {
-                "<a href=\"#heading-review\">Open in Needs Review</a>".to_string()
+                "<a href=\"/dashboard?view=review#heading-review\">Open in Needs Review</a>".to_string()
             } else {
                 html_escape(&item.next_action)
             };
@@ -169,17 +176,20 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
                 act = action_cell,
             ));
         }
-        html.push_str("</tbody></table>\n");
+        html.push_str("</tbody></table></div>\n");
     }
     html.push_str("</section>\n");
 
+    }
+
+    if matches!(surface, DashboardSurface::Overview | DashboardSurface::Review) {
     // 2. Needs Review Queue (§16.3) with interactive forms
     html.push_str("<section aria-labelledby=\"heading-review\">\n");
     html.push_str(&format!(
         "<h2 id=\"heading-review\">Needs Review ({})</h2>\n",
         model.review.items.len()
     ));
-    html.push_str("<table aria-label=\"Items needing owner review\"><thead><tr><th>Item</th><th>Category</th><th>Goal / Source</th><th>Details</th><th>Destination</th><th>Actions</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Items needing owner review\"><thead><tr><th>Item</th><th>Category</th><th>Goal / Source</th><th>Details</th><th>Destination</th><th>Actions</th></tr></thead><tbody>\n");
     if model.review.items.is_empty() {
         html.push_str("<tr><td colspan=\"6\">No items awaiting owner review.</td></tr>\n");
     } else {
@@ -263,8 +273,11 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
+    html.push_str("</tbody></table></div>\n</section>\n");
 
+    }
+
+    if matches!(surface, DashboardSurface::Overview | DashboardSurface::Career) {
     // 3. Career Applications, Mock ATS Drafts & Interview Follow-up (§12, §16.4)
     html.push_str("<section aria-labelledby=\"heading-career\">\n");
     html.push_str(&format!(
@@ -272,7 +285,7 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
         model.career_snapshots.len(),
         model.mock_applications.len()
     ));
-    html.push_str("<table aria-label=\"Prepared career snapshots\"><thead><tr><th>Snapshot</th><th>Role / Company</th><th>Platform</th><th>Résumé SHA-256</th><th>Schedule Follow-up (§16.4)</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Prepared career snapshots\"><thead><tr><th>Snapshot</th><th>Role / Company</th><th>Platform</th><th>Résumé SHA-256</th><th>Schedule Follow-up (§16.4)</th></tr></thead><tbody>\n");
     if model.career_snapshots.is_empty() {
         html.push_str("<tr><td colspan=\"5\">No saved career application snapshots.</td></tr>\n");
     } else {
@@ -293,10 +306,10 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
             ));
         }
     }
-    html.push_str("</tbody></table>\n");
+    html.push_str("</tbody></table></div>\n");
 
     if !model.mock_applications.is_empty() {
-        html.push_str("<h3>Mock ATS Application Drafts</h3>\n<table aria-label=\"Mock ATS drafts\"><thead><tr><th>Draft</th><th>State</th><th>Preview SHA-256</th><th>Receipt</th><th>Actions</th></tr></thead><tbody>\n");
+        html.push_str("<h3>Mock ATS Application Drafts</h3>\n<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Mock ATS drafts\"><thead><tr><th>Draft</th><th>State</th><th>Preview SHA-256</th><th>Receipt</th><th>Actions</th></tr></thead><tbody>\n");
         for m in model.mock_applications {
             let d = &m.draft;
             let state_str = match d.state {
@@ -360,22 +373,28 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
                 act = act,
             ));
         }
-        html.push_str("</tbody></table>\n");
+        html.push_str("</tbody></table></div>\n");
     }
     html.push_str("</section>\n");
 
+    }
+
+    if matches!(surface, DashboardSurface::Overview | DashboardSurface::Inbox) {
     // 4. Offline Inbox (§16.1)
     html.push_str("<section aria-labelledby=\"heading-inbox\">\n");
     html.push_str(&format!(
         "<h2 id=\"heading-inbox\">Inbox ({})</h2>\n",
         model.inbox.len()
     ));
-    html.push_str(
-        "<form method=\"post\" action=\"/dashboard/inbox/capture\" aria-label=\"Capture inbox item\">\
-         <input type=\"text\" name=\"raw_text\" placeholder=\"Capture note or follow-up...\" aria-label=\"Inbox capture text\" required>\
-         <button type=\"submit\">Capture</button></form>\n",
-    );
-    html.push_str("<table aria-label=\"Captured inbox items\"><thead><tr><th>ID</th><th>Status</th><th>Captured Text</th><th>Proposed Date</th><th>Linked Commitment</th><th>Actions</th></tr></thead><tbody>\n");
+    html.push_str(&format!(
+        "<p class=\"muted\">Save a note, link, or follow-up without using a model.</p>\
+         <form class=\"composer\" method=\"post\" action=\"/dashboard/inbox/capture\" aria-label=\"Capture inbox item\">\
+         <input type=\"hidden\" name=\"tz\" value=\"{tz}\">\
+         <label for=\"inbox-text\">Quick capture</label>\
+         <textarea id=\"inbox-text\" name=\"raw_text\" placeholder=\"What should you remember?\" aria-label=\"Inbox capture text\" required></textarea>\
+         <div class=\"composer-footer\"><span class=\"meta\">Saved to your personal Inbox</span><button class=\"primary\" type=\"submit\">Capture</button></div></form>",
+    ));
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Captured inbox items\"><thead><tr><th>ID</th><th>Status</th><th>Captured Text</th><th>Proposed Date</th><th>Linked Commitment</th><th>Actions</th></tr></thead><tbody>\n");
     if model.inbox.is_empty() {
         html.push_str("<tr><td colspan=\"6\">Inbox is empty.</td></tr>\n");
     } else {
@@ -389,21 +408,22 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
             // a linked commitment is a link to its Today row (the underlying record).
             let linked_cell = match &item.linked_commitment_id {
                 Some(cid) => format!(
-                    "<a href=\"#today-row-{c}\">{c}</a>",
+                    "<a href=\"/dashboard?view=today#today-row-{c}\">{c}</a>",
                     c = html_escape(cid)
                 ),
                 None => "-".to_string(),
             };
             let action_cell = if item.status == "open" && item.linked_commitment_id.is_none() {
                 format!(
-                    "<form class=\"inline\" method=\"post\" action=\"/dashboard/inbox/confirm\">\
+                    "<details><summary>Plan a commitment</summary><form class=\"inline\" method=\"post\" action=\"/dashboard/inbox/confirm\">\
                      <input type=\"hidden\" name=\"inbox_id\" value=\"{id}\">\
                      <input type=\"hidden\" name=\"title\" value=\"{title}\">\
-                     <input type=\"hidden\" name=\"due_local_date\" value=\"{due}\">\
-                     <button type=\"submit\" aria-label=\"Confirm inbox item {id} as commitment\">Confirm</button></form>",
+                     <input type=\"hidden\" name=\"tz\" value=\"{tz}\">\
+                     <label>Due date <input type=\"date\" name=\"due_local_date\" required></label>\
+                     <button type=\"submit\" aria-label=\"Confirm inbox item {id} as commitment\">Confirm commitment</button></form></details>",
                     id = html_escape(&item.inbox_id),
                     title = html_escape(&item.proposed_title),
-                    due = html_escape(item.proposed_local_date.as_deref().unwrap_or("")),
+                    tz = tz,
                 )
             } else {
                 html_escape(&item.status)
@@ -419,8 +439,11 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
+    html.push_str("</tbody></table></div>\n</section>\n");
 
+    }
+
+    if matches!(surface, DashboardSurface::Overview | DashboardSurface::Health) {
     // 5. Node & Storage Health Snapshot (§10.1)
     html.push_str("<section aria-labelledby=\"heading-health\">\n");
     html.push_str("<h2 id=\"heading-health\">System & Node Health</h2>\n");
@@ -460,7 +483,7 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
             .map(|v| v.to_string())
             .unwrap_or_else(|| "none".into()),
     ));
-    html.push_str("<table aria-label=\"Node health table\"><thead><tr><th>Node</th><th>Role</th><th>Reachable</th><th>Protocol</th><th>Free Storage (B)</th><th>Sampled At (ms)</th><th>Suspension / Compatibility</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Node health table\"><thead><tr><th>Node</th><th>Role</th><th>Reachable</th><th>Protocol</th><th>Free Storage (B)</th><th>Sampled At (ms)</th><th>Suspension / Compatibility</th></tr></thead><tbody>\n");
     for n in &model.health.nodes {
         let note = n
             .compatibility_reason
@@ -480,15 +503,9 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
             note = html_escape(note),
         ));
     }
-    html.push_str("</tbody></table>\n</section>\n</main>\n");
-
-    if let Some(focus_id) = model.focus_row_id {
-        html.push_str(&format!(
-            "<script>document.getElementById('{}')?.focus();</script>\n",
-            html_escape(focus_id)
-        ));
+    html.push_str("</tbody></table></div>\n</section>\n");
     }
-    html.push_str("</body>\n</html>\n");
+    html.push_str(&shell::page_tail(active));
     html
 }
 
@@ -536,29 +553,20 @@ pub fn render_workflow_graph_html(
 /// Responsive mobile companion HTML view (`UI-08`, `UI-11`) with quick Inbox capture and
 /// explicit online approval revalidation notice.
 pub fn render_mobile_companion_html(model: &DashboardModel<'_>) -> String {
-    format!(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-         <title>CognitiveOS Mobile Companion</title>\n<style>\n{css}</style>\n</head>\n<body>\n\
-         <a class=\"skip-link\" href=\"#main-content\">Skip to main content</a>\n\
-         <header role=\"banner\">\n<h1>CognitiveOS Mobile Companion</h1>\n{nav}</header>\n\
-         <main id=\"main-content\" aria-label=\"Mobile Companion\">\n\
-         <section aria-labelledby=\"mobile-status\">\n<h2 id=\"mobile-status\">Quick Capture &amp; Status</h2>\n\
-         <p role=\"status\" class=\"pill-info\">Approvals and sensitive side effects require live online controller revalidation.</p>\n\
-         <div class=\"kpi-grid\">\
-         <div class=\"kpi-card\"><div class=\"kpi-label\">Today</div><div class=\"kpi-val\">{today}</div></div>\
-         <div class=\"kpi-card\"><div class=\"kpi-label\">Needs Review</div><div class=\"kpi-val\">{rev}</div></div>\
-         <div class=\"kpi-card\"><div class=\"kpi-label\">Inbox</div><div class=\"kpi-val\">{inb}</div></div>\
-         </div>\n\
-         <form class=\"stack\" method=\"post\" action=\"/dashboard/inbox/capture\">\n\
-         <label for=\"mobile-inbox\">Quick Capture</label>\n\
-         <input id=\"mobile-inbox\" name=\"raw_text\" type=\"text\" required />\n\
-         <button type=\"submit\">Capture to Inbox</button>\n\
-         </form>\n</section>\n</main>\n</body>\n</html>\n",
-        css = views::BASE_DASHBOARD_CSS,
-        nav = views::render_nav("/dashboard/mobile"),
-        today = model.today.scheduled_items.len() + model.today.undated_items.len(),
-        rev = model.review.items.len(),
-        inb = model.inbox.len()
-    )
+    let path = "/dashboard/mobile";
+    let mut html = shell::page_head("CognitiveOS Mobile Companion", path, "Quick capture", model.status_announcement);
+    html.push_str(&format!(
+        "<section aria-labelledby=\"mobile-status\"><h2 id=\"mobile-status\">Quick Capture &amp; Status</h2>\
+         <p class=\"muted\">Save a thought here. Approvals still require a live controller connection.</p>\
+         <form class=\"composer\" method=\"post\" action=\"/dashboard/inbox/capture\">\
+         <label for=\"mobile-inbox\">Quick Capture</label>\
+         <textarea id=\"mobile-inbox\" name=\"raw_text\" required></textarea>\
+         <div class=\"composer-footer\"><a href=\"/dashboard?view=inbox\">Go to Inbox</a>\
+         <button class=\"primary\" type=\"submit\">Capture to Inbox</button></div></form>\
+         <p class=\"meta\">{} items in Today · {} need review · {} in Inbox</p></section>",
+        model.today.scheduled_items.len() + model.today.undated_items.len(),
+        model.review.items.len(), model.inbox.len(),
+    ));
+    html.push_str(&shell::page_tail(path));
+    html
 }

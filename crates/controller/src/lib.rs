@@ -1039,6 +1039,20 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
         self.store.list_workspace_artifacts(scope)
     }
 
+    fn read_downloadable_workbook(
+        &self, artifact_id: &str, scope: &str, revision: i64, digest: &str,
+    ) -> Result<Vec<u8>, ContractError> {
+        let item = self.store.get_workspace_artifact(artifact_id)?;
+        if item.scope != scope || item.version != revision || item.content_sha256 != digest {
+            return Err(ContractError::NotFound("verified workbook revision in scope".into()));
+        }
+        let workbook = self.store.workspace_workbook(artifact_id, scope)?;
+        if workbook.sha256 != digest {
+            return Err(ContractError::NotFound("verified workbook revision in scope".into()));
+        }
+        workbook.bytes()
+    }
+
     fn save_workspace_artifact(
         &mut self,
         artifact_id: &str,

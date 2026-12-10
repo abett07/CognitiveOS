@@ -15,7 +15,7 @@ use cognitive_cognition::{WorkflowDefinition, WorkflowDryRunReport};
 use cognitive_contracts::ops::CaptureInboxRequest;
 use cognitive_contracts::ContractError;
 use cognitive_dashboard::{
-    render_connectors_html, render_evolution_html, render_intelligence_html, render_memory_html,
+    render_artifacts_html, render_connectors_html, render_evolution_html, render_intelligence_html, render_memory_html,
     render_models_html, render_observatory_html, render_projects_html, render_search_html,
     render_workflow_graph_html, render_workflows_html, render_workspace_html, EvalRecordSummary,
     ModelLabEntry, SoakSampleSummary,
@@ -170,6 +170,9 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
         &self,
         scope: Option<&str>,
     ) -> Result<Vec<WorkspaceArtifactView>, ContractError>;
+    fn read_downloadable_workbook(
+        &self, artifact_id: &str, scope: &str, revision: i64, digest: &str,
+    ) -> Result<Vec<u8>, ContractError>;
     fn save_workspace_artifact(
         &mut self,
         artifact_id: &str,
@@ -422,11 +425,13 @@ pub(crate) fn extended_dashboard_routes() -> Router<ApiServerState> {
         .route("/dashboard/memory/forget", post(handle_dash_memory_forget))
         .route("/dashboard/workspace", get(handle_dash_workspace))
         .route("/dashboard/threads", post(handle_dash_create_thread))
+        .route("/dashboard/threads/new", post(handle_dash_new_conversation))
         .route("/dashboard/threads/message", post(handle_dash_thread_message))
         .route("/dashboard/threads/send", post(handle_dash_thread_send))
         .route("/dashboard/threads/branch", post(handle_dash_branch_thread))
         .route("/dashboard/artifacts", post(handle_dash_save_artifact))
         .route("/dashboard/artifacts/verify", post(handle_dash_verify_artifact))
+        .route("/dashboard/artifacts/download", get(handle_dash_download_workbook))
         .route("/dashboard/connectors", get(handle_dash_connectors))
         .route("/dashboard/compartments", post(handle_dash_create_compartment))
         .route("/dashboard/compartments/grant", post(handle_dash_grant_compartment))
@@ -609,6 +614,7 @@ struct SearchQuery {
 struct WorkspaceQuery {
     thread_id: Option<String>,
     scope: Option<String>,
+    view: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -980,19 +986,19 @@ fn render_workspace_for(
     chat_label: Option<String>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let threads = ctl.list_threads(scope, false).map_err(map_error_response)?;
+    if selected_thread.is_some_and(|id| !threads.iter().any(|t| t.thread_id == id)) {
+        return Err(map_error_response(ContractError::NotFound("conversation in scope".into())));
+    }
     let chosen_id = selected_thread.or_else(|| threads.first().map(|t| t.thread_id.as_str()));
     let messages = match chosen_id {
         Some(tid) => ctl.get_thread_messages(tid).map_err(map_error_response)?,
         None => Vec::new(),
     };
-    let artifacts = ctl
-        .list_workspace_artifacts(scope)
-        .map_err(map_error_response)?;
     Ok(Html(render_workspace_html(
         &threads,
         chosen_id,
         &messages,
-        &artifacts,
+        &[],
         announcement,
         chat_label.as_deref(),
     )))
@@ -1009,6 +1015,9 @@ async fn handle_dash_workspace(
     Query(q): Query<WorkspaceQuery>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let ctl = state.controller.lock().expect("controller mutex");
+    if q.view.as_deref() == Some("artifacts") {
+        return render_artifacts_for(ctl.as_ref(), q.scope.as_deref(), None);
+    }
     render_workspace_for(
         ctl.as_ref(),
         q.scope.as_deref(),
@@ -1016,6 +1025,32 @@ async fn handle_dash_workspace(
         None,
         chat_label_for(&state),
     )
+}
+
+#[derive(Deserialize)]
+struct NewConversationForm {
+    title: String,
+}
+
+async fn handle_dash_new_conversation(
+    State(state): State<ApiServerState>,
+    Form(form): Form<NewConversationForm>,
+) -> Result<Response, (StatusCode, Json<ApiErrorEnvelope>)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+    let title = form.title.trim();
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    if title.is_empty() || title.chars().count() > 120 {
+        let page = render_workspace_for(ctl.as_ref(), None, None,
+            Some("Enter a conversation title between 1 and 120 characters."), chat_label_for(&state))?;
+        return Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response());
+    }
+    let now_ms = clock_or_system_ms(None);
+    let thread_id = format!("conversation-{now_ms}-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
+    let model = state.chat_inference_config().map(|cfg| cfg.model_id);
+    ctl.create_thread(&thread_id, "personal", title, model.as_deref().unwrap_or("unconfigured"), now_ms)
+        .map_err(map_error_response)?;
+    Ok(axum::response::Redirect::to(&format!("/dashboard/workspace?thread_id={thread_id}")).into_response())
 }
 
 async fn handle_dash_create_thread(
@@ -1119,17 +1154,10 @@ async fn handle_dash_thread_send(
                 now_ms,
             ) {
                 Ok(_) => format!("Model reply received from {backend_id}."),
-                Err(err) => format!(
-                    "Model reply from {backend_id} could not be stored: {err}. No reply was shown as received."
-                ),
+                Err(_) => "Your message was saved, but the model reply could not be stored.".into(),
             }
         }
-        Ok(Err(err)) => format!(
-            "Model reply unavailable: {err}. Your message was saved; no reply was fabricated."
-        ),
-        Err(err) => format!(
-            "Model reply unavailable: inference task failed ({err}). Your message was saved; no reply was fabricated."
-        ),
+        Ok(Err(_)) | Err(_) => "The local model did not return a reply. Your message was saved. Check Model Lab before trying again.".into(),
     };
     render_workspace_for(
         ctl.as_ref(),
@@ -1172,6 +1200,46 @@ async fn handle_dash_branch_thread(
     )
 }
 
+fn render_artifacts_for(
+    ctl: &dyn ExtendedWorkspaceHost,
+    scope: Option<&str>,
+    notice: Option<&str>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let items = ctl.list_workspace_artifacts(scope).map_err(map_error_response)?;
+    Ok(Html(render_artifacts_html(&items, notice)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkbookDownloadQuery {
+    id: String,
+    scope: String,
+    revision: i64,
+    digest: String,
+}
+
+async fn handle_dash_download_workbook(
+    State(state): State<ApiServerState>,
+    Query(q): Query<WorkbookDownloadQuery>,
+) -> Result<Response, (StatusCode, Json<ApiErrorEnvelope>)> {
+    if q.id.len() > 256 || q.scope.len() > 128 || q.scope.is_empty()
+        || q.revision < 1 || q.digest.len() != 64 || !q.digest.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(map_error_response(ContractError::NotFound("verified workbook".into())));
+    }
+    let ctl = state.controller.lock().expect("controller mutex");
+    let bytes = ctl.read_downloadable_workbook(&q.id, &q.scope, q.revision, &q.digest)
+        .map_err(map_error_response)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, cognitive_memory::workbook::WORKBOOK_MIME),
+            (header::CONTENT_DISPOSITION, "attachment; filename=cognitiveos-workbook.xlsx"),
+            (header::CACHE_CONTROL, "private, no-store"),
+        ],
+        bytes,
+    ).into_response())
+}
+
 async fn handle_dash_save_artifact(
     State(state): State<ApiServerState>,
     Form(form): Form<DashArtifactForm>,
@@ -1189,7 +1257,7 @@ async fn handle_dash_save_artifact(
         )
         .map_err(map_error_response)?;
     let msg = format!("Saved artifact {} v{} ({})", art.artifact_id, art.version, art.status);
-    render_workspace_for(ctl.as_ref(), None, None, Some(&msg), chat_label_for(&state))
+    render_artifacts_for(ctl.as_ref(), None, Some(&msg))
 }
 
 async fn handle_dash_verify_artifact(
@@ -1202,7 +1270,7 @@ async fn handle_dash_verify_artifact(
         .verify_workspace_artifact(&form.artifact_id, &form.expected_sha256, now_ms)
         .map_err(map_error_response)?;
     let msg = format!("Verified artifact {} v{}", art.artifact_id, art.version);
-    render_workspace_for(ctl.as_ref(), None, None, Some(&msg), chat_label_for(&state))
+    render_artifacts_for(ctl.as_ref(), None, Some(&msg))
 }
 
 /// DOT-QA-006: browser memory inspection, correction and deletion. All three
