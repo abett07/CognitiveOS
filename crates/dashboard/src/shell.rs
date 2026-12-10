@@ -3,7 +3,7 @@ use std::fmt::Write;
 
 use crate::html_escape;
 
-pub(crate) const CSS: &str = concat!(include_str!("rune.css"), include_str!("quiet-dock.css"), include_str!("prism.css"));
+pub(crate) const CSS: &str = concat!(include_str!("rune.css"), include_str!("quiet-dock.css"), include_str!("prism.css"), include_str!("workspace-layout.css"));
 
 pub(crate) fn query_value(s: &str) -> String {
     let mut out = String::new();
@@ -28,6 +28,8 @@ pub(crate) fn icon(key: &str) -> String {
         "mark" => "M8 4h8a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
         "menu" => "M4 7h16 M4 12h16 M4 17h16",
         "node" => "M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
+        "task" => "M8 5h12M8 12h12M8 19h12M4 5h.01M4 12h.01M4 19h.01",
+        "plus" => "M12 5v14M5 12h14",
         "panel" => "M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M14 4v16",
         _ => "M5 8h14v12H5z M5 8V4h6l2 4",
     };
@@ -36,14 +38,14 @@ pub(crate) fn icon(key: &str) -> String {
 
 const CORE: [(&str, &str, &str); 5] = [
     ("/dashboard/workspace", "Assistant", "assistant"),
-    ("/dashboard?view=inbox", "Inbox", "inbox"),
     ("/dashboard?view=today", "Today", "today"),
-    ("/dashboard/tasks", "Tasks", "review"),
-    ("/dashboard/memory", "Memory", "memory"),
+    ("/dashboard?view=inbox", "Inbox", "inbox"),
+    ("/dashboard/tasks", "Tasks", "task"),
+    ("/dashboard?view=review", "Needs review", "review"),
 ];
 const WORKSPACE: [(&str, &str, &str); 7] = [
+    ("/dashboard/memory", "Memory", "memory"),
     ("/dashboard/search", "Search", "search"),
-    ("/dashboard?view=review", "Needs review", "review"),
     ("/dashboard/projects", "Projects", "folder"),
     ("/dashboard/workflows", "Routines", "folder"),
     ("/dashboard/workspace?view=artifacts", "Artifacts", "folder"),
@@ -82,7 +84,6 @@ fn secondary(out: &mut String, active: &str) {
 pub(crate) fn page_head(title: &str, active: &str, heading: &str, announcement: Option<&str>) -> String {
     let mut html = document_head(title);
     let is_assistant = active == "/dashboard/workspace";
-    let header = if is_assistant { "Assistant · CognitiveOS" } else { heading };
     let main_class = if is_assistant { "page-content chat-surface" } else { "page-content" };
     let title_class = if is_assistant { "page-title sr-only" } else { "page-title" };
     let _ = write!(html,
@@ -95,11 +96,11 @@ pub(crate) fn page_head(title: &str, active: &str, heading: &str, announcement: 
     let _ = write!(html,
         "{}</nav></details><a class=\"desktop-home\" href=\"/dashboard/workspace\" aria-label=\"CognitiveOS home\">{}</a>\
          <span class=\"crumb\">{}</span></div><div class=\"topbar-tools\">\
-         <a class=\"search-link\" href=\"/dashboard/search\" aria-label=\"Search CognitiveOS\">{}<span>Jump to…</span></a>\
+         <a class=\"search-link\" href=\"/dashboard/search\" aria-label=\"Search CognitiveOS\">{}<span>Search</span></a>\
          <a class=\"local-pill\" href=\"/dashboard?view=health\"><span aria-hidden=\"true\"></span>Local session</a>\
-         </div></header><aside class=\"sidebar\"><a class=\"brand\" href=\"/dashboard/workspace\">{}<span>CognitiveOS</span><small>local</small></a>\
-         <nav class=\"nav-list\" aria-label=\"Workspace navigation\">",
-        sign_out(), icon("mark"), html_escape(header), icon("search"), icon("mark"));
+         </div></header><aside class=\"sidebar\"><a class=\"brand\" href=\"/dashboard/workspace\" aria-label=\"CognitiveOS home\">{}<span>CognitiveOS</span><small>local</small></a>\
+         <nav class=\"nav-list\" aria-label=\"Workspace navigation\"><div class=\"nav-heading\">Daily work</div>",
+        sign_out(), icon("mark"), html_escape(heading), icon("search"), icon("mark"));
     links(&mut html, active, &CORE);
     secondary(&mut html, active);
     let _ = write!(html,

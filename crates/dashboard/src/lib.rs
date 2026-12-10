@@ -74,6 +74,68 @@ impl DashboardSurface {
     }
 }
 
+fn render_agenda(html: &mut String, today: &TodayView, tz: &str, overview: bool) {
+    html.push_str(&format!(
+        "<section class=\"agenda\" aria-labelledby=\"heading-today\">\
+         <header class=\"agenda-brief\"><h2 id=\"heading-today\">Daily briefing</h2>\
+         <time datetime=\"{date}\">{date}</time><p id=\"daily-briefing\">{briefing}</p></header>",
+        date = html_escape(&today.owner_local_date),
+        briefing = html_escape(&today.daily_briefing_text),
+    ));
+
+    for (group, heading, empty, items) in [
+        ("today", "Scheduled items", "No scheduled items are due.", today.scheduled_items.as_slice()),
+        ("undated", "Without a deadline", "No items without a deadline.", today.undated_items.as_slice()),
+    ] {
+        if group == "undated" && items.is_empty() {
+            continue;
+        }
+        html.push_str(&format!("<section class=\"agenda-group\" aria-labelledby=\"agenda-{group}\">\
+            <h3 id=\"agenda-{group}\">{heading}</h3>"));
+        if items.is_empty() {
+            html.push_str(&format!("<p class=\"empty\">{empty}</p>"));
+        } else {
+            html.push_str("<ul class=\"agenda-list\">");
+            for item in items {
+                let kind = match item.item_kind.as_str() {
+                    "commitment" => "Commitment",
+                    "reminder" => "Reminder",
+                    "task" | "task_decision" => "Task",
+                    _ => "Item",
+                };
+                let title = html_escape(&item.title);
+                let id = html_escape(&item.item_id);
+                let when = html_escape(item.due_display.as_deref().unwrap_or("Unscheduled"));
+                html.push_str(&format!("<li class=\"agenda-row\" id=\"{group}-row-{id}\">\
+                    <div class=\"agenda-when\"><span>{when}</span><small>{kind}</small></div>\
+                    <div class=\"agenda-item\"><h4>{title}</h4><details class=\"agenda-evidence\">\
+                    <summary>Why this is here</summary><p>{}</p>",
+                    html_escape(&item.reason_shown)));
+                if let Some(origin) = &item.origin_inbox_id {
+                    let target = if overview { "" } else { "/dashboard?view=inbox" };
+                    html.push_str(&format!("<a href=\"{target}#inbox-row-{}\">Open source in Inbox</a>", shell::query_value(origin)));
+                }
+                html.push_str("</details></div>");
+                match item.next_action.as_str() {
+                    "complete_commitment" if item.item_kind == "commitment" => html.push_str(&format!(
+                        "<form class=\"agenda-action\" method=\"post\" action=\"/dashboard/commitments/complete\">\
+                         <input type=\"hidden\" name=\"commitment_id\" value=\"{id}\">\
+                         <input type=\"hidden\" name=\"tz\" value=\"{tz}\">\
+                         <input type=\"text\" name=\"outcome_note\" placeholder=\"Outcome note (optional)\" aria-label=\"Outcome note for {id}\">\
+                         <button type=\"submit\" aria-label=\"Complete commitment {id}: {title}\">Complete</button></form>")),
+                    "open_needs_review" => html.push_str("<a class=\"button-link agenda-review\" href=\"/dashboard?view=review#heading-review\">Open in Needs Review</a>"),
+                    "acknowledge_or_snooze" => html.push_str("<p class=\"meta agenda-review\">Reminder actions are not available here.</p>"),
+                    _ => {}
+                }
+                html.push_str("</li>");
+            }
+            html.push_str("</ul>");
+        }
+        html.push_str("</section>");
+    }
+    html.push_str("</section>");
+}
+
 pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
     render_dashboard_surface(model, DashboardSurface::Overview, "America/Chicago")
 }
@@ -90,99 +152,7 @@ pub fn render_dashboard_surface(model: &DashboardModel<'_>, surface: DashboardSu
     let tz = html_escape(tz);
 
     if matches!(surface, DashboardSurface::Overview | DashboardSurface::Today) {
-    // 1. Today View & Daily Briefing (§16.2)
-    html.push_str("<section aria-labelledby=\"heading-today\">\n");
-    html.push_str(&format!(
-        "<h2 id=\"heading-today\">Today ({})</h2>\n<p id=\"daily-briefing\">{}</p>\n",
-        html_escape(&model.today.owner_local_date),
-        html_escape(&model.today.daily_briefing_text)
-    ));
-    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Scheduled items due today\"><thead><tr><th>Due</th><th>Type</th><th>Title</th><th>Why Shown</th><th>Next Action</th></tr></thead><tbody>\n");
-    if model.today.scheduled_items.is_empty() {
-        html.push_str("<tr><td colspan=\"5\">No scheduled items due.</td></tr>\n");
-    } else {
-        for item in &model.today.scheduled_items {
-            // DOT-QA-003: commitment rows link back to the originating Inbox record
-            // and expose a real Complete action; task rows link into Needs Review.
-            let title_cell = match &item.origin_inbox_id {
-                Some(origin) => format!(
-                    "<a href=\"#inbox-row-{o}\">{t}</a>",
-                    o = html_escape(origin),
-                    t = html_escape(&item.title)
-                ),
-                None => html_escape(&item.title),
-            };
-            let action_cell = if item.item_kind == "commitment"
-                && item.next_action == "complete_commitment"
-            {
-                format!(
-                    "<form class=\"inline\" method=\"post\" action=\"/dashboard/commitments/complete\">\
-                     <input type=\"hidden\" name=\"commitment_id\" value=\"{id}\">\
-                     <input type=\"hidden\" name=\"tz\" value=\"{tz}\">\
-                     <input type=\"text\" name=\"outcome_note\" placeholder=\"Outcome note (optional)\" aria-label=\"Outcome note for {id}\">\
-                     <button type=\"submit\" aria-label=\"Complete commitment {id}: {title}\">Complete</button></form>",
-                    id = html_escape(&item.item_id),
-                    title = html_escape(&item.title),
-                )
-            } else if item.next_action == "open_needs_review" {
-                "<a href=\"/dashboard?view=review#heading-review\">Open in Needs Review</a>".to_string()
-            } else {
-                html_escape(&item.next_action)
-            };
-            html.push_str(&format!(
-                "<tr id=\"today-row-{id}\"><td>{due}</td><td>{kind}</td><td>{title}</td><td>{why}</td><td>{act}</td></tr>\n",
-                id = html_escape(&item.item_id),
-                due = html_escape(item.due_display.as_deref().unwrap_or("-")),
-                kind = html_escape(&item.item_kind),
-                title = title_cell,
-                why = html_escape(&item.reason_shown),
-                act = action_cell,
-            ));
-        }
-    }
-    html.push_str("</tbody></table></div>\n");
-
-    if !model.today.undated_items.is_empty() {
-        html.push_str("<h3>Items Without Deadline</h3>\n<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Items without deadline\"><thead><tr><th>ID</th><th>Type</th><th>Title</th><th>Reason</th><th>Next Action</th></tr></thead><tbody>\n");
-        for item in &model.today.undated_items {
-            let title_cell = match &item.origin_inbox_id {
-                Some(origin) => format!(
-                    "<a href=\"#inbox-row-{o}\">{t}</a>",
-                    o = html_escape(origin),
-                    t = html_escape(&item.title)
-                ),
-                None => html_escape(&item.title),
-            };
-            let action_cell = if item.item_kind == "commitment"
-                && item.next_action == "complete_commitment"
-            {
-                format!(
-                    "<form class=\"inline\" method=\"post\" action=\"/dashboard/commitments/complete\">\
-                     <input type=\"hidden\" name=\"commitment_id\" value=\"{id}\">\
-                     <input type=\"hidden\" name=\"tz\" value=\"{tz}\">\
-                     <input type=\"text\" name=\"outcome_note\" placeholder=\"Outcome note (optional)\" aria-label=\"Outcome note for {id}\">\
-                     <button type=\"submit\" aria-label=\"Complete commitment {id}: {title}\">Complete</button></form>",
-                    id = html_escape(&item.item_id),
-                    title = html_escape(&item.title),
-                )
-            } else if item.next_action == "open_needs_review" {
-                "<a href=\"/dashboard?view=review#heading-review\">Open in Needs Review</a>".to_string()
-            } else {
-                html_escape(&item.next_action)
-            };
-            html.push_str(&format!(
-                "<tr id=\"undated-row-{id}\"><td>{id}</td><td>{kind}</td><td>{title}</td><td>{why}</td><td>{act}</td></tr>\n",
-                id = html_escape(&item.item_id),
-                kind = html_escape(&item.item_kind),
-                title = title_cell,
-                why = html_escape(&item.reason_shown),
-                act = action_cell,
-            ));
-        }
-        html.push_str("</tbody></table></div>\n");
-    }
-    html.push_str("</section>\n");
-
+        render_agenda(&mut html, model.today, &tz, surface == DashboardSurface::Overview);
     }
 
     if matches!(surface, DashboardSurface::Overview | DashboardSurface::Review) {

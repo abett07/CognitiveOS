@@ -21,43 +21,52 @@ fn display_state(g: &GoalSummary) -> (&'static str, &'static str) {
     }
 }
 
+fn task_name(goal: &GoalSummary) -> &'static str {
+    if goal.input_ref == "browser:rune-table" { "Convert table to XLSX" } else { "Local task" }
+}
+
 pub fn render_tasks_html(goals: &[GoalSummary], selected: Option<&GoalSummary>, token: &str, notice: Option<&str>) -> String {
     let path = "/dashboard/tasks";
     let mut html = page_head("Tasks · CognitiveOS", path, "Tasks", notice);
-    html.push_str("<p class=\"muted\">Work persists when you close this page. Refresh to see the latest recorded state. This view lists up to 40 recent tasks from the personal and local notes scopes.</p>\
-        <p><a class=\"button-link\" href=\"/dashboard?view=review\">Needs review</a></p>");
+    html.push_str("<div class=\"task-toolbar\"><p class=\"muted\">Work continues after you close this page. Refresh to see the latest recorded state.</p>\
+        <div><a class=\"button-link\" href=\"#compose-task\">New workbook task</a>\
+        <a class=\"button-link\" href=\"/dashboard?view=review\">Needs review</a></div></div>");
+    html.push_str("<div class=\"task-workbench\"><section class=\"task-queue\" aria-labelledby=\"task-list-heading\">\
+        <h2 id=\"task-list-heading\">Recent tasks</h2><p class=\"meta\">Up to 40 tasks in your personal and local notes scopes.</p><ul class=\"ledger-list\">");
+    if goals.is_empty() {
+        html.push_str("<li class=\"empty\">No local work has been delegated yet.</li>");
+    }
+    for g in goals {
+        let (state, _) = display_state(g);
+        let current = if selected.is_some_and(|goal| goal.goal_id == g.goal_id) { " aria-current=\"true\"" } else { "" };
+        html.push_str(&format!(
+            "<li><a class=\"task-choice\" href=\"/dashboard/tasks?goal={}#task-inspector\"{current}>\
+             <strong>{}</strong><span>{state}</span><small class=\"meta\">{}</small></a></li>",
+             query_value(&g.goal_id), task_name(g), html_escape(&g.scope)));
+    }
+    html.push_str("</ul></section>");
     if let Some(goal) = selected {
         let (state, summary) = display_state(goal);
         html.push_str(&format!(
-            "<section aria-labelledby=\"task-inspector\"><h2 id=\"task-inspector\">Task detail</h2>\
+            "<section class=\"task-inspector\" aria-labelledby=\"task-inspector\">\
+             <p class=\"layout-kicker\">Task detail</p><h2 id=\"task-inspector\" tabindex=\"-1\">{}</h2>\
              <p><strong>{state}</strong> · {summary}</p>\
              <p class=\"meta\">{} worker attempts · Scope: {}</p>",
-             goal.attempt_count, html_escape(&goal.scope)));
+            task_name(goal), goal.attempt_count, html_escape(&goal.scope)));
         if goal.task_status == TaskStatus::Completed
             && goal.result_artifact_ref.as_deref().is_some_and(|r| r.starts_with("xlsx-task-"))
         {
             html.push_str("<p><a class=\"button-link\" href=\"/dashboard/workspace?view=artifacts\">Open verified workbook in Artifacts</a></p>");
         }
         html.push_str(&format!(
-            "<p><a class=\"button-link\" href=\"/dashboard/tasks?goal={}\">Refresh status</a></p>\
+            "<p><a class=\"button-link\" href=\"/dashboard/tasks?goal={}#task-inspector\">Refresh status</a></p>\
              <details><summary>Execution details</summary><dl><dt>Task reference</dt><dd><code>{}</code></dd>\
              <dt>Input SHA-256</dt><dd><code>{}</code></dd></dl></details></section>",
              query_value(&goal.goal_id), html_escape(&goal.task_id), html_escape(&goal.input_sha256)));
     }
-    html.push_str("<section aria-labelledby=\"task-list-heading\"><h2 id=\"task-list-heading\">Recent tasks</h2><ul class=\"ledger-list\">");
-    if goals.is_empty() {
-        html.push_str("<li class=\"empty\">No local work has been delegated yet.</li>");
-    }
-    for g in goals {
-        let (state, _) = display_state(g);
-        let title = if g.input_ref == "browser:rune-table" { "Convert table to XLSX" } else { "Local task" };
-        html.push_str(&format!(
-            "<li class=\"ledger-row\"><div><strong>{title}</strong><p class=\"meta\">{state} · {}</p></div>\
-             <a class=\"button-link\" href=\"/dashboard/tasks?goal={}\">Inspect task</a></li>",
-             html_escape(&g.scope), query_value(&g.goal_id)));
-    }
+    html.push_str("</div>");
     html.push_str(&format!(
-        "</ul></section><section aria-labelledby=\"compose-task\"><h2 id=\"compose-task\">Convert a table to XLSX</h2>\
+        "<section class=\"task-compose\" aria-labelledby=\"compose-task\"><h2 id=\"compose-task\" tabindex=\"-1\">Convert a table to XLSX</h2>\
          <p class=\"muted\">Paste a CSV or Markdown table. This queues a local task, not an external action. If the built-in recipe is not active, the task waits for exact-digest approval through the local owner workflow.</p>\
          <form class=\"composer\" method=\"post\" action=\"/dashboard/tasks/workbook\" aria-label=\"Queue workbook task\">\
          <input type=\"hidden\" name=\"request_token\" value=\"{}\">\

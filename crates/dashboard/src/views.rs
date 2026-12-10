@@ -92,15 +92,20 @@ pub fn render_workspace_html_with_start(
     let path = "/dashboard/workspace";
     let mut html = page_head("Assistant · CognitiveOS", path, "Assistant", announcement);
     let selected = selected_thread_id.and_then(|id| threads.iter().find(|t| t.thread_id == id));
-    let title = selected.map(|thread| thread.title.as_str()).unwrap_or("Private session");
+    let title = selected.map(|thread| thread.title.as_str()).unwrap_or("New session");
+    let is_start = selected.is_none() || messages.is_empty();
+    let pane_class = if is_start { "assistant-pane is-start" } else { "assistant-pane" };
+    let transcript_label = if is_start { "" } else {
+        " role=\"region\" aria-label=\"Conversation transcript\" tabindex=\"0\""
+    };
     let model_is_ready = chat_inference.is_some();
     html.push_str(&format!(
         "<div class=\"assistant-layout\"><div class=\"assistant-subbar\">\
          <span class=\"thread-name\" title=\"{}\">{}</span>\
-         <div class=\"assistant-tools\"><a href=\"/dashboard/assistant/new\" class=\"new-thread\">New conversation</a>\
-         <details class=\"thread-inspector\"><summary aria-label=\"Conversations and settings\" title=\"Conversation history\">{}</summary>\
+         <div class=\"assistant-tools\"><a href=\"/dashboard/assistant/new\" class=\"new-thread\" aria-label=\"New conversation\">{}<span>New conversation</span></a></div></div>\
+         <details class=\"thread-inspector\"><summary>{}<span>History</span></summary>\
          <aside class=\"thread-side\" aria-label=\"Conversation history\"><h2>Conversations</h2>",
-        html_escape(title), html_escape(title), crate::shell::icon("panel")
+        html_escape(title), html_escape(title), crate::shell::icon("plus"), crate::shell::icon("panel")
     ));
     if threads.is_empty() {
         html.push_str("<p class=\"muted\">Your conversation history will appear here.</p>");
@@ -115,8 +120,9 @@ pub fn render_workspace_html_with_start(
         }
         html.push_str("</ul>");
     }
-    if selected.is_some() {
-        html.push_str("<details><summary>Name a conversation first</summary>");
+    if let Some(thread) = selected {
+        html.push_str(&format!("<dl class=\"thread-scope\"><dt>Current scope</dt><dd>{}</dd></dl>", html_escape(&thread.scope)));
+        html.push_str("<details><summary>Start a named conversation</summary>");
         create_thread_form(&mut html);
         html.push_str("</details>");
     }
@@ -127,14 +133,15 @@ pub fn render_workspace_html_with_start(
         <label>Scope<input name=\"scope\" value=\"personal\" required></label>\
         <label>Title<input name=\"title\" required></label>\
         <label>Model ID<input name=\"model_id\" value=\"unconfigured\" required></label>\
-        <button type=\"submit\">Create scoped thread</button></form></details></aside></details></div></div>\
-        <div class=\"assistant-pane\"><div class=\"chat-scroll\" role=\"region\" aria-label=\"Conversation transcript\" tabindex=\"0\">\
-        <div class=\"chat-inner\">");
+        <button type=\"submit\">Create scoped thread</button></form></details></aside></details>");
+    html.push_str(&format!("<div class=\"{pane_class}\"><div class=\"chat-scroll\"{transcript_label}><div class=\"chat-inner\">"));
     if let Some(thread) = selected {
         let tid = html_escape(&thread.thread_id);
         if messages.is_empty() {
-            html.push_str("<div class=\"chat-start\"><h2>Start a private local session</h2>\
-                <p>Nothing in this conversation yet. Start with a question or a note.</p></div>");
+            let prompt = if model_is_ready { "Send a message to start this conversation." } else {
+                "No model is configured. You can still write and save a private note."
+            };
+            assistant_intro(&mut html, prompt);
         } else {
             html.push_str("<ol class=\"thread-messages\" aria-label=\"Conversation messages\">");
             for m in messages {
@@ -187,15 +194,8 @@ pub fn render_workspace_html_with_start(
         } else {
             "No model is configured. You can still save a private note, capture a commitment, or delegate a file task."
         };
-        html.push_str(&format!(
-            "<div class=\"chat-start\"><h2>Start a private local session</h2>\
-             <p id=\"assistant-start-help\">{note}</p>\
-             <div class=\"start-actions\"><a class=\"button-link\" href=\"/dashboard/tasks#compose-task\">Turn a table into a spreadsheet</a>\
-             <a href=\"/dashboard?view=inbox\">Open Inbox</a></div></div>\
-             <details class=\"secondary-setup\"><summary>Name a conversation first</summary>"
-        ));
-        create_thread_form(&mut html);
-        html.push_str("</details></div></div>");
+        assistant_intro(&mut html, note);
+        html.push_str("</div></div>");
         if !start_token.is_empty() {
             html.push_str(&format!(
                 "<div class=\"composer-dock\"><form class=\"composer\" method=\"post\" action=\"/dashboard/assistant/start\" aria-label=\"Start with a message\">\
@@ -212,9 +212,27 @@ pub fn render_workspace_html_with_start(
             ));
         }
     }
+    if is_start {
+        html.push_str(&format!("<div class=\"assistant-next\"><nav class=\"start-actions\" aria-label=\"Other ways to start\">\
+            <a href=\"/dashboard?view=inbox\">{}<span>Capture in Inbox</span></a>\
+            <a href=\"/dashboard/tasks#compose-task\">{}<span>Convert a table to XLSX</span></a></nav>",
+            crate::shell::icon("inbox"), crate::shell::icon("task")));
+        if selected.is_none() {
+            html.push_str("<details class=\"secondary-setup\"><summary>Name a conversation first</summary>");
+            create_thread_form(&mut html);
+            html.push_str("</details>");
+        }
+        html.push_str("</div>");
+    }
     html.push_str("</div></div>");
     html.push_str(&page_tail(path));
     html
+}
+
+fn assistant_intro(html: &mut String, prompt: &str) {
+    html.push_str(&format!("<div class=\"chat-start\"><span class=\"assistant-emblem\" aria-hidden=\"true\">{}</span>\
+        <h2>What would you like to work on?</h2><p id=\"assistant-start-help\">{}</p></div>",
+        crate::shell::icon("mark"), html_escape(prompt)));
 }
 
 fn create_thread_form(html: &mut String) {
