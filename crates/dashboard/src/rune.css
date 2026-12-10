@@ -135,3 +135,4 @@ pre.mono,.artifact-preview{padding:.65rem;background:var(--surface);border:1px s
 .secondary-setup{margin-top:.7rem;max-width:32rem}
 .secondary-setup .create-thread{padding:.45rem .55rem}
 .assistant-pane:has(.assistant-start){min-height:29rem}
+#assistant-input,#assistant-start{scroll-margin-block:3.5rem}

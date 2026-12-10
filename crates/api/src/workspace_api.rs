@@ -1268,16 +1268,16 @@ async fn handle_dash_thread_send(
     })
     .await;
     let mut ctl = state.controller.lock().expect("controller mutex");
-    let msg = match generated {
+    let msg: String = match generated {
         Ok(Ok((reply, backend_id))) => {
             match ctl.append_thread_message(
                 &form.thread_id,
                 "assistant",
                 &reply,
                 Some(&backend_id),
-                now_ms,
+                clock_or_system_ms(None).max(now_ms),
             ) {
-                Ok(_) => format!("Model reply received from {backend_id}."),
+                Ok(_) => "Reply saved.".into(),
                 Err(_) => "Your message was saved, but the model reply could not be stored.".into(),
             }
         }

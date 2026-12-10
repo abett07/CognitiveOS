@@ -97,7 +97,7 @@ pub fn render_workspace_html_with_start(
         let tid = html_escape(&thread.thread_id);
         html.push_str(&format!(
             "<section aria-labelledby=\"threads-heading\"><h2 id=\"threads-heading\">{}</h2>\
-             <p class=\"meta\">{} conversation</p>",
+             <p class=\"meta\">{} conversation · <a href=\"#assistant-input\">Jump to composer</a></p>",
             html_escape(&thread.title), html_escape(&thread.scope),
         ));
         if messages.is_empty() {
