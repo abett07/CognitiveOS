@@ -7,7 +7,8 @@
 //! 4. Blocked worker capability tasks (inspect, wait, cancel, or reroute recording `route_selected_by`).
 
 use cognitive_contracts::ops::{
-    NeedsReviewView, ReviewCategory, ReviewDecisionRequest, ReviewDecisionResult, ReviewQueueItem,
+    ApprovalDecision, ApprovalDecisionResult, ApprovalRecord, NeedsReviewView, ReviewCategory,
+    ReviewDecisionRequest, ReviewDecisionResult, ReviewQueueItem,
 };
 use cognitive_contracts::{ContractError, ProposedAction, TaskStatus};
 use rusqlite::{params, OptionalExtension};
@@ -68,6 +69,337 @@ impl DurableStore {
         tx.commit()
             .map_err(|e| ContractError::Storage(e.to_string()))?;
         Ok(approval_id)
+    }
+
+    /// Phase 2 slice A: durable approval list (state filter +
+    /// pagination, newest first). `state` accepts `pending` /
+    /// `pending_review` (unrevoked pending approvals, the review queue's
+    /// notion of pending), `decided` (approved / rejected / revoked), or
+    /// one exact state. `is_expired` is judged by server time.
+    pub fn list_approvals(
+        &self,
+        state: Option<&str>,
+        limit: i64,
+        offset: i64,
+        now_ms: i64,
+    ) -> Result<Vec<ApprovalRecord>, ContractError> {
+        let state_clause = match state {
+            None => "1 = 1",
+            Some("pending" | "pending_review") => {
+                "a.approval_state = 'pending_review' AND a.revoked_at_ms IS NULL"
+            }
+            Some("decided") => "a.approval_state IN ('approved', 'rejected', 'revoked')",
+            Some("approved") => "a.approval_state = 'approved'",
+            Some("rejected") => "a.approval_state = 'rejected'",
+            Some("revoked") => "a.approval_state = 'revoked'",
+            Some(other) => {
+                return Err(ContractError::InvalidState(format!(
+                    "unknown approval state '{other}'"
+                )));
+            }
+        };
+        let limit = limit.clamp(1, 200);
+        let offset = offset.max(0);
+        let sql = format!(
+            "SELECT a.approval_id, a.task_id, t.goal_id, a.action_type,
+                    a.schema_version, a.target_ref, a.action_digest_sha256,
+                    a.scope, a.allowed_effects, a.consumed_effects, a.issued_by,
+                    a.issued_at_ms, a.expires_at_ms, a.approval_state,
+                    a.review_version, a.revoked_at_ms, a.revocation_reason
+             FROM approvals a
+             LEFT JOIN tasks t ON t.task_id = a.task_id
+             WHERE {state_clause}
+             ORDER BY a.issued_at_ms DESC
+             LIMIT ?1 OFFSET ?2"
+        );
+        let mut stmt = self
+            .conn
+            .prepare(&sql)
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![limit, offset], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, i64>(8)?,
+                    r.get::<_, i64>(9)?,
+                    r.get::<_, String>(10)?,
+                    r.get::<_, i64>(11)?,
+                    r.get::<_, i64>(12)?,
+                    r.get::<_, String>(13)?,
+                    r.get::<_, i64>(14)?,
+                    r.get::<_, Option<i64>>(15)?,
+                    r.get::<_, Option<String>>(16)?,
+                ))
+            })
+            .map_err(|e| ContractError::Storage(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(
+                    approval_id,
+                    task_id,
+                    goal_id,
+                    action_type,
+                    schema_version,
+                    target_ref,
+                    action_digest_sha256,
+                    scope,
+                    allowed_effects,
+                    consumed_effects,
+                    issued_by,
+                    issued_at_ms,
+                    expires_at_ms,
+                    approval_state,
+                    review_version,
+                    revoked_at_ms,
+                    revocation_reason,
+                )| {
+                    let is_expired = approval_state == "pending_review"
+                        && revoked_at_ms.is_none()
+                        && expires_at_ms <= now_ms;
+                    ApprovalRecord {
+                        approval_id,
+                        task_id,
+                        goal_id,
+                        action_type,
+                        schema_version,
+                        target_ref,
+                        action_digest_sha256,
+                        scope,
+                        allowed_effects,
+                        consumed_effects,
+                        issued_by,
+                        issued_at_ms,
+                        expires_at_ms,
+                        approval_state,
+                        review_version,
+                        revoked_at_ms,
+                        revocation_reason,
+                        is_expired,
+                    }
+                },
+            )
+            .collect())
+    }
+
+    /// Phase 2 slice A: dedicated approve / reject / defer decision on a
+    /// pending approval, enforcing the same invariants as the review-queue
+    /// path plus the ones it lacks:
+    /// - only a `pending_review`, unrevoked approval can be decided
+    ///   (already-decided is `InvalidState`, never a silent re-decision);
+    /// - expiry is judged by server time only (SEC-P2-01): an expired
+    ///   approval is `ApprovalInvalid`, for all three decisions;
+    /// - `approve` requires the current action digest and it must match
+    ///   the stored immutable digest (changed draft invalidates the old
+    ///   approval, §16.3 Row 1);
+    /// - the task must still be `awaiting_approval`, so a decision can
+    ///   never resurrect or cancel a task that already moved on;
+    /// - `expected_version`, when supplied, is optimistic concurrency:
+    ///   a mismatch returns `committed: false` and writes nothing.
+    /// `Defer` bumps `review_version`, records the deferral in
+    /// `task_history` and in the task's `status_reason`, and leaves the
+    /// approval `pending_review` with the task `awaiting_approval` — it
+    /// never approves. `Approve` re-queues the task; `reject` cancels it
+    /// (same task transitions as the review-queue path).
+    pub fn decide_approval(
+        &mut self,
+        approval_id: &str,
+        decision: ApprovalDecision,
+        expected_version: Option<i64>,
+        current_action_digest: Option<&str>,
+        decided_by: &str,
+        now_ms: i64,
+    ) -> Result<ApprovalDecisionResult, ContractError> {
+        let row: (String, String, String, i64, i64, Option<i64>) = self
+            .conn
+            .query_row(
+                "SELECT task_id, action_digest_sha256, approval_state, review_version,
+                        expires_at_ms, revoked_at_ms
+                 FROM approvals WHERE approval_id = ?1",
+                params![approval_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| ContractError::Storage(e.to_string()))?
+            .ok_or_else(|| ContractError::NotFound(format!("approval '{approval_id}'")))?;
+        let (task_id, stored_digest, approval_state, review_version, expires_at_ms, revoked_at_ms) =
+            row;
+
+        if approval_state != "pending_review" {
+            return Err(ContractError::InvalidState(format!(
+                "approval '{approval_id}' is already {approval_state}"
+            )));
+        }
+        if revoked_at_ms.is_some() {
+            return Err(ContractError::InvalidState(format!(
+                "approval '{approval_id}' was revoked"
+            )));
+        }
+        if now_ms >= expires_at_ms {
+            return Err(ContractError::ApprovalInvalid {
+                approval_id: approval_id.to_string(),
+                reason: "approval_expired".into(),
+            });
+        }
+        if let Some(expected) = expected_version {
+            if expected != review_version {
+                return Ok(ApprovalDecisionResult {
+                    approval_id: approval_id.to_string(),
+                    approval_state,
+                    review_version,
+                    task_status: None,
+                    committed: false,
+                    note: format!("version_conflict:current_version_{review_version}"),
+                });
+            }
+        }
+        if decision == ApprovalDecision::Approve {
+            let provided = current_action_digest.ok_or_else(|| {
+                ContractError::InvalidState(
+                    "current_action_digest is required to approve".into(),
+                )
+            })?;
+            if provided != stored_digest {
+                return Err(ContractError::ApprovalInvalid {
+                    approval_id: approval_id.to_string(),
+                    reason: "draft_payload_changed_after_preview_reapproval_required".into(),
+                });
+            }
+        }
+
+        let task_row: (String, i64) = self
+            .conn
+            .query_row(
+                "SELECT status, lease_generation FROM tasks WHERE task_id = ?1",
+                params![task_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| ContractError::Storage(e.to_string()))?
+            .ok_or_else(|| ContractError::NotFound(format!("task '{task_id}'")))?;
+        let task_status = TaskStatus::parse(&task_row.0)?;
+        if task_status != TaskStatus::AwaitingApproval {
+            return Err(ContractError::InvalidState(format!(
+                "task '{task_id}' is {} and no longer awaits approval",
+                task_status.as_str()
+            )));
+        }
+        let lease_generation = task_row.1;
+
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        let (new_state, next_task_status, note) = match decision {
+            ApprovalDecision::Approve => ("approved", TaskStatus::Queued, "approval_approved"),
+            ApprovalDecision::Reject => ("rejected", TaskStatus::Cancelled, "approval_rejected"),
+            ApprovalDecision::Defer => (
+                "pending_review",
+                TaskStatus::AwaitingApproval,
+                "approval_deferred",
+            ),
+        };
+        let updated = match decision {
+            ApprovalDecision::Reject => tx
+                .execute(
+                    "UPDATE approvals
+                     SET approval_state = ?1,
+                         revoked_at_ms = ?2,
+                         revocation_reason = 'owner_rejected_draft',
+                         review_version = review_version + 1
+                     WHERE approval_id = ?3 AND review_version = ?4",
+                    params![new_state, now_ms, approval_id, review_version],
+                )
+                .map_err(|e| ContractError::Storage(e.to_string()))?,
+            _ => tx
+                .execute(
+                    "UPDATE approvals
+                     SET approval_state = ?1,
+                         review_version = review_version + 1
+                     WHERE approval_id = ?2 AND review_version = ?3",
+                    params![new_state, approval_id, review_version],
+                )
+                .map_err(|e| ContractError::Storage(e.to_string()))?,
+        };
+        if updated == 0 {
+            return Ok(ApprovalDecisionResult {
+                approval_id: approval_id.to_string(),
+                approval_state,
+                review_version,
+                task_status: None,
+                committed: false,
+                note: "concurrent_version_conflict".into(),
+            });
+        }
+        if decision == ApprovalDecision::Defer {
+            tx.execute(
+                "UPDATE tasks
+                 SET status_reason = ?1, updated_at_ms = ?2
+                 WHERE task_id = ?3",
+                params![
+                    format!("pending_owner_approval:{approval_id}:deferred_by:{decided_by}"),
+                    now_ms,
+                    task_id
+                ],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+            tx.execute(
+                "INSERT INTO task_history (
+                    task_id, from_status, to_status, lease_generation, reason,
+                    correlation_id, recorded_at_ms
+                 ) VALUES (?1, 'awaiting_approval', 'awaiting_approval', ?2, ?3, ?4, ?5)",
+                params![
+                    task_id,
+                    lease_generation,
+                    format!("approval_deferred_by:{decided_by}"),
+                    format!("corr-defer-{approval_id}"),
+                    now_ms
+                ],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        } else {
+            tx.execute(
+                "UPDATE tasks
+                 SET status = ?1, status_reason = ?2,
+                     version = version + 1, updated_at_ms = ?3
+                 WHERE task_id = ?4",
+                params![
+                    next_task_status.as_str(),
+                    format!("review_{new_state}_by:{decided_by}"),
+                    now_ms,
+                    task_id
+                ],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        }
+        tx.commit()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        Ok(ApprovalDecisionResult {
+            approval_id: approval_id.to_string(),
+            approval_state: new_state.to_string(),
+            review_version: review_version + 1,
+            task_status: Some(next_task_status),
+            committed: true,
+            note: note.to_string(),
+        })
     }
 
     /// Inserts a semantic memory fact tagged with a `topic_key` so conflicting active statements

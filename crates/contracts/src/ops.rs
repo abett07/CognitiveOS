@@ -292,3 +292,99 @@ pub struct NeedsReviewView {
     pub generated_at_ms: i64,
     pub items: Vec<ReviewQueueItem>,
 }
+
+// --- Phase 2 slice A: task create/list, commitment actions, dedicated approvals API ---
+
+/// Owner-submitted task creation (Phase 2 slice A). Only `classify_note`
+/// is executable by the worker today: the executive's single non-chat
+/// action type is `WriteClassificationArtifact`, so any other `goal_kind`
+/// would queue a task no worker can ever complete honestly. The
+/// restriction is enforced in `ControllerService::create_task`, not just
+/// at the HTTP layer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateTaskRequest {
+    pub request_id: String,
+    pub title: String,
+    pub goal_kind: String,
+    pub input_text: String,
+    pub input_ref: Option<String>,
+    pub scope: String,
+    pub priority: i32,
+}
+
+/// The latest durable transition recorded for a task in `task_history`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskEventSummary {
+    pub from_status: Option<String>,
+    pub to_status: String,
+    pub reason: Option<String>,
+    pub recorded_at_ms: i64,
+}
+
+/// One row of `GET /v1/tasks`: the durable task plus its human-readable
+/// title, current state, last meaningful event, related goal, and the
+/// pending approval that gates it (if any).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskListItem {
+    pub task_id: String,
+    pub goal_id: String,
+    pub task_kind: String,
+    pub title: String,
+    pub scope: String,
+    pub status: TaskStatus,
+    pub status_reason: Option<String>,
+    pub version: i64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub last_event: Option<TaskEventSummary>,
+    pub required_approval_id: Option<String>,
+}
+
+/// One row of `GET /v1/approvals`: the durable approval row plus its
+/// related goal and whether it is already past its server-time expiry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalRecord {
+    pub approval_id: String,
+    pub task_id: String,
+    pub goal_id: Option<String>,
+    pub action_type: String,
+    pub schema_version: i64,
+    pub target_ref: String,
+    pub action_digest_sha256: String,
+    pub scope: String,
+    pub allowed_effects: i64,
+    pub consumed_effects: i64,
+    pub issued_by: String,
+    pub issued_at_ms: i64,
+    pub expires_at_ms: i64,
+    pub approval_state: String,
+    pub review_version: i64,
+    pub revoked_at_ms: Option<i64>,
+    pub revocation_reason: Option<String>,
+    pub is_expired: bool,
+}
+
+/// Owner decision on a pending approval (Phase 2 slice A). `Defer` leaves
+/// the request `pending_review` and records the deferral; it never
+/// approves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    Approve,
+    Reject,
+    Defer,
+}
+
+/// Outcome of a dedicated approval decision. `committed: false` is the
+/// optimistic-concurrency answer (stale `expected_version`), mirroring
+/// `ReviewDecisionResult`; already-decided, expired, and digest-mismatched
+/// approvals are errors, not `committed: false`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalDecisionResult {
+    pub approval_id: String,
+    pub approval_state: String,
+    pub review_version: i64,
+    pub task_status: Option<TaskStatus>,
+    pub committed: bool,
+    pub note: String,
+}

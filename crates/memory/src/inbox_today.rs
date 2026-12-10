@@ -288,6 +288,199 @@ impl DurableStore {
         self.get_commitment(commitment_id)
     }
 
+    /// Phase 2 slice A: durable commitment list (status filter +
+    /// pagination). Due items first, undated last.
+    pub fn list_commitments(
+        &self,
+        status: Option<&str>,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<CommitmentRecord>, ContractError> {
+        if let Some(s) = status {
+            if !matches!(s, "upcoming" | "completed" | "cancelled") {
+                return Err(ContractError::InvalidState(format!(
+                    "unknown commitment status '{s}'"
+                )));
+            }
+        }
+        let limit = limit.clamp(1, 200);
+        let offset = offset.max(0);
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT c.commitment_id, c.origin_inbox_id, i.raw_text, c.title,
+                        c.due_local_date, c.due_at_ms, c.is_all_day, c.timezone,
+                        c.scope, c.status, c.outcome_note, c.version,
+                        c.created_at_ms, c.completed_at_ms
+                 FROM commitments c
+                 JOIN inbox_items i ON i.inbox_id = c.origin_inbox_id
+                 WHERE (?1 IS NULL OR c.status = ?1)
+                 ORDER BY (c.due_at_ms IS NULL), c.due_at_ms ASC, c.created_at_ms DESC
+                 LIMIT ?2 OFFSET ?3",
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![status, limit, offset], |r| {
+                Ok(CommitmentRecord {
+                    commitment_id: r.get(0)?,
+                    origin_inbox_id: r.get(1)?,
+                    origin_raw_text: r.get(2)?,
+                    title: r.get(3)?,
+                    due_local_date: r.get(4)?,
+                    due_at_ms: r.get(5)?,
+                    is_all_day: r.get::<_, i32>(6)? != 0,
+                    timezone: r.get(7)?,
+                    scope: r.get(8)?,
+                    status: r.get(9)?,
+                    outcome_note: r.get(10)?,
+                    version: r.get(11)?,
+                    created_at_ms: r.get(12)?,
+                    completed_at_ms: r.get(13)?,
+                })
+            })
+            .map_err(|e| ContractError::Storage(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        Ok(rows)
+    }
+
+    /// Phase 2 slice A: snoozes an upcoming commitment by a duration.
+    /// The new deadline is computed from server time only (SEC-P2-01):
+    /// the caller supplies a duration (1 ms .. 30 days), never a clock
+    /// reading. The local due date is recomputed from the new instant in
+    /// the commitment's own timezone so date and instant stay consistent.
+    /// Completed/cancelled commitments cannot be snoozed.
+    pub fn snooze_commitment(
+        &mut self,
+        commitment_id: &str,
+        snooze_ms: i64,
+        now_ms: i64,
+    ) -> Result<CommitmentRecord, ContractError> {
+        const MAX_SNOOZE_MS: i64 = 30 * MS_PER_DAY;
+        if snooze_ms <= 0 || snooze_ms > MAX_SNOOZE_MS {
+            return Err(ContractError::InvalidState(format!(
+                "snooze_ms must be between 1 and {MAX_SNOOZE_MS}"
+            )));
+        }
+        let current = self.get_commitment(commitment_id)?;
+        if current.status != "upcoming" {
+            return Err(ContractError::InvalidState(format!(
+                "commitment '{commitment_id}' is {} and cannot be snoozed",
+                current.status
+            )));
+        }
+        let new_due_ms = now_ms + snooze_ms;
+        let (y, m, d, _) = utc_ms_to_local_date_and_weekday(new_due_ms, &current.timezone);
+        let new_date = format!("{y:04}-{m:02}-{d:02}");
+        self.conn
+            .execute(
+                "UPDATE commitments
+                 SET due_at_ms = ?1, due_local_date = ?2,
+                     version = version + 1, updated_at_ms = ?3
+                 WHERE commitment_id = ?4",
+                params![new_due_ms, new_date, now_ms, commitment_id],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        self.get_commitment(commitment_id)
+    }
+
+    /// Phase 2 slice A: reschedules an upcoming commitment. Either a new
+    /// local date (resolved to 09:00 local, as `edit_commitment` does) or
+    /// an explicit instant (which must be in the future per server time,
+    /// SEC-P2-01) is required; when both are given the instant wins and
+    /// the date is recomputed from it. Completed/cancelled commitments
+    /// cannot be rescheduled.
+    pub fn reschedule_commitment(
+        &mut self,
+        commitment_id: &str,
+        due_local_date: Option<&str>,
+        due_at_ms: Option<i64>,
+        now_ms: i64,
+    ) -> Result<CommitmentRecord, ContractError> {
+        let current = self.get_commitment(commitment_id)?;
+        if current.status != "upcoming" {
+            return Err(ContractError::InvalidState(format!(
+                "commitment '{commitment_id}' is {} and cannot be rescheduled",
+                current.status
+            )));
+        }
+        if due_local_date.is_none() && due_at_ms.is_none() {
+            return Err(ContractError::InvalidState(
+                "reschedule requires due_local_date or due_at_ms".into(),
+            ));
+        }
+        if let Some(ms) = due_at_ms {
+            if ms <= now_ms {
+                return Err(ContractError::InvalidState(
+                    "due_at_ms must be in the future".into(),
+                ));
+            }
+        }
+        let (new_date, new_ms) = match (due_at_ms, due_local_date) {
+            (Some(ms), _) => {
+                let (y, m, d, _) = utc_ms_to_local_date_and_weekday(ms, &current.timezone);
+                (format!("{y:04}-{m:02}-{d:02}"), Some(ms))
+            }
+            (None, Some(ds)) => {
+                let (y, m, d) = parse_ymd(ds).ok_or_else(|| {
+                    ContractError::InvalidState(format!("invalid due_local_date '{ds}'"))
+                })?;
+                let ms = local_wall_to_utc_ms(
+                    y,
+                    m,
+                    d,
+                    9,
+                    0,
+                    &current.timezone,
+                    "shift_forward",
+                    "first_occurrence",
+                );
+                (ds.to_string(), ms)
+            }
+            (None, None) => unreachable!("guarded above"),
+        };
+        self.conn
+            .execute(
+                "UPDATE commitments
+                 SET due_local_date = ?1, due_at_ms = ?2,
+                     version = version + 1, updated_at_ms = ?3
+                 WHERE commitment_id = ?4",
+                params![new_date, new_ms, now_ms, commitment_id],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        self.get_commitment(commitment_id)
+    }
+
+    /// Phase 2 slice A: cancels an upcoming commitment. This is the only
+    /// transition that reaches the `cancelled` status. Cancelling an
+    /// already-cancelled commitment is a safe no-op returning the record;
+    /// a completed commitment cannot be cancelled.
+    pub fn cancel_commitment(
+        &mut self,
+        commitment_id: &str,
+        now_ms: i64,
+    ) -> Result<CommitmentRecord, ContractError> {
+        let current = self.get_commitment(commitment_id)?;
+        match current.status.as_str() {
+            "cancelled" => return Ok(current),
+            "upcoming" => {}
+            other => {
+                return Err(ContractError::InvalidState(format!(
+                    "commitment '{commitment_id}' is {other} and cannot be cancelled"
+                )));
+            }
+        }
+        self.conn
+            .execute(
+                "UPDATE commitments
+                 SET status = 'cancelled', version = version + 1, updated_at_ms = ?1
+                 WHERE commitment_id = ?2",
+                params![now_ms, commitment_id],
+            )
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        self.get_commitment(commitment_id)
+    }
+
     pub fn get_commitment(&self, commitment_id: &str) -> Result<CommitmentRecord, ContractError> {
         self.conn
             .query_row(

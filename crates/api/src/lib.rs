@@ -26,14 +26,15 @@ use cognitive_career::{
     MockApplicationView, MockDecisionWire, PreparedApplication,
 };
 use cognitive_contracts::ops::{
-    CaptureInboxRequest, CommitmentRecord, ConfirmCommitmentRequest, InboxItem, NeedsReviewView,
-    NodeHealthView, ReviewDecisionRequest, ReviewDecisionResult, SystemHealthSnapshot, TodayView,
-    WorkerRegistration,
+    ApprovalDecision, ApprovalDecisionResult, ApprovalRecord, CaptureInboxRequest,
+    CommitmentRecord, ConfirmCommitmentRequest, CreateTaskRequest, InboxItem, NeedsReviewView,
+    NodeHealthView, ReviewDecisionRequest, ReviewDecisionResult, SystemHealthSnapshot, TaskListItem,
+    TodayView, WorkerRegistration,
 };
 use cognitive_contracts::{
     sha256_hex, ContractError, ControllerEndpoint, ControllerHost, GoalSummary, IssuedApproval,
-    LeasedTask, ProposedAction, SubmitGoalRequest, TaskCancelOutcome, ThreadReplyCompletion,
-    ThreadReplyContext, ThreadReplyMessage, VerifiedEffectEvidence,
+    LeasedTask, ProposedAction, SubmitGoalRequest, TaskCancelOutcome, TaskStatus,
+    ThreadReplyCompletion, ThreadReplyContext, ThreadReplyMessage, VerifiedEffectEvidence,
 };
 use cognitive_dashboard::{
     render_dashboard_html, render_mobile_companion_html, DashboardModel,
@@ -935,7 +936,19 @@ pub fn build_authenticated_router(state: ApiServerState) -> Router {
         .route("/v1/control/pause", post(handle_set_pause))
         .route("/v1/inbox", get(handle_list_inbox).post(handle_capture_inbox))
         .route("/v1/inbox/confirm", post(handle_confirm_commitment))
+        .route("/v1/tasks", post(handle_create_task).get(handle_list_tasks))
+        .route("/v1/commitments", get(handle_list_commitments))
         .route("/v1/commitments/{commitment_id}/complete", post(handle_complete_commitment))
+        .route("/v1/commitments/{commitment_id}/snooze", post(handle_snooze_commitment))
+        .route(
+            "/v1/commitments/{commitment_id}/reschedule",
+            post(handle_reschedule_commitment),
+        )
+        .route("/v1/commitments/{commitment_id}/cancel", post(handle_cancel_commitment))
+        .route("/v1/approvals", get(handle_list_approvals))
+        .route("/v1/approvals/{id}/approve", post(handle_approve_approval))
+        .route("/v1/approvals/{id}/reject", post(handle_reject_approval))
+        .route("/v1/approvals/{id}/defer", post(handle_defer_approval))
         .route("/v1/today", get(handle_today_view))
         .route("/v1/review", get(handle_needs_review))
         .route("/v1/review/decide", post(handle_review_decide))
@@ -1341,6 +1354,236 @@ async fn handle_complete_commitment(
     ctl.complete_commitment(&commitment_id, &body.outcome_note, body.now_ms)
         .map(Json)
         .map_err(map_error_response)
+}
+
+/// `POST /v1/tasks` (Phase 2 slice A): owner-submitted task through
+/// the existing executive. The client supplies no clock (SEC-P2-01):
+/// creation time is controller time. Only `classify_note` is executable
+/// today; other `goal_kind`s are rejected by the controller with 422.
+#[derive(Debug, Deserialize)]
+struct CreateTaskWire {
+    request_id: String,
+    title: String,
+    #[serde(default)]
+    goal_kind: Option<String>,
+    input_text: String,
+    #[serde(default)]
+    input_ref: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    priority: Option<i32>,
+}
+
+async fn handle_create_task(
+    State(state): State<ApiServerState>,
+    Json(body): Json<CreateTaskWire>,
+) -> Result<Json<TaskListItem>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.create_task(
+        &CreateTaskRequest {
+            request_id: body.request_id,
+            title: body.title,
+            goal_kind: body.goal_kind.unwrap_or_else(|| "classify_note".to_string()),
+            input_text: body.input_text,
+            input_ref: body.input_ref,
+            scope: body.scope.unwrap_or_else(|| "notes.local".to_string()),
+            priority: body.priority.unwrap_or(50),
+        },
+        clock_or_system_ms(None),
+    )
+    .map(Json)
+    .map_err(map_error_response)
+}
+
+/// `GET /v1/tasks` (Phase 2 slice A): durable task list with `status`
+/// filter and `limit`/`offset` pagination (defaults 50/0, limit clamped
+/// to 1..=200 by the store). An unknown status value is 422.
+#[derive(Debug, Deserialize)]
+struct TaskListQuery {
+    status: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
+async fn handle_list_tasks(
+    State(state): State<ApiServerState>,
+    Query(q): Query<TaskListQuery>,
+) -> Result<Json<Vec<TaskListItem>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let status = match q.status.as_deref() {
+        None | Some("") => None,
+        Some(raw) => Some(TaskStatus::parse(raw).map_err(map_error_response)?),
+    };
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.list_tasks(status, q.limit.unwrap_or(50), q.offset.unwrap_or(0))
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+/// `GET /v1/commitments` (Phase 2 slice A): durable commitment list
+/// with `status` filter (`upcoming` / `completed` / `cancelled`) and
+/// `limit`/`offset` pagination.
+#[derive(Debug, Deserialize)]
+struct CommitmentListQuery {
+    status: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
+async fn handle_list_commitments(
+    State(state): State<ApiServerState>,
+    Query(q): Query<CommitmentListQuery>,
+) -> Result<Json<Vec<CommitmentRecord>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.list_commitments(
+        q.status.as_deref(),
+        q.limit.unwrap_or(50),
+        q.offset.unwrap_or(0),
+    )
+    .map(Json)
+    .map_err(map_error_response)
+}
+
+/// `POST /v1/commitments/{id}/snooze` (Phase 2 slice A): snooze an
+/// upcoming commitment by `snooze_ms` (a duration, 1 ms .. 30 days). The
+/// new deadline is computed from server time only (SEC-P2-01); no client
+/// clock is accepted. Non-upcoming commitments are 422, unknown ids 404.
+#[derive(Debug, Deserialize)]
+struct SnoozeCommitmentWire {
+    snooze_ms: i64,
+}
+
+async fn handle_snooze_commitment(
+    State(state): State<ApiServerState>,
+    AxumPath(commitment_id): AxumPath<String>,
+    Json(body): Json<SnoozeCommitmentWire>,
+) -> Result<Json<CommitmentRecord>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.snooze_commitment(&commitment_id, body.snooze_ms, clock_or_system_ms(None))
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+/// `POST /v1/commitments/{id}/reschedule` (Phase 2 slice A): move an
+/// upcoming commitment to a new local date and/or explicit instant.
+/// An explicit instant must be in the future per server time
+/// (SEC-P2-01). Non-upcoming commitments are 422, unknown ids 404.
+#[derive(Debug, Deserialize)]
+struct RescheduleCommitmentWire {
+    due_local_date: Option<String>,
+    due_at_ms: Option<i64>,
+}
+
+async fn handle_reschedule_commitment(
+    State(state): State<ApiServerState>,
+    AxumPath(commitment_id): AxumPath<String>,
+    Json(body): Json<RescheduleCommitmentWire>,
+) -> Result<Json<CommitmentRecord>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.reschedule_commitment(
+        &commitment_id,
+        body.due_local_date.as_deref(),
+        body.due_at_ms,
+        clock_or_system_ms(None),
+    )
+    .map(Json)
+    .map_err(map_error_response)
+}
+
+/// `POST /v1/commitments/{id}/cancel` (Phase 2 slice A): cancel an
+/// upcoming commitment. This is the only transition that reaches the
+/// `cancelled` status. Re-cancelling is a safe no-op returning the
+/// record; a completed commitment cannot be cancelled (422).
+async fn handle_cancel_commitment(
+    State(state): State<ApiServerState>,
+    AxumPath(commitment_id): AxumPath<String>,
+) -> Result<Json<CommitmentRecord>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.cancel_commitment(&commitment_id, clock_or_system_ms(None))
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+/// `GET /v1/approvals` (Phase 2 slice A): durable approval list with
+/// `state` filter (`pending`, `pending_review`, `decided`, `approved`,
+/// `rejected`, `revoked`) and `limit`/`offset` pagination. Expiry is
+/// judged by server time (`is_expired`).
+#[derive(Debug, Deserialize)]
+struct ApprovalListQuery {
+    state: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
+async fn handle_list_approvals(
+    State(state): State<ApiServerState>,
+    Query(q): Query<ApprovalListQuery>,
+) -> Result<Json<Vec<ApprovalRecord>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.list_approvals(
+        q.state.as_deref(),
+        q.limit.unwrap_or(50),
+        q.offset.unwrap_or(0),
+        clock_or_system_ms(None),
+    )
+    .map(Json)
+    .map_err(map_error_response)
+}
+
+/// `POST /v1/approvals/{id}/approve|reject|defer` (Phase 2 slice A):
+/// dedicated owner decisions on a pending approval. Only
+/// valid-for-current-state actions are accepted: already-decided is
+/// 422, expired is 403, approve requires the current action digest
+/// (403 on mismatch). Defer leaves the request pending and recorded,
+/// never approves. No client clock is accepted (SEC-P2-01).
+#[derive(Debug, Deserialize)]
+struct ApprovalDecideWire {
+    expected_version: Option<i64>,
+    current_action_digest: Option<String>,
+    decided_by: Option<String>,
+}
+
+async fn decide_approval(
+    state: ApiServerState,
+    approval_id: String,
+    body: ApprovalDecideWire,
+    decision: ApprovalDecision,
+) -> Result<Json<ApprovalDecisionResult>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.decide_approval(
+        &approval_id,
+        decision,
+        body.expected_version,
+        body.current_action_digest.as_deref(),
+        body.decided_by.as_deref().unwrap_or("owner"),
+        clock_or_system_ms(None),
+    )
+    .map(Json)
+    .map_err(map_error_response)
+}
+
+async fn handle_approve_approval(
+    State(state): State<ApiServerState>,
+    AxumPath(approval_id): AxumPath<String>,
+    Json(body): Json<ApprovalDecideWire>,
+) -> Result<Json<ApprovalDecisionResult>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    decide_approval(state, approval_id, body, ApprovalDecision::Approve).await
+}
+
+async fn handle_reject_approval(
+    State(state): State<ApiServerState>,
+    AxumPath(approval_id): AxumPath<String>,
+    Json(body): Json<ApprovalDecideWire>,
+) -> Result<Json<ApprovalDecisionResult>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    decide_approval(state, approval_id, body, ApprovalDecision::Reject).await
+}
+
+async fn handle_defer_approval(
+    State(state): State<ApiServerState>,
+    AxumPath(approval_id): AxumPath<String>,
+    Json(body): Json<ApprovalDecideWire>,
+) -> Result<Json<ApprovalDecisionResult>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    decide_approval(state, approval_id, body, ApprovalDecision::Defer).await
 }
 
 async fn handle_today_view(

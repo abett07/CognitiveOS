@@ -34,6 +34,7 @@ use cognitive_contracts::{
     sha256_hex, ContractError, GoalSummary, IssuedApproval, LeasedTask, ProposedAction,
     SubmitGoalRequest, TaskCancelOutcome, TaskStatus, VerifiedEffectEvidence,
 };
+use cognitive_contracts::ops::{TaskEventSummary, TaskListItem};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
@@ -82,6 +83,78 @@ pub enum CompletionWorkbookKind {
     Builtin,
     /// A bounded-synthesized normalizer program, bound by its exact digest.
     SynthesizedProgram { program_digest: String },
+}
+
+/// Phase 2 slice A: shared task-list projection. The title resolves to
+/// the thread title for `thread_message` tasks and to the task `input_ref`
+/// otherwise; the latest history row is the task's last meaningful event;
+/// the scalar subquery is the oldest still-pending approval gating it.
+const TASK_LIST_SELECT: &str = "
+    SELECT t.task_id, t.goal_id, t.task_kind,
+           COALESCE(ct.title, t.input_ref),
+           t.scope, t.status, t.status_reason, t.version,
+           t.created_at_ms, t.updated_at_ms,
+           h.from_status, h.to_status, h.reason, h.recorded_at_ms,
+           (SELECT a.approval_id FROM approvals a
+             WHERE a.task_id = t.task_id
+               AND a.approval_state = 'pending_review'
+               AND a.revoked_at_ms IS NULL
+             ORDER BY a.issued_at_ms ASC LIMIT 1)
+    FROM tasks t
+    LEFT JOIN conversation_threads ct
+           ON ct.thread_id = t.input_ref AND t.task_kind = 'thread_message'
+    LEFT JOIN task_history h
+           ON h.history_id = (SELECT MAX(history_id) FROM task_history WHERE task_id = t.task_id)
+";
+
+/// Raw task-list row (column order matches `TASK_LIST_SELECT`); the
+/// status string is parsed into `TaskStatus` here so a corrupt row
+/// surfaces as a real `ContractError`, not a rusqlite conversion error.
+#[allow(clippy::type_complexity)]
+type RawTaskListRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    i64,
+    i64,
+    i64,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+);
+
+fn map_task_list_row(row: RawTaskListRow) -> Result<TaskListItem, ContractError> {
+    let last_event = match row.11 {
+        Some(to_status) => Some(TaskEventSummary {
+            from_status: row.10,
+            to_status,
+            reason: row.12,
+            recorded_at_ms: row.13.ok_or_else(|| {
+                ContractError::InvalidState("task_history row without recorded_at_ms".into())
+            })?,
+        }),
+        None => None,
+    };
+    Ok(TaskListItem {
+        task_id: row.0,
+        goal_id: row.1,
+        task_kind: row.2,
+        title: row.3,
+        scope: row.4,
+        status: TaskStatus::parse(&row.5)?,
+        status_reason: row.6,
+        version: row.7,
+        created_at_ms: row.8,
+        updated_at_ms: row.9,
+        last_event,
+        required_approval_id: row.14,
+    })
 }
 
 impl DurableStore {
@@ -1534,6 +1607,88 @@ impl DurableStore {
         })
     }
 
+    /// Phase 2 slice A: durable task list. One row per task with its
+    /// human-readable title (`conversation_threads.title` for
+    /// `thread_message` tasks, otherwise the task `input_ref`), current
+    /// state, latest `task_history` event, related goal, and the pending
+    /// approval gating it (if any). Newest first.
+    pub fn list_tasks(
+        &self,
+        status: Option<TaskStatus>,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<TaskListItem>, ContractError> {
+        let limit = limit.clamp(1, 200);
+        let offset = offset.max(0);
+        let sql = format!(
+            "{TASK_LIST_SELECT} WHERE (?1 IS NULL OR t.status = ?1)
+             ORDER BY t.created_at_ms DESC, t.task_id ASC
+             LIMIT ?2 OFFSET ?3"
+        );
+        let mut stmt = self
+            .conn
+            .prepare(&sql)
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![status.map(|s| s.as_str()), limit, offset], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, i64>(7)?,
+                    r.get::<_, i64>(8)?,
+                    r.get::<_, i64>(9)?,
+                    r.get::<_, Option<String>>(10)?,
+                    r.get::<_, Option<String>>(11)?,
+                    r.get::<_, Option<String>>(12)?,
+                    r.get::<_, Option<i64>>(13)?,
+                    r.get::<_, Option<String>>(14)?,
+                ))
+            })
+            .map_err(|e| ContractError::Storage(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        rows.into_iter().map(map_task_list_row).collect()
+    }
+
+    /// Phase 2 slice A: one durable task as a list item. Unknown tasks
+    /// are `NotFound`.
+    pub fn get_task(&self, task_id: &str) -> Result<TaskListItem, ContractError> {
+        let row = self
+            .conn
+            .query_row(
+                &format!("{TASK_LIST_SELECT} WHERE t.task_id = ?1"),
+                params![task_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, Option<String>>(6)?,
+                        r.get::<_, i64>(7)?,
+                        r.get::<_, i64>(8)?,
+                        r.get::<_, i64>(9)?,
+                        r.get::<_, Option<String>>(10)?,
+                        r.get::<_, Option<String>>(11)?,
+                        r.get::<_, Option<String>>(12)?,
+                        r.get::<_, Option<i64>>(13)?,
+                        r.get::<_, Option<String>>(14)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| ContractError::Storage(e.to_string()))?
+            .ok_or_else(|| ContractError::NotFound(format!("task '{task_id}'")))?;
+        map_task_list_row(row)
+    }
+
     /// Read-only task status lookup (Phase 1 slice D): backs the worker's
     /// cooperative-cancellation check (`ControllerService::is_task_cancelled`).
     /// Unknown tasks are `NotFound`.
@@ -2525,6 +2680,434 @@ mod tests {
         assert!(matches!(
             store.cancel_task("task-does-not-exist", "x", 2_000),
             Err(ContractError::NotFound(_))
+        ));
+    }
+
+    /// Phase 2 slice A: `list_tasks` returns created tasks newest-first
+    /// with title, state, last event and goal link; status filter and
+    /// pagination narrow it; `get_task` is 404 for unknown ids.
+    #[test]
+    fn phase2_list_tasks_returns_created_task_with_title_state_and_last_event() {
+        let tmp = TempDir::new().expect("tempdir");
+        let db_path = tmp.path().join("controller.db");
+        let mut store = DurableStore::open(&db_path).expect("open store");
+        let now_ms = 1_772_300_000_000_i64;
+        let summary = submit_classify_note_goal(&mut store, "req-list-1", b"note one", now_ms);
+        let summary2 =
+            submit_classify_note_goal(&mut store, "req-list-2", b"note two", now_ms + 1_000);
+
+        let all = store.list_tasks(None, 50, 0).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].task_id, summary2.task_id, "newest first");
+        assert_eq!(all[0].title, "fixtures/req-list-2.txt");
+        assert_eq!(all[0].task_kind, "classify_note");
+        assert_eq!(all[0].status, TaskStatus::Queued);
+        assert_eq!(all[0].goal_id, summary2.goal_id);
+        assert_eq!(all[0].required_approval_id, None);
+        let ev = all[0].last_event.as_ref().expect("last event");
+        assert_eq!(ev.to_status, "queued");
+        assert_eq!(ev.from_status, None);
+        assert_eq!(ev.reason.as_deref(), Some("goal_submitted"));
+        assert_eq!(ev.recorded_at_ms, now_ms + 1_000);
+
+        assert_eq!(store.list_tasks(Some(TaskStatus::Queued), 50, 0).unwrap().len(), 2);
+        assert!(store
+            .list_tasks(Some(TaskStatus::Completed), 50, 0)
+            .unwrap()
+            .is_empty());
+        let page = store.list_tasks(None, 1, 1).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].task_id, summary.task_id);
+
+        let one = store.get_task(&summary.task_id).unwrap();
+        assert_eq!(one.title, "fixtures/req-list-1.txt");
+        assert!(matches!(
+            store.get_task("task-nope"),
+            Err(ContractError::NotFound(_))
+        ));
+    }
+
+    fn confirm_test_commitment(
+        store: &mut DurableStore,
+        request_id: &str,
+        title: &str,
+        now_ms: i64,
+    ) -> cognitive_contracts::ops::CommitmentRecord {
+        let captured = store
+            .capture_inbox_item(
+                &cognitive_contracts::ops::CaptureInboxRequest {
+                    request_id: format!("{request_id}-inb"),
+                    raw_text: format!("{title} raw"),
+                    source: "test".into(),
+                    scope: "personal".into(),
+                    url_ref: None,
+                    owner_timezone: "America/Chicago".into(),
+                },
+                now_ms,
+            )
+            .unwrap();
+        store
+            .confirm_inbox_commitment(
+                &cognitive_contracts::ops::ConfirmCommitmentRequest {
+                    confirm_request_id: format!("{request_id}-confirm"),
+                    inbox_id: captured.inbox_id,
+                    title: title.into(),
+                    due_local_date: Some("2026-12-20".into()),
+                    due_at_ms: None,
+                    is_all_day: true,
+                    timezone: "America/Chicago".into(),
+                },
+                now_ms + 1_000,
+            )
+            .unwrap()
+    }
+
+    /// Phase 2 slice A: commitment snooze / reschedule / cancel persist
+    /// (re-read + reopen), the list reflects each transition, and
+    /// `cancelled` becomes reachable only through `cancel_commitment`.
+    #[test]
+    fn phase2_commitment_snooze_reschedule_cancel_persist_and_list() {
+        let tmp = TempDir::new().expect("tempdir");
+        let db_path = tmp.path().join("controller.db");
+        let mut store = DurableStore::open(&db_path).expect("open store");
+        let now_ms = 1_772_300_000_000_i64;
+        let c1 = confirm_test_commitment(&mut store, "cmt-a", "Call the dentist", now_ms);
+        let c2 = confirm_test_commitment(&mut store, "cmt-b", "Buy milk", now_ms + 5_000);
+        assert_eq!(c1.status, "upcoming");
+        assert_eq!(c1.due_local_date.as_deref(), Some("2026-12-20"));
+
+        assert_eq!(
+            store.list_commitments(Some("upcoming"), 50, 0).unwrap().len(),
+            2
+        );
+        assert!(matches!(
+            store.list_commitments(Some("bogus"), 50, 0),
+            Err(ContractError::InvalidState(_))
+        ));
+
+        // Snooze by one hour from server time; the new deadline is exact.
+        let snooze_now = now_ms + 10_000;
+        let snoozed = store
+            .snooze_commitment(&c1.commitment_id, 3_600_000, snooze_now)
+            .unwrap();
+        assert_eq!(snoozed.due_at_ms, Some(snooze_now + 3_600_000));
+        assert_eq!(snoozed.version, c1.version + 1);
+        assert!(snoozed.due_local_date.is_some());
+        assert_eq!(
+            store.get_commitment(&c1.commitment_id).unwrap().due_at_ms,
+            Some(snooze_now + 3_600_000),
+            "snooze persisted"
+        );
+        assert!(matches!(
+            store.snooze_commitment(&c1.commitment_id, 0, snooze_now),
+            Err(ContractError::InvalidState(_))
+        ));
+        assert!(matches!(
+            store.snooze_commitment("cmt-nope", 60_000, snooze_now),
+            Err(ContractError::NotFound(_))
+        ));
+
+        // Reschedule by date resolves to 09:00 local in the commitment tz.
+        let resched = store
+            .reschedule_commitment(&c1.commitment_id, Some("2026-12-25"), None, snooze_now + 20_000)
+            .unwrap();
+        assert_eq!(resched.due_local_date.as_deref(), Some("2026-12-25"));
+        let expected_ms = crate::inbox_today::local_wall_to_utc_ms(
+            2026,
+            12,
+            25,
+            9,
+            0,
+            "America/Chicago",
+            "shift_forward",
+            "first_occurrence",
+        )
+        .unwrap();
+        assert_eq!(resched.due_at_ms, Some(expected_ms));
+        // Past explicit instant and empty reschedule are rejected.
+        assert!(matches!(
+            store.reschedule_commitment(&c1.commitment_id, None, Some(snooze_now), snooze_now + 30_000),
+            Err(ContractError::InvalidState(_))
+        ));
+        assert!(matches!(
+            store.reschedule_commitment(&c1.commitment_id, None, None, snooze_now + 30_000),
+            Err(ContractError::InvalidState(_))
+        ));
+        // Explicit future instant wins over the date.
+        let future_ms = snooze_now + 90_000_000;
+        let resched2 = store
+            .reschedule_commitment(
+                &c1.commitment_id,
+                Some("2026-12-31"),
+                Some(future_ms),
+                snooze_now + 40_000,
+            )
+            .unwrap();
+        assert_eq!(resched2.due_at_ms, Some(future_ms));
+
+        // Cancel makes `cancelled` reachable and the list reflects it.
+        let cancelled = store
+            .cancel_commitment(&c2.commitment_id, snooze_now + 50_000)
+            .unwrap();
+        assert_eq!(cancelled.status, "cancelled");
+        assert_eq!(cancelled.version, c2.version + 1);
+        assert_eq!(cancelled.completed_at_ms, None);
+        let upcoming = store.list_commitments(Some("upcoming"), 50, 0).unwrap();
+        assert_eq!(upcoming.len(), 1);
+        assert_eq!(upcoming[0].commitment_id, c1.commitment_id);
+        assert_eq!(
+            store.list_commitments(Some("cancelled"), 50, 0).unwrap().len(),
+            1
+        );
+        // Re-cancel is a safe no-op; snooze/reschedule on cancelled fail.
+        let again = store
+            .cancel_commitment(&c2.commitment_id, snooze_now + 60_000)
+            .unwrap();
+        assert_eq!(again.status, "cancelled");
+        assert_eq!(again.version, cancelled.version);
+        assert!(matches!(
+            store.snooze_commitment(&c2.commitment_id, 60_000, snooze_now + 70_000),
+            Err(ContractError::InvalidState(_))
+        ));
+        assert!(matches!(
+            store.reschedule_commitment(&c2.commitment_id, Some("2026-12-26"), None, snooze_now + 70_000),
+            Err(ContractError::InvalidState(_))
+        ));
+        // A completed commitment cannot be cancelled.
+        store
+            .complete_commitment(&c1.commitment_id, "done", snooze_now + 80_000)
+            .unwrap();
+        assert!(matches!(
+            store.cancel_commitment(&c1.commitment_id, snooze_now + 90_000),
+            Err(ContractError::InvalidState(_))
+        ));
+
+        // Persisted across reopen.
+        drop(store);
+        let reopened = DurableStore::open(&db_path).unwrap();
+        assert_eq!(
+            reopened.get_commitment(&c2.commitment_id).unwrap().status,
+            "cancelled"
+        );
+        assert_eq!(
+            reopened.get_commitment(&c1.commitment_id).unwrap().status,
+            "completed"
+        );
+    }
+
+    fn make_pending_approval(
+        store: &mut DurableStore,
+        request_id: &str,
+        ttl_ms: i64,
+        now_ms: i64,
+    ) -> (String, String, String) {
+        let summary = submit_classify_note_goal(store, request_id, b"approval note", now_ms);
+        let proposal = ProposedAction {
+            task_id: summary.task_id.clone(),
+            attempt_id: format!("att-{request_id}"),
+            lease_generation: 0,
+            scope: "notes.local".into(),
+            action_type: ActionType::WriteClassificationArtifact,
+            schema_version: ACTION_SCHEMA_VERSION,
+            args: WriteArtifactArgs {
+                goal_id: summary.goal_id.clone(),
+                task_id: summary.task_id.clone(),
+                source_ref: format!("fixtures/{request_id}.txt"),
+                source_sha256: summary.input_sha256.clone(),
+                category: NoteCategory::Project,
+                backend_id: "test_fake:v1".into(),
+                is_test_fake: true,
+            },
+            target_path: format!("/tmp/sandbox/{}/classification.json", summary.task_id),
+        };
+        let digest = proposal.action_digest_sha256().unwrap();
+        let approval_id = store
+            .create_pending_review_approval(&proposal, ttl_ms, now_ms)
+            .unwrap();
+        (approval_id, digest, summary.task_id)
+    }
+
+    /// Phase 2 slice A: dedicated approval decisions persist — approve
+    /// re-queues, reject cancels, defer leaves pending and recorded;
+    /// expired approvals and digest mismatches fail closed; stale
+    /// versions do not commit.
+    #[test]
+    fn phase2_decide_approval_approve_reject_defer_expiry_digest_and_version() {
+        use cognitive_contracts::ops::ApprovalDecision;
+
+        let tmp = TempDir::new().expect("tempdir");
+        let db_path = tmp.path().join("controller.db");
+        let mut store = DurableStore::open(&db_path).expect("open store");
+        let now_ms = 1_772_300_000_000_i64;
+
+        // Approve path.
+        let (appr1, digest1, task1) = make_pending_approval(&mut store, "req-appr-1", 300_000, now_ms);
+        assert_eq!(
+            store.task_status(&task1).unwrap(),
+            TaskStatus::AwaitingApproval
+        );
+        let err = store
+            .decide_approval(
+                &appr1,
+                ApprovalDecision::Approve,
+                Some(1),
+                Some("00".repeat(32).as_str()),
+                "owner",
+                now_ms + 1_000,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, ContractError::ApprovalInvalid { .. }),
+            "wrong digest must fail closed, got: {err}"
+        );
+        assert!(matches!(
+            store.decide_approval(&appr1, ApprovalDecision::Approve, Some(1), None, "owner", now_ms + 1_000),
+            Err(ContractError::InvalidState(_))
+        ));
+        let stale = store
+            .decide_approval(
+                &appr1,
+                ApprovalDecision::Approve,
+                Some(99),
+                Some(&digest1),
+                "owner",
+                now_ms + 1_000,
+            )
+            .unwrap();
+        assert!(!stale.committed);
+        assert_eq!(
+            store.task_status(&task1).unwrap(),
+            TaskStatus::AwaitingApproval,
+            "stale version writes nothing"
+        );
+        let ok = store
+            .decide_approval(
+                &appr1,
+                ApprovalDecision::Approve,
+                Some(1),
+                Some(&digest1),
+                "owner",
+                now_ms + 2_000,
+            )
+            .unwrap();
+        assert!(ok.committed);
+        assert_eq!(ok.approval_state, "approved");
+        assert_eq!(ok.review_version, 2);
+        assert_eq!(ok.task_status, Some(TaskStatus::Queued));
+        assert_eq!(store.task_status(&task1).unwrap(), TaskStatus::Queued);
+        assert!(matches!(
+            store.decide_approval(&appr1, ApprovalDecision::Reject, None, None, "owner", now_ms + 3_000),
+            Err(ContractError::InvalidState(_))
+        ));
+        let decided = store
+            .list_approvals(Some("decided"), 50, 0, now_ms + 3_000)
+            .unwrap();
+        assert_eq!(decided.len(), 1);
+        assert_eq!(decided[0].approval_id, appr1);
+        assert!(!decided[0].is_expired);
+        assert!(store
+            .list_approvals(Some("pending"), 50, 0, now_ms + 3_000)
+            .unwrap()
+            .is_empty());
+
+        // Defer path: stays pending, version bumps, then approve with the
+        // new version works and the old version no longer commits.
+        let (appr2, digest2, task2) =
+            make_pending_approval(&mut store, "req-appr-2", 300_000, now_ms + 4_000);
+        let deferred = store
+            .decide_approval(&appr2, ApprovalDecision::Defer, Some(1), None, "owner", now_ms + 5_000)
+            .unwrap();
+        assert!(deferred.committed);
+        assert_eq!(deferred.approval_state, "pending_review");
+        assert_eq!(deferred.review_version, 2);
+        assert_eq!(deferred.task_status, Some(TaskStatus::AwaitingApproval));
+        assert_eq!(
+            store.task_status(&task2).unwrap(),
+            TaskStatus::AwaitingApproval
+        );
+        let still_pending = store
+            .list_approvals(Some("pending"), 50, 0, now_ms + 5_000)
+            .unwrap();
+        assert_eq!(still_pending.len(), 1);
+        assert_eq!(still_pending[0].approval_id, appr2);
+        let defer_rows: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM task_history WHERE task_id = ?1 AND reason LIKE 'approval_deferred_by:%'",
+                params![task2],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(defer_rows, 1, "deferral recorded in task_history");
+        let stale2 = store
+            .decide_approval(
+                &appr2,
+                ApprovalDecision::Approve,
+                Some(1),
+                Some(&digest2),
+                "owner",
+                now_ms + 6_000,
+            )
+            .unwrap();
+        assert!(!stale2.committed, "old version must not commit after defer");
+        let ok2 = store
+            .decide_approval(
+                &appr2,
+                ApprovalDecision::Approve,
+                Some(2),
+                Some(&digest2),
+                "owner",
+                now_ms + 6_000,
+            )
+            .unwrap();
+        assert!(ok2.committed);
+
+        // Reject path: task cancelled.
+        let (appr3, _d3, task3) =
+            make_pending_approval(&mut store, "req-appr-3", 300_000, now_ms + 7_000);
+        let rej = store
+            .decide_approval(&appr3, ApprovalDecision::Reject, None, None, "owner", now_ms + 8_000)
+            .unwrap();
+        assert!(rej.committed);
+        assert_eq!(rej.approval_state, "rejected");
+        assert_eq!(rej.task_status, Some(TaskStatus::Cancelled));
+        assert_eq!(store.task_status(&task3).unwrap(), TaskStatus::Cancelled);
+
+        // Expired approval: decided after expiry fails closed, the list
+        // flags it expired, and defer is rejected too.
+        let (appr4, digest4, _t4) =
+            make_pending_approval(&mut store, "req-appr-4", 1_000, now_ms + 9_000);
+        let err = store
+            .decide_approval(
+                &appr4,
+                ApprovalDecision::Approve,
+                None,
+                Some(&digest4),
+                "owner",
+                now_ms + 20_000,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&err, ContractError::ApprovalInvalid { reason, .. } if reason == "approval_expired"),
+            "unexpected: {err}"
+        );
+        let listed = store
+            .list_approvals(Some("pending"), 50, 0, now_ms + 20_000)
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].approval_id, appr4);
+        assert!(listed[0].is_expired);
+        assert!(matches!(
+            store.decide_approval(&appr4, ApprovalDecision::Defer, None, None, "owner", now_ms + 20_000),
+            Err(ContractError::ApprovalInvalid { .. })
+        ));
+        assert!(matches!(
+            store.decide_approval("appr-nope", ApprovalDecision::Approve, None, Some("x"), "owner", now_ms),
+            Err(ContractError::NotFound(_))
+        ));
+        assert!(matches!(
+            store.list_approvals(Some("bogus"), 50, 0, now_ms),
+            Err(ContractError::InvalidState(_))
         ));
     }
 }

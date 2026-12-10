@@ -706,6 +706,84 @@ pub trait ControllerHost: ControllerEndpoint + Send + 'static {
         decision: &ops::ReviewDecisionRequest,
         now_ms: i64,
     ) -> Result<ops::ReviewDecisionResult, ContractError>;
+
+    /// Phase 2 slice A: owner-submitted task through the existing
+    /// executive (goal + queued task in one transaction, via
+    /// `submit_goal`). Only executable `goal_kind`s are accepted.
+    fn create_task(
+        &mut self,
+        req: &ops::CreateTaskRequest,
+        now_ms: i64,
+    ) -> Result<ops::TaskListItem, ContractError>;
+
+    /// Phase 2 slice A: durable task list (status filter + pagination).
+    fn list_tasks(
+        &self,
+        status: Option<TaskStatus>,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<ops::TaskListItem>, ContractError>;
+
+    fn get_task(&self, task_id: &str) -> Result<ops::TaskListItem, ContractError>;
+
+    /// Phase 2 slice A: durable commitment list (status filter +
+    /// pagination).
+    fn list_commitments(
+        &self,
+        status: Option<&str>,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<ops::CommitmentRecord>, ContractError>;
+
+    /// Phase 2 slice A: snooze an upcoming commitment by a duration.
+    /// The new deadline is computed from server time only (SEC-P2-01):
+    /// the caller supplies a duration, never a clock reading.
+    fn snooze_commitment(
+        &mut self,
+        commitment_id: &str,
+        snooze_ms: i64,
+        now_ms: i64,
+    ) -> Result<ops::CommitmentRecord, ContractError>;
+
+    fn reschedule_commitment(
+        &mut self,
+        commitment_id: &str,
+        due_local_date: Option<&str>,
+        due_at_ms: Option<i64>,
+        now_ms: i64,
+    ) -> Result<ops::CommitmentRecord, ContractError>;
+
+    /// Phase 2 slice A: cancel an upcoming commitment. This is the only
+    /// transition that reaches the `cancelled` status.
+    fn cancel_commitment(
+        &mut self,
+        commitment_id: &str,
+        now_ms: i64,
+    ) -> Result<ops::CommitmentRecord, ContractError>;
+
+    /// Phase 2 slice A: durable approval list (state filter +
+    /// pagination). `state` accepts `pending`, `pending_review`,
+    /// `decided`, `approved`, `rejected`, `revoked`.
+    fn list_approvals(
+        &self,
+        state: Option<&str>,
+        limit: i64,
+        offset: i64,
+        now_ms: i64,
+    ) -> Result<Vec<ops::ApprovalRecord>, ContractError>;
+
+    /// Phase 2 slice A: dedicated approve / reject / defer decision on a
+    /// pending approval. `Defer` leaves the request pending and recorded;
+    /// it never approves.
+    fn decide_approval(
+        &mut self,
+        approval_id: &str,
+        decision: ops::ApprovalDecision,
+        expected_version: Option<i64>,
+        current_action_digest: Option<&str>,
+        decided_by: &str,
+        now_ms: i64,
+    ) -> Result<ops::ApprovalDecisionResult, ContractError>;
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {

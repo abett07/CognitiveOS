@@ -287,6 +287,53 @@ impl ControllerService {
             .append_thread_reply_message(task_id, content, backend_id, now_ms)
     }
 
+    /// Phase 2 slice A: owner-submitted task through the existing
+    /// executive (`submit_goal`: goal + queued task + history + outbox in
+    /// one transaction). Only `classify_note` is accepted: the
+    /// executive's single non-chat action type is note classification
+    /// (`WriteClassificationArtifact`), so any other kind would queue a
+    /// task no worker can ever complete honestly. The input is inline
+    /// text, so the worker classifies the submitted bytes directly
+    /// (no file read); `input_ref` is only the human-readable label.
+    pub fn create_task(
+        &mut self,
+        req: &cognitive_contracts::ops::CreateTaskRequest,
+        now_ms: i64,
+    ) -> Result<cognitive_contracts::ops::TaskListItem, ContractError> {
+        if req.title.trim().is_empty() {
+            return Err(ContractError::InvalidState(
+                "task title must not be empty".into(),
+            ));
+        }
+        if req.input_text.trim().is_empty() {
+            return Err(ContractError::InvalidState(
+                "task input_text must not be empty".into(),
+            ));
+        }
+        if req.goal_kind != "classify_note" {
+            return Err(ContractError::InvalidState(format!(
+                "goal_kind '{}' is not executable: only 'classify_note' tasks can be created until routines/tools land (Phase 3)",
+                req.goal_kind
+            )));
+        }
+        let summary = self.store.submit_goal(
+            &SubmitGoalRequest {
+                request_id: req.request_id.clone(),
+                owner: "owner".to_string(),
+                scope: req.scope.clone(),
+                goal_kind: req.goal_kind.clone(),
+                input_ref: req
+                    .input_ref
+                    .clone()
+                    .unwrap_or_else(|| req.title.clone()),
+                input_bytes: req.input_text.clone().into_bytes(),
+                priority: req.priority,
+            },
+            now_ms,
+        )?;
+        self.store.get_task(&summary.task_id)
+    }
+
     /// Phase 1 slice A: owner-initiated task cancellation (RQ-29).
     pub fn cancel_task(
         &mut self,
@@ -882,6 +929,93 @@ impl ControllerHost for ControllerService {
         now_ms: i64,
     ) -> Result<TaskCancelOutcome, ContractError> {
         Self::cancel_task(self, task_id, reason, now_ms)
+    }
+
+    fn create_task(
+        &mut self,
+        req: &cognitive_contracts::ops::CreateTaskRequest,
+        now_ms: i64,
+    ) -> Result<cognitive_contracts::ops::TaskListItem, ContractError> {
+        Self::create_task(self, req, now_ms)
+    }
+
+    fn list_tasks(
+        &self,
+        status: Option<TaskStatus>,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<cognitive_contracts::ops::TaskListItem>, ContractError> {
+        self.store.list_tasks(status, limit, offset)
+    }
+
+    fn get_task(&self, task_id: &str) -> Result<cognitive_contracts::ops::TaskListItem, ContractError> {
+        self.store.get_task(task_id)
+    }
+
+    fn list_commitments(
+        &self,
+        status: Option<&str>,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<cognitive_contracts::ops::CommitmentRecord>, ContractError> {
+        self.store.list_commitments(status, limit, offset)
+    }
+
+    fn snooze_commitment(
+        &mut self,
+        commitment_id: &str,
+        snooze_ms: i64,
+        now_ms: i64,
+    ) -> Result<cognitive_contracts::ops::CommitmentRecord, ContractError> {
+        self.store.snooze_commitment(commitment_id, snooze_ms, now_ms)
+    }
+
+    fn reschedule_commitment(
+        &mut self,
+        commitment_id: &str,
+        due_local_date: Option<&str>,
+        due_at_ms: Option<i64>,
+        now_ms: i64,
+    ) -> Result<cognitive_contracts::ops::CommitmentRecord, ContractError> {
+        self.store
+            .reschedule_commitment(commitment_id, due_local_date, due_at_ms, now_ms)
+    }
+
+    fn cancel_commitment(
+        &mut self,
+        commitment_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_contracts::ops::CommitmentRecord, ContractError> {
+        self.store.cancel_commitment(commitment_id, now_ms)
+    }
+
+    fn list_approvals(
+        &self,
+        state: Option<&str>,
+        limit: i64,
+        offset: i64,
+        now_ms: i64,
+    ) -> Result<Vec<cognitive_contracts::ops::ApprovalRecord>, ContractError> {
+        self.store.list_approvals(state, limit, offset, now_ms)
+    }
+
+    fn decide_approval(
+        &mut self,
+        approval_id: &str,
+        decision: cognitive_contracts::ops::ApprovalDecision,
+        expected_version: Option<i64>,
+        current_action_digest: Option<&str>,
+        decided_by: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_contracts::ops::ApprovalDecisionResult, ContractError> {
+        self.store.decide_approval(
+            approval_id,
+            decision,
+            expected_version,
+            current_action_digest,
+            decided_by,
+            now_ms,
+        )
     }
 
     fn set_global_pause(
