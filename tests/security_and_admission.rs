@@ -324,3 +324,63 @@ fn clock_drift_resource_admission_epistemic_gate_and_priority_aging() {
         "aged background task (10+50=60) must not starve behind fresh priority=50"
     );
 }
+
+#[test]
+fn local_browser_sign_in_and_sign_out_use_the_existing_session() {
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let token = "synthetic-test-owner-session-0123456789";
+    let (_rt, addr, _handle) = spawn_test_server(temp.path(), token);
+    let base = format!("http://{addr}");
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build().unwrap();
+
+    let entry = client.get(format!("{base}/dashboard"))
+        .header(header::ACCEPT, "text/html").send().unwrap();
+    assert_eq!(entry.status(), 303);
+    assert_eq!(entry.headers()[header::LOCATION], "/sign-in");
+    let form = client.get(format!("{base}/sign-in")).send().unwrap();
+    assert_eq!(form.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(form.text().unwrap().contains("type=\"password\""));
+
+    let submit = |origin: &str, value: &str| client.post(format!("{base}/sign-in"))
+        .header(header::ORIGIN, origin).form(&[("secret", value)]).send().unwrap();
+    assert_eq!(submit("https://example.invalid", token).status(), 403);
+    assert_eq!(submit(&base, "wrong").status(), 401);
+    let signed_in = submit(&base, token);
+    assert_eq!(signed_in.status(), 303);
+    let cookie_header = signed_in.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie_header.contains("HttpOnly; SameSite=Strict; Secure;"));
+    let cookie = cookie_header.split(';').next().unwrap();
+    let dashboard = || client.get(format!("{base}/dashboard")).header(header::COOKIE, cookie).send().unwrap();
+    assert_eq!(dashboard().status(), 200);
+    let sign_out = || client.post(format!("{base}/sign-out")).header(header::COOKIE, cookie);
+    assert_eq!(sign_out().header(header::ORIGIN, "https://example.invalid").send().unwrap().status(), 403);
+    assert_eq!(dashboard().status(), 200);
+    assert_eq!(sign_out().header(header::ORIGIN, &base).send().unwrap().status(), 303);
+    assert_eq!(dashboard().status(), 401);
+}
+
+#[test]
+fn dashboard_default_search_finds_own_inbox_and_preserves_explicit_scope() {
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let token = "synthetic-test-inbox-search-0123456789";
+    let (rt, addr, handle) = spawn_test_server(temp.path(), token);
+    let base = format!("http://{addr}");
+    let client = reqwest::blocking::Client::new();
+    let text = "Inspect synthetic onboarding checklist";
+    assert_eq!(client.post(format!("{base}/dashboard/inbox/capture"))
+        .bearer_auth(token).form(&[("raw_text", text)]).send().unwrap().status(), 200);
+    let search = |scope: &str| client.get(format!("{base}/dashboard/search?q=onboarding{scope}"))
+        .bearer_auth(token).send().unwrap().text().unwrap();
+    assert!(search("").contains(text));
+    assert!(search("&scope=inbox.personal").contains(text));
+    assert!(!search("&scope=unrelated").contains(text));
+    handle.abort();
+    drop(rt);
+    let (_rt, addr, _handle) = spawn_test_server(temp.path(), token);
+    let reopened = client.get(format!("http://{addr}/dashboard/search?q=onboarding"))
+        .bearer_auth(token).send().unwrap().text().unwrap();
+    assert!(reopened.contains(text));
+}

@@ -46,3 +46,5 @@ Reusable, confirmed repository lessons across **Antigravity** and **Codex**. Upd
    - *Symptom:* An ingest from a second scope changed the excerpt cited in the first scope.
    - *Cause:* Schema v16 globally keys research sources by URL. The ingest lookup did not check the row's owning scope before changing it.
    - *Check & Scope:* Try the same URL from a second scope with an identical excerpt and then a different excerpt. Both paths must deny the write before changing freshness, publication time, digest, revision or cited text. Reopen the controller before reading the evidence.
+
+- Direct Chromium Snap launch can fail at `snap-confine` in the command runner even when the ordinary desktop user can run Chromium. Reproduce with the exact binary and a throwaway profile. The same headless browser passed from a temporary user-manager unit, with its sandbox active and its DevTools socket on loopback. Keep this distinction in browser test receipts.

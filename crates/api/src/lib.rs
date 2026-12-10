@@ -250,6 +250,13 @@ async fn bearer_auth_middleware(
     };
 
     if !bearer_ok && !session_ok {
+        let browser_navigation = req.method() == Method::GET
+            && req.headers().get(header::ACCEPT).and_then(|v| v.to_str().ok())
+                .is_some_and(|accept| accept.split(',').any(|item| item.trim().starts_with("text/html")))
+            && (req.uri().path() == "/dashboard" || req.uri().path().starts_with("/dashboard/"));
+        if browser_navigation && loopback_request_authority(&req).is_some() {
+            return axum::response::Redirect::to("/sign-in").into_response();
+        }
         return map_error_response(ContractError::Unauthorized(
             "missing or invalid bearer credential".to_string(),
         ))
@@ -334,6 +341,94 @@ async fn dashboard_security_middleware(req: Request, next: Next) -> Response {
         HeaderValue::from_static("same-origin"),
     );
     resp
+}
+
+fn loopback_request_authority(req: &Request) -> Option<axum::http::uri::Authority> {
+    let authority: axum::http::uri::Authority = req.headers()
+        .get(header::HOST)?.to_str().ok()?.parse().ok()?;
+    matches!(authority.host(), "127.0.0.1" | "localhost" | "[::1]")
+        .then_some(authority)
+}
+
+async fn browser_session_boundary(req: Request, next: Next) -> Response {
+    let Some(authority) = loopback_request_authority(&req) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    // Browser authentication is local HTTP only. Require the exact origin for both mutations.
+    if req.method() == Method::POST {
+        let expected = format!("http://{authority}");
+        if req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok())
+            != Some(expected.as_str())
+        {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+    let mut response = dashboard_security_middleware(req, next).await;
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn sign_in_page(status: StatusCode, message: &'static str) -> Response {
+    (status, Html(format!(r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in to CognitiveOS</title>
+<style>body{{font:1rem system-ui;max-width:32rem;margin:3rem auto;padding:0 1rem}}
+label,input,button{{display:block;margin:.75rem 0}}input{{width:100%;box-sizing:border-box}}</style>
+</head><body><main><h1>Sign in to CognitiveOS</h1><p role="status">{message}</p>
+<form action="/sign-in" method="post">
+<label for="secret">Controller secret</label>
+<input type="password" id="secret" name="secret" required autocomplete="current-password">
+<button type="submit">Sign in</button>
+</form></main></body></html>"#))).into_response()
+}
+
+async fn browser_sign_in_page() -> Response {
+    sign_in_page(StatusCode::OK, "Use your local controller secret.")
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserSignIn {
+    secret: String,
+}
+
+async fn browser_sign_in(
+    State(state): State<ApiServerState>,
+    Form(form): Form<BrowserSignIn>,
+) -> Response {
+    let result = {
+        let expected = state.expected_token.read().expect("token rwlock");
+        state.sessions.lock().expect("session mutex").login(
+            form.secret.as_bytes(), &expected, clock_or_system_ms(None), None,
+        )
+    };
+    match result {
+        Ok((token, _)) => browser_session_redirect("/dashboard", &token, false),
+        Err((StatusCode::TOO_MANY_REQUESTS, _)) => sign_in_page(
+            StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Wait one minute and try again.",
+        ),
+        Err((status, _)) => sign_in_page(status, "The controller secret was rejected."),
+    }
+}
+
+fn browser_session_redirect(path: &str, token: &str, clear: bool) -> Response {
+    let mut response = axum::response::Redirect::to(path).into_response();
+    let max_age = if clear { 0 } else { DEFAULT_SESSION_TTL_MS / 1000 };
+    let cookie = format!(
+        "{SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Strict; Secure; Path=/; Max-Age={max_age}"
+    );
+    response.headers_mut().insert(
+        header::SET_COOKIE, HeaderValue::from_str(&cookie).expect("hex session cookie"),
+    );
+    response
+}
+
+async fn browser_sign_out(State(state): State<ApiServerState>, req: Request) -> Response {
+    if let Some(token) = extract_session_cookie(&req) {
+        state.sessions.lock().expect("session mutex").logout(&token);
+    }
+    browser_session_redirect("/sign-in", "", true)
 }
 
 #[derive(Debug, Deserialize)]
@@ -671,12 +766,19 @@ pub fn build_authenticated_router(state: ApiServerState) -> Router {
             bearer_auth_middleware,
         ));
 
+    let browser_session_routes = Router::new()
+        .route("/sign-in", get(browser_sign_in_page).post(browser_sign_in))
+        .route("/sign-out", post(browser_sign_out))
+        .layer(axum::extract::DefaultBodyLimit::max(4096))
+        .route_layer(middleware::from_fn(browser_session_boundary));
+
     Router::new()
         .route(
             "/v1/auth/session",
             post(handle_session_login).get(handle_session_status),
         )
         .route("/v1/auth/logout", post(handle_session_logout))
+        .merge(browser_session_routes)
         .merge(protected_routes)
         .with_state(state)
 }

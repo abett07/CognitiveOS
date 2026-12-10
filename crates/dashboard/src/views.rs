@@ -88,7 +88,7 @@ pub(crate) fn render_nav(active_path: &str) -> String {
             label = html_escape(label),
         ));
     }
-    out.push_str("</nav>\n");
+    out.push_str("</nav>\n<form method=\"post\" action=\"/sign-out\"><button type=\"submit\">Sign out of local session</button></form>\n");
     out
 }
 
@@ -135,7 +135,7 @@ pub fn render_search_html(
     html.push_str(&format!(
         "<form class=\"stack\" method=\"get\" action=\"/dashboard/search\" aria-label=\"Universal search form\">\
          <input type=\"text\" name=\"q\" value=\"{q}\" placeholder=\"Search keyword...\" aria-label=\"Search query\" required>\
-         <input type=\"text\" name=\"scope\" value=\"{sc}\" placeholder=\"personal\" aria-label=\"Scope filter\">\
+         <input type=\"text\" name=\"scope\" value=\"{sc}\" placeholder=\"personal,inbox.personal\" aria-label=\"Scope filter (comma-separated)\">\
          <button type=\"submit\">Search</button></form>\n",
         q = html_escape(query),
         sc = html_escape(scope),

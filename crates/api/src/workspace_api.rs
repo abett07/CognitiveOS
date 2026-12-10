@@ -869,8 +869,10 @@ async fn handle_dash_search(
     Query(q): Query<SearchQuery>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let query_str = q.q.as_deref().unwrap_or("");
-    let scope_str = q.scope.as_deref().unwrap_or("personal");
-    let scopes = parse_csv_list(q.scopes.as_deref().or(q.scope.as_deref()), &["personal"]);
+    let scopes = parse_csv_list(
+        q.scopes.as_deref().or(q.scope.as_deref()), &["personal", "inbox.personal"],
+    );
+    let scope_str = scopes.join(",");
     let scope_refs: Vec<&str> = scopes.iter().map(String::as_str).collect();
     let ctl = state.controller.lock().expect("controller mutex");
     let hits = if query_str.trim().is_empty() {
@@ -879,7 +881,7 @@ async fn handle_dash_search(
         ctl.universal_search(&scope_refs, query_str, q.limit.unwrap_or(50))
             .map_err(map_error_response)?
     };
-    Ok(Html(render_search_html(query_str, scope_str, &hits, None)))
+    Ok(Html(render_search_html(query_str, &scope_str, &hits, None)))
 }
 
 fn render_workspace_for(

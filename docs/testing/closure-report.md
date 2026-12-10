@@ -180,3 +180,7 @@ Of the 170 required rows, 106 are PASS, 34 PARTIAL, 26 NOT_IMPLEMENTED, 3 OPEN a
 | `JOB-08` | P2 | Skill-gap and learning roadmap | Implement recurring role skill-gap analyzer and learning roadmap. |
 | `SEC-05` | P2 | Tamper-evident audit option | Implement hash-chained tamper-evident audit log option with host-compromise caveat. |
 | `LRN-07` | P2 | Personalized knowledge tests | Implement opt-in sanitized personalized recurring-workflow test generator. |
+
+## Browser entry repair checkpoint
+
+[Host: Ubuntu 26.04.1 Workstation] [Fixture: Loopback HTTP Wire Test] DOT-QA-001 and DOT-QA-002 passed engineering verification in real Chromium 158 and the five-test security/admission suite. The 197-row ledger and qualification counts stay at 106 required PASS and 64 unresolved until acceptance evidence supports a status change. Independent verification uses the build manifest in `var/dot-qa/stable-build.json` and is pending.
