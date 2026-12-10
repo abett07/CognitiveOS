@@ -46,6 +46,21 @@ use serde::{Deserialize, Serialize};
 use crate::{clock_or_system_ms, map_error_response, ApiErrorEnvelope, ApiServerState};
 
 pub trait ExtendedWorkspaceHost: Send + 'static {
+    fn assistant_view(&self, _thread: Option<&str>) -> Result<cognitive_memory::assistant::AssistantView, ContractError> {
+        Err(ContractError::NotFound("assistant unavailable".into()))
+    }
+    fn queue_assistant_turn(&mut self, _thread: Option<&str>, _key: &str, _prompt: &str, _now: i64) -> Result<String, ContractError> {
+        Err(ContractError::NotFound("assistant unavailable".into()))
+    }
+
+
+    fn claim_assistant_turn(&mut self, _now: i64) -> Result<Option<cognitive_memory::assistant::AssistantClaim>, ContractError> {
+        Ok(None)
+    }
+    fn finish_assistant_turn(&mut self, _claim: &cognitive_memory::assistant::AssistantClaim, _output: Option<(&str, &str)>, _now: i64) -> Result<bool, ContractError> {
+        Ok(false)
+    }
+
     fn universal_search(
         &self,
         allowed_scopes: &[&str],

@@ -800,6 +800,21 @@ impl CareerHost for ControllerService {
 }
 
 impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
+    fn assistant_view(&self, thread: Option<&str>) -> Result<cognitive_memory::assistant::AssistantView, ContractError> {
+        self.store.assistant_view(thread)
+    }
+    fn queue_assistant_turn(&mut self, thread: Option<&str>, key: &str, prompt: &str, now: i64) -> Result<String, ContractError> {
+        self.store.queue_assistant_turn(thread, key, prompt, now)
+    }
+
+
+    fn claim_assistant_turn(&mut self, now: i64) -> Result<Option<cognitive_memory::assistant::AssistantClaim>, ContractError> {
+        self.store.claim_assistant_turn(now)
+    }
+    fn finish_assistant_turn(&mut self, claim: &cognitive_memory::assistant::AssistantClaim, output: Option<(&str, &str)>, now: i64) -> Result<bool, ContractError> {
+        self.store.finish_assistant_turn(claim, output, now)
+    }
+
     fn universal_search(
         &self,
         allowed_scopes: &[&str],

@@ -9,6 +9,8 @@ use cognitive_api::{build_authenticated_router, validate_bind_security, ApiServe
 use cognitive_controller::ControllerService;
 use cognitive_policy::PolicyConfig;
 
+mod assistant;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "cognitive-controller",
@@ -54,6 +56,14 @@ struct Args {
 
     #[arg(long)]
     allow_labeled_test_fake: bool,
+
+    /// Optional loopback OpenAI-compatible endpoint for the browser Assistant.
+    #[arg(long, requires_all = ["assistant_model", "serve"])]
+    assistant_endpoint: Option<String>,
+
+    /// Model ID accepted by the configured loopback Assistant endpoint.
+    #[arg(long, requires = "assistant_endpoint")]
+    assistant_model: Option<String>,
 }
 
 fn now_unix_ms() -> i64 {
@@ -92,6 +102,12 @@ async fn main() -> Result<()> {
         .init();
 
     let args = Args::parse();
+    let assistant = match (&args.assistant_endpoint, &args.assistant_model) {
+        (Some(_), Some(_)) if std::env::var("COGOS_NO_LLM").as_deref() == Ok("1") => None,
+        (Some(endpoint), Some(model)) => Some(assistant::LocalAssistant::new(endpoint, model)?),
+        (None, None) => None,
+        _ => bail!("Assistant requires both loopback endpoint and model configuration"),
+    };
     if args.classical_dream_eval.is_some()
         && args.standing_tick_seconds.is_none()
         && !args.classical_dream_once
@@ -157,7 +173,9 @@ async fn main() -> Result<()> {
                 "expired_leases_requeued": expired,
             })
         );
-        let state = ApiServerState::new(svc, token);
+        let enabled = assistant.is_some();
+        let state = ApiServerState::new(svc, token).with_assistant_enabled(enabled);
+        let _assistant = assistant.map(|assistant| tokio::spawn(assistant.run(state.clone())));
         let router = build_authenticated_router(state.clone());
         let serve = async { axum::serve(listener, router).await };
         let maintenance = async {

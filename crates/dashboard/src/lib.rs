@@ -3,6 +3,7 @@
 //! Zero Node.js or external CDN dependencies; works offline and with inference disabled.
 //! Escapes all user/model/external text strictly to prevent XSS.
 
+pub mod assistant;
 pub mod views;
 pub use views::{
     render_connectors_html, render_evolution_html, render_intelligence_html, render_models_html,

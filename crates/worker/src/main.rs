@@ -461,7 +461,7 @@ fn main() -> Result<()> {
         let active_candidates = controller.list_active_evolution_candidates()?;
         let (active_prompts, active_skills) = split_active_evolution_capabilities(active_candidates);
         let local_caps = WorkerCapabilitiesResponse {
-            schema_version: 16,
+            schema_version: controller.store().current_schema_version()?,
             global_paused,
             evolution_paused: controller.store().evolution_status()?.evolution_paused,
             active_asda_skills: Vec::new(),

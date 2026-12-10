@@ -11,6 +11,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod assistant;
 pub mod workspace_api;
 pub use workspace_api::ExtendedWorkspaceHost;
 
@@ -142,6 +143,7 @@ impl<T: ControllerHost + CareerHost + ExtendedWorkspaceHost> FullControllerHost 
 #[derive(Clone)]
 pub struct ApiServerState {
     pub controller: Arc<Mutex<Box<dyn FullControllerHost>>>,
+    assistant_enabled: bool,
     expected_token: Arc<std::sync::RwLock<Vec<u8>>>,
     sessions: Arc<Mutex<OwnerSessionStore>>,
 }
@@ -150,9 +152,15 @@ impl ApiServerState {
     pub fn new<H: FullControllerHost>(controller: H, bearer_token: String) -> Self {
         Self {
             controller: Arc::new(Mutex::new(Box::new(controller))),
+            assistant_enabled: false,
             expected_token: Arc::new(std::sync::RwLock::new(bearer_token.into_bytes())),
             sessions: Arc::new(Mutex::new(OwnerSessionStore::default())),
         }
+    }
+
+    pub fn with_assistant_enabled(mut self, enabled: bool) -> Self {
+        self.assistant_enabled = enabled;
+        self
     }
 
     /// Atomically rotates the active bearer credential (`SEC-03`) and revokes all active
@@ -727,6 +735,7 @@ pub fn build_authenticated_router(state: ApiServerState) -> Router {
         .route("/dashboard/career/followup", post(handle_dashboard_followup))
         .route("/dashboard/inbox/capture", post(handle_dashboard_inbox_capture))
         .merge(workspace_api::extended_dashboard_routes())
+        .merge(assistant::routes())
         .route_layer(middleware::from_fn(dashboard_security_middleware));
 
     let protected_routes = Router::new()

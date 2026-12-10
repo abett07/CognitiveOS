@@ -63,6 +63,7 @@ pub(crate) const BASE_DASHBOARD_CSS: &str =
 
 pub(crate) fn render_nav(active_path: &str) -> String {
     let links = [
+        ("/dashboard/assistant", "Assistant"),
         ("/dashboard", "Overview"),
         ("/dashboard/models", "Model Lab"),
         ("/dashboard/observatory", "Observatory"),

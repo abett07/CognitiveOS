@@ -49,7 +49,7 @@ fn populated_v13_backup_upgrades_and_rollback_replays_retained_deletions() {
     std::fs::copy(&backup, &candidate).unwrap();
     std::fs::copy(&backup, &rollback).unwrap();
 
-    let mut v16 = DurableStore::open(&candidate).unwrap();
+    let mut v16 = DurableStore::open_up_to_version(&candidate, 16).unwrap();
     assert_eq!(v16.current_schema_version().unwrap(), 16);
     assert_eq!(answer(&v16, "project.test").as_deref(), Some("Original"));
     assert_eq!(answer(&v16, "separate.test").as_deref(), Some("Independent"));
@@ -59,7 +59,7 @@ fn populated_v13_backup_upgrades_and_rollback_replays_retained_deletions() {
     let tombstones = v16.export_tombstones().unwrap();
     drop(v16);
     check_sqlite(&candidate, 16);
-    let v16 = DurableStore::open(&candidate).unwrap();
+    let v16 = DurableStore::open_up_to_version(&candidate, 16).unwrap();
     assert_eq!(answer(&v16, "project.test"), None);
     assert_eq!(answer(&v16, "postmigration.test").as_deref(), Some("New"));
 
