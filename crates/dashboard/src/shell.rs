@@ -3,7 +3,7 @@ use std::fmt::Write;
 
 use crate::html_escape;
 
-pub(crate) const CSS: &str = concat!(include_str!("rune.css"), include_str!("quiet-dock.css"));
+pub(crate) const CSS: &str = concat!(include_str!("rune.css"), include_str!("quiet-dock.css"), include_str!("prism.css"));
 
 pub(crate) fn query_value(s: &str) -> String {
     let mut out = String::new();
@@ -82,7 +82,7 @@ fn secondary(out: &mut String, active: &str) {
 pub(crate) fn page_head(title: &str, active: &str, heading: &str, announcement: Option<&str>) -> String {
     let mut html = document_head(title);
     let is_assistant = active == "/dashboard/workspace";
-    let header = if is_assistant { "Assistant · Quiet Dock" } else { heading };
+    let header = if is_assistant { "Assistant · CognitiveOS" } else { heading };
     let main_class = if is_assistant { "page-content chat-surface" } else { "page-content" };
     let title_class = if is_assistant { "page-title sr-only" } else { "page-title" };
     let _ = write!(html,
@@ -97,7 +97,7 @@ pub(crate) fn page_head(title: &str, active: &str, heading: &str, announcement: 
          <span class=\"crumb\">{}</span></div><div class=\"topbar-tools\">\
          <a class=\"search-link\" href=\"/dashboard/search\" aria-label=\"Search CognitiveOS\">{}<span>Jump to…</span></a>\
          <a class=\"local-pill\" href=\"/dashboard?view=health\"><span aria-hidden=\"true\"></span>Local session</a>\
-         </div></header><aside class=\"sidebar\"><a class=\"brand\" href=\"/dashboard/workspace\">{}<span>CognitiveOS</span><small>rune</small></a>\
+         </div></header><aside class=\"sidebar\"><a class=\"brand\" href=\"/dashboard/workspace\">{}<span>CognitiveOS</span><small>local</small></a>\
          <nav class=\"nav-list\" aria-label=\"Workspace navigation\">",
         sign_out(), icon("mark"), html_escape(header), icon("search"), icon("mark"));
     links(&mut html, active, &CORE);
@@ -119,24 +119,10 @@ pub(crate) fn page_tail(active: &str) -> String {
     out
 }
 
-fn document_head(title: &str) -> String {
+pub(crate) fn document_head(title: &str) -> String {
     let mut html = String::with_capacity(CSS.len()+1600);
     let _ = write!(html, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
         <meta name=\"color-scheme\" content=\"light dark\"><title>{}</title><style>{}</style></head>", html_escape(title), CSS);
-    html
-}
-
-pub fn render_sign_in_html(message: &str, invalid: bool) -> String {
-    let mut html = document_head("Sign in to CognitiveOS");
-    let _ = write!(html, "<body class=\"signin-body\"><main class=\"signin-panel\">\
-        <span class=\"signin-mark\">{}</span><span class=\"eyebrow\">Local workspace</span>\
-        <h1>Sign in to CognitiveOS</h1><p id=\"signin-note\"{}>{}</p>\
-        <form action=\"/sign-in\" method=\"post\"><label for=\"secret\">Controller secret</label>\
-        <input type=\"password\" id=\"secret\" name=\"secret\" aria-describedby=\"signin-note\" required autocomplete=\"current-password\"{}>\
-        <button type=\"submit\" class=\"primary\">Sign in</button></form>\
-        <p class=\"muted\">Your secret is sent only to this controller.</p></main></body></html>",
-        icon("mark"), if invalid { " role=\"alert\" class=\"notice warning\"" } else { " class=\"muted\"" },
-        html_escape(message), if invalid { " aria-invalid=\"true\"" } else { "" });
     html
 }

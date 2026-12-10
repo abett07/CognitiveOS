@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 900" preserveAspectRatio="xMinYMin slice" role="presentation">
+<defs>
+ <radialGradient id="co-night" cx="56%" cy="44%" r="74%"><stop stop-color="#263251"/><stop offset=".57" stop-color="#0c1220"/><stop offset="1" stop-color="#07080b"/></radialGradient>
+ <linearGradient id="co-glass" x1="0" x2="1" y2="1"><stop stop-color="#a6baff" stop-opacity=".37"/><stop offset=".5" stop-color="#325b96" stop-opacity=".30"/><stop offset="1" stop-color="#13d1df" stop-opacity=".19"/></linearGradient>
+ <linearGradient id="co-edge" x1="0" x2="1" y2="1"><stop stop-color="#c2c6ff" stop-opacity=".92"/><stop offset=".56" stop-color="#5777bc" stop-opacity=".55"/><stop offset="1" stop-color="#7fd8f3" stop-opacity=".76"/></linearGradient>
+ <linearGradient id="co-white"><stop stop-color="#a7c7f1" stop-opacity=".10"/><stop offset="1" stop-color="#f6faff" stop-opacity=".88"/></linearGradient>
+ <filter id="co-blur"><feGaussianBlur stdDeviation="8"/></filter>
+ <filter id="co-bloom"><feGaussianBlur stdDeviation="27"/></filter>
+ <pattern id="co-grid" width="48" height="48" patternUnits="userSpaceOnUse"><path d="M48 0H0V48" fill="none" stroke="#a4bcfa" stroke-opacity=".095"/></pattern>
+ <linearGradient id="co-grid-fade" x1="0" y1="0" x2="0" y2="1"><stop offset=".38" stop-color="black"/><stop offset="1" stop-color="white"/></linearGradient>
+ <mask id="co-grid-mask"><path fill="url(#co-grid-fade)" d="M0 0h1440v900H0z"/></mask>
+ <g id="co-rays" fill="none" stroke-linecap="round">
+ <path d="M490 340L1455 406" stroke="#ff7d8f"/><path d="M490 341L1455 446" stroke="#ffae87"/>
+ <path d="M487 341L1455 489" stroke="#ffdf81"/><path d="M484 344L1455 533" stroke="#b3ea81"/>
+ <path d="M480 345L1455 580" stroke="#77e8a4"/><path d="M476 348L1455 626" stroke="#77ecd7"/>
+ <path d="M474 350L1455 674" stroke="#7be5ff"/><path d="M470 352L1455 723" stroke="#8faeff"/>
+ <path d="M467 353L1455 769" stroke="#bda5ff"/>
+ </g>
+</defs>
+<path fill="url(#co-night)" opacity=".91" d="M0 0h1440v900H0z"/>
+<path fill="url(#co-grid)" mask="url(#co-grid-mask)" d="M0 0h1440v900H0z"/>
+<use href="#co-rays" stroke-width="31" opacity=".72" filter="url(#co-bloom)"/>
+<use href="#co-rays" stroke-width="13" opacity=".77" filter="url(#co-blur)"/>
+<use href="#co-rays" stroke-width="3.1" opacity=".71"/>
+<path d="M-60 591L428 327" stroke="url(#co-white)" stroke-width="32" opacity=".52" filter="url(#co-bloom)"/>
+<path d="M-60 591L428 327" stroke="url(#co-white)" stroke-width="15" opacity=".50" filter="url(#co-blur)"/>
+<path d="M-60 591L428 327" stroke="url(#co-white)" stroke-width="3.2" opacity=".48"/>
+<g stroke-linejoin="round">
+<path d="M381 175l222 307-330 43z" fill="#132344" opacity=".75" filter="url(#co-bloom)"/>
+<path d="M390 174l206 296-329 50z" fill="url(#co-glass)" stroke="url(#co-edge)" stroke-width="3.8"/>
+<path d="M390 174l-88 323-35 23zm0 0 195 279 11 17zm-88 323 283-44 11 17-329 50z" fill="#d8eaff" fill-opacity=".11" stroke="#b8d8ff" stroke-width="1.6" stroke-opacity=".52"/>
+<path d="M390 176l34 166 161 111m-283 44 122-155 172 128m-284-15 131-130 76 48" fill="none" stroke="url(#co-edge)" stroke-width="2" opacity=".66"/>
+<path d="M390 176l34 166-122 155z" fill="#6176df" fill-opacity=".12" stroke="#8f9df9" stroke-opacity=".26"/>
+<path d="M424 342l161 111-283 44z" fill="#55cde2" fill-opacity=".12"/>
+<g fill="none" stroke="#a4dfff" stroke-opacity=".43" stroke-width="2">
+ <path d="M415 264l56 51-38 96-65 12 31-89z"/><path d="M415 264l17 70 39-19m-39 19 1 77m-65 12 64-89" stroke-dasharray="3 6"/>
+ <circle cx="432" cy="334" r="15" fill="#b4dfff" fill-opacity=".22"/>
+</g>
+<path d="M410 343L487 341" stroke="#ecfaff" stroke-width="3.5" opacity=".63" filter="url(#co-blur)"/>
+</g>
+</svg>

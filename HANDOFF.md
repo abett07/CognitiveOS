@@ -4,6 +4,12 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## PrismDL appearance study (isolated design branch)
+
+- Owner selected the public PrismDL homepage as the new appearance target; separately observed its desktop-only demo for application chrome. See the measured desktop/mobile/light comparisons and original assets in `docs/design/prism-visual-study.md`.
+- The existing controller sign-in is the new landing, and authenticated views share the glass treatment. Shipping the publisher's software, identity, assets, benchmarks, or installing fonts is not part of this work. Reuse the actual login and workflow regressions on the pinned private candidate.
+- The Rune branch and production deployment stay untouched. Any comparison image labels the external reference separately from the actual isolated app.
+
 ## Quiet Dock visual fidelity correction
 
 - Keep this correction on the isolated Rune branch. The previous candidate borrowed the navigation shape but diverged from the reference's palette and hierarchy; it is not visual acceptance evidence. The task is to match the supplied Quiet Dock tokens, dimensions, empty state, conversation canvas and compact controls while retaining the existing controller actions.
