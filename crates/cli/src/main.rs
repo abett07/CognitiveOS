@@ -38,6 +38,11 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Subcommands {
+    /// Inspect and resolve suspended built-in skill acquisitions locally.
+    Acquisition {
+        #[command(subcommand)]
+        command: AcquisitionCommand,
+    },
     /// Inspect and maintain the owner's local memory.
     Memory {
         #[command(subcommand)]
@@ -387,11 +392,76 @@ enum MemoryCommand {
     Forget { id: String },
 }
 
+#[derive(Debug, Subcommand)]
+enum AcquisitionCommand {
+    List,
+    Prepare { gap_id: String },
+    Approve { gap_id: String, digest: String },
+    Cancel { gap_id: String },
+    RevokeTableSkill,
+}
+
+fn verify_builtin_table_recipe() -> Result<serde_json::Value> {
+    use cognitive_tools::{asda_vertical_slice as table, public_research::verify_xlsx_independently_with_python};
+    let mut cases = Vec::new();
+    for (input, expected) in [
+        ("| Month | Units |\n| --- | --- |\n| June | 19 |", ["Month", "Units", "June", "19"]),
+        ("Item,Count\ncafé,37", ["Item", "Count", "café", "37"]),
+    ] {
+        let rows = table::extract_pipe_or_csv_table(input)?;
+        let bytes = table::build_valid_xlsx_from_rows("ExtractedTable", "builtin verification", &rows)?;
+        let audit = verify_xlsx_independently_with_python(&bytes, &expected)?;
+        if audit.recovered_cells.iter().map(String::as_str).ne(
+            ["Sheet: ExtractedTable", "Provenance: builtin verification"].into_iter().chain(expected)
+        ) {
+            return Err(anyhow!("independent XLSX oracle recovered unexpected cells"));
+        }
+        cases.push(serde_json::json!({"cells":audit.recovered_cells.len(),
+            "workbook_sha256":cognitive_contracts::sha256_hex(&bytes)}));
+    }
+    if table::extract_pipe_or_csv_table("Item,Count\nmissing-column").is_ok() {
+        return Err(anyhow!("built-in table recipe accepted missing input"));
+    }
+    Ok(serde_json::json!({"cases":cases,"missing_input_denied":true}))
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let now_ms = now_unix_ms();
 
     match cli.command {
+        Subcommands::Acquisition { command } => {
+            use cognitive_contracts::{sha256_hex, TABLE_SKILL_NAME, TABLE_SKILL_RECIPE};
+            use cognitive_memory::asda_store::TableAcquisitionDecision;
+            if cli.controller_url.is_some() {
+                return Err(anyhow!("acquisition decisions require the local owner CLI"));
+            }
+            let mut store = cognitive_memory::DurableStore::open(&cli.database)?;
+            let result = match command {
+                AcquisitionCommand::List => serde_json::to_value(store.list_capability_gaps_durable(Some("notes.local"))?)?,
+                AcquisitionCommand::Prepare { gap_id } => {
+                    let verification = verify_builtin_table_recipe()?;
+                    let goal = store.resolve_table_acquisition(&gap_id, TableAcquisitionDecision::PrepareVerifiedBuiltin, now_ms)?;
+                    serde_json::json!({"goal":goal,"recipe":TABLE_SKILL_RECIPE,
+                        "digest":sha256_hex(TABLE_SKILL_RECIPE.as_bytes()),"verification":verification})
+                }
+                AcquisitionCommand::Approve { gap_id, digest } => serde_json::to_value(
+                    store.resolve_table_acquisition(&gap_id, TableAcquisitionDecision::Approve(&digest), now_ms)?
+                )?,
+                AcquisitionCommand::Cancel { gap_id } => serde_json::to_value(
+                    store.resolve_table_acquisition(&gap_id, TableAcquisitionDecision::Cancel, now_ms)?
+                )?,
+                AcquisitionCommand::RevokeTableSkill => {
+                    let (revision, mut registry) = store.load_asda_registry_with_revision()?;
+                    let id = registry.revoke_skill(TABLE_SKILL_NAME, "revoked by local owner")?;
+                    store.save_asda_registry_cas(revision, &registry, now_ms)?;
+                    serde_json::json!({"revoked":id})
+                }
+            };
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            return Ok(());
+        }
+
         Subcommands::Memory { command } => {
             if cli.controller_url.is_some() {
                 return Err(anyhow!("memory commands require the local owner CLI"));

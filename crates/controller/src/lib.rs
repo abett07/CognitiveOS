@@ -547,6 +547,17 @@ impl ControllerEndpoint for ControllerService {
         Self::complete_verified(self, task_id, lease_generation, evidence, now_ms)
     }
 
+    fn defer_table_skill(
+        &mut self, task_id: &str, attempt_id: &str, generation: i64, now_ms: i64,
+    ) -> Result<GoalSummary, ContractError> {
+        if !self.policy.config().allowed_scopes.contains("notes.local")
+            || !self.policy.config().allowed_actions.contains("write_classification_artifact")
+        {
+            return Err(ContractError::PolicyDenied { reason: "table acquisition route disabled".into() });
+        }
+        self.store.defer_table_skill(task_id, attempt_id, generation, now_ms)
+    }
+
     fn report_malformed_inference(
         &mut self,
         task_id: &str,

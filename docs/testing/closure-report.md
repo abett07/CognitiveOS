@@ -184,3 +184,7 @@ Of the 170 required rows, 106 are PASS, 34 PARTIAL, 26 NOT_IMPLEMENTED, 3 OPEN a
 ## Browser entry repair checkpoint
 
 [Host: Ubuntu 26.04.1 Workstation] [Fixture: Loopback HTTP Wire Test] DOT-QA-001 and DOT-QA-002 passed engineering verification in real Chromium 158 and the five-test security/admission suite. The 197-row ledger and qualification counts stay at 106 required PASS and 64 unresolved until acceptance evidence supports a status change. Independent verification uses the build manifest in `var/dot-qa/stable-build.json` and is pending.
+
+## Ordinary ASDA continuation checkpoint
+
+[Host: Ubuntu 26.04.1 Workstation] [Fixture: Loopback HTTP Wire Test] Ordinary worker gap reporting, owner approval, restart resumption, and offline reuse passed for the built-in table recipe. The existing classification receipt is persisted. External discovery, automatic synthesis and owner workbook delivery remain open. The requirement denominators are unchanged. [Verification and limitations](../reports/ordinary-acquisition.md)

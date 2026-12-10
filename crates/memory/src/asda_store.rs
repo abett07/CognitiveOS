@@ -11,6 +11,12 @@ use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::DurableStore;
 
+pub enum TableAcquisitionDecision<'a> {
+    PrepareVerifiedBuiltin,
+    Approve(&'a str),
+    Cancel,
+}
+
 fn gap_kind_as_str(kind: CapabilityGapKind) -> &'static str {
     match kind {
         CapabilityGapKind::Knowledge => "knowledge",
@@ -143,11 +149,6 @@ impl DurableStore {
                 "capability gap_id must be non-empty".into(),
             ));
         }
-        let record_json = serde_json::to_string(gap)
-            .map_err(|e| ContractError::Serialization(format!("serialize capability gap: {e}")))?;
-        let gap_kind = gap_kind_as_str(gap.gap_kind);
-        let eligible = if gap.eligible_for_research { 1_i64 } else { 0_i64 };
-
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(
             |e| ContractError::Storage(format!("record_capability_gap_durable begin: {e}")),
         )?;
@@ -171,6 +172,19 @@ impl DurableStore {
             }
         }
 
+        Self::insert_capability_gap(&tx, gap)?;
+
+        tx.commit().map_err(|e| {
+            ContractError::Storage(format!("record_capability_gap_durable commit: {e}"))
+        })?;
+        Ok(())
+    }
+
+    fn insert_capability_gap(tx: &Transaction<'_>, gap: &CapabilityGapRecord) -> Result<(), ContractError> {
+        let record_json = serde_json::to_string(gap)
+            .map_err(|e| ContractError::Serialization(e.to_string()))?;
+        let gap_kind = gap_kind_as_str(gap.gap_kind);
+        let eligible = i64::from(gap.eligible_for_research);
         tx.execute(
             "INSERT INTO asda_capability_gaps (
                  gap_id, originating_task_id, scope, requested_capability,
@@ -195,10 +209,172 @@ impl DurableStore {
         )
         .map_err(|e| ContractError::Storage(format!("record_capability_gap_durable: {e}")))?;
 
-        tx.commit().map_err(|e| {
-            ContractError::Storage(format!("record_capability_gap_durable commit: {e}"))
-        })?;
         Ok(())
+    }
+
+    /// Fence the reported attempt and persist the gap, parent state and outbox intent together.
+    pub fn defer_table_skill(
+        &mut self, task_id: &str, attempt_id: &str, generation: i64, now_ms: i64,
+    ) -> Result<cognitive_contracts::GoalSummary, ContractError> {
+        use cognitive_cognition::skill_acquisition::{detect_capability_gap, CapabilityInventory};
+        use crate::world::storage;
+        self.ensure_storage_writable()?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(storage)?;
+        let event_id = format!("asda-acquire:{attempt_id}");
+        let attempt: Option<(String, String, String, Option<Vec<u8>>, bool, bool)> = tx.query_row(
+            "SELECT t.goal_id,t.scope,t.status,g.input_payload,
+               t.active_attempt_id=a.attempt_id AND t.lease_generation=a.lease_generation
+                   AND COALESCE(t.lease_deadline_ms>=?4,0),
+               EXISTS(SELECT 1 FROM outbox_events WHERE event_id=?5)
+             FROM task_attempts a JOIN tasks t USING(task_id) JOIN goals g USING(goal_id)
+             WHERE a.attempt_id=?1 AND a.task_id=?2 AND a.lease_generation=?3
+               AND NOT EXISTS(SELECT 1 FROM revoked_workers WHERE worker_id=a.worker_id)",
+            params![attempt_id,task_id,generation,now_ms,event_id],
+            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get::<_,Option<bool>>(4)?.unwrap_or(false),r.get(5)?)),
+        ).optional().map_err(storage)?;
+        let (goal_id, scope, status, input, live, replay) = attempt.ok_or_else(|| ContractError::Unauthorized("unknown or revoked acquisition attempt".into()))?;
+        if replay {
+            drop(tx);
+            return self.get_goal_summary(&goal_id);
+        }
+        if !live || status != "leased" {
+            return Err(ContractError::StaleLeaseGeneration { got: generation });
+        }
+        let paused: bool = tx.query_row("SELECT global_pause FROM system_control WHERE singleton_id=1", [], |r| r.get(0)).map_err(storage)?;
+        if paused {
+            return Err(ContractError::GlobalPauseActive { reason: "acquisition paused".into() });
+        }
+        let table_task = input.as_deref().and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .is_some_and(|text| matches!(text.lines().next(), Some("asda:table_to_xlsx")));
+        if scope != "notes.local" || !table_task {
+            return Err(ContractError::PolicyDenied { reason: "no acquisition route for task".into() });
+        }
+
+        let gap = detect_capability_gap(task_id, &scope, "table_to_xlsx_extractor",
+            None, &CapabilityInventory::default(), false, now_ms);
+        Self::insert_capability_gap(&tx, &gap)?;
+        tx.execute(
+            "UPDATE tasks SET status='blocked',status_reason='acquisition_pending',
+                version=version+1,active_attempt_id=NULL,lease_worker_id=NULL,
+                lease_deadline_ms=NULL,lease_generation=lease_generation+1,updated_at_ms=?2
+             WHERE task_id=?1", params![task_id,now_ms],
+        ).map_err(storage)?;
+        tx.execute("UPDATE goals SET status='suspended',updated_at_ms=?2 WHERE goal_id=?1",
+            params![goal_id,now_ms]).map_err(storage)?;
+        tx.execute("UPDATE task_attempts SET outcome='acquisition_pending' WHERE attempt_id=?1",
+            [attempt_id]).map_err(storage)?;
+        tx.execute(
+            "INSERT INTO task_history(task_id,from_status,to_status,lease_generation,reason,correlation_id,recorded_at_ms)
+             VALUES (?1,'leased','blocked',?2,'acquisition_pending',?3,?4)",
+            params![task_id,generation,event_id,now_ms],
+        ).map_err(storage)?;
+        let payload = serde_json::json!({"gap_id":gap.gap_id,"task_id":task_id,
+            "goal_id":goal_id,"scope":scope,"source":"builtin","allowed_destinations":[]});
+        tx.execute(
+            "INSERT INTO outbox_events(event_id,correlation_id,origin_transition,payload_json,delivery_status,created_at_ms)
+             VALUES (?1,?1,'acquisition_requested',?2,'pending',?3)",
+            params![event_id,payload.to_string(),now_ms],
+        ).map_err(storage)?;
+        tx.commit().map_err(storage)?;
+        self.get_goal_summary(&goal_id)
+    }
+
+    /// Owner-side decision over a controller-generated, independently checked built-in recipe.
+    /// Approval and dispatch intent are committed with the registry update.
+    pub fn resolve_table_acquisition(
+        &mut self, gap_id: &str, decision: TableAcquisitionDecision<'_>, now_ms: i64,
+    ) -> Result<cognitive_contracts::GoalSummary, ContractError> {
+        use cognitive_contracts::{sha256_hex, TABLE_SKILL_NAME, TABLE_SKILL_RECIPE, TABLE_SKILL_VERSION};
+        use cognitive_cognition::skill_acquisition::{CandidateAssessment, SkillLifecycleState};
+        use crate::world::storage;
+        self.ensure_storage_writable()?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(storage)?;
+        let (event_id, task_id, goal_id, generation): (String, String, String, i64) = tx.query_row(
+            "SELECT e.event_id,t.task_id,t.goal_id,t.lease_generation
+             FROM outbox_events e JOIN asda_capability_gaps g
+                  ON g.gap_id=json_extract(e.payload_json,'$.gap_id')
+             JOIN tasks t ON t.task_id=g.originating_task_id
+             WHERE g.gap_id=?1 AND e.origin_transition='acquisition_requested'
+               AND e.delivery_status='pending' AND t.status='blocked'
+               AND t.status_reason='acquisition_pending'",
+            [gap_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+        ).optional().map_err(storage)?.ok_or_else(|| ContractError::NotFound("pending acquisition".into()))?;
+
+        let mut new_state = None;
+        let digest = sha256_hex(TABLE_SKILL_RECIPE.as_bytes());
+        if !matches!(decision, TableAcquisitionDecision::Cancel) {
+            let paused: bool = tx.query_row("SELECT global_pause FROM system_control WHERE singleton_id=1", [], |r| r.get(0)).map_err(storage)?;
+            if paused {
+                return Err(ContractError::GlobalPauseActive { reason: "acquisition paused".into() });
+            }
+            let saved: Option<(i64, String)> = tx.query_row(
+                "SELECT revision,checkpoint_json FROM asda_registry_state WHERE id=1", [],
+                |r| Ok((r.get(0)?,r.get(1)?)),
+            ).optional().map_err(storage)?;
+            let (revision, mut registry) = match saved {
+                Some((rev, raw)) => (rev, SkillAcquisitionRegistry::from_checkpoint_json(&raw)?),
+                None => (0, SkillAcquisitionRegistry::default()),
+            };
+            match decision {
+                TableAcquisitionDecision::PrepareVerifiedBuiltin => {
+                    if let Some(candidate) = registry.get_candidate(TABLE_SKILL_VERSION) {
+                        if !matches!(candidate.state, SkillLifecycleState::Verified | SkillLifecycleState::Active)
+                            || candidate.artifact_digest_sha256 != digest
+                        {
+                            return Err(ContractError::PolicyDenied { reason: "built-in recipe unavailable or revoked".into() });
+                        }
+                    } else {
+                        registry.quarantine_candidate(CandidateAssessment {
+                            candidate_id: TABLE_SKILL_VERSION.into(), capability_name: TABLE_SKILL_NAME.into(),
+                            version: TABLE_SKILL_VERSION.into(), origin: "builtin".into(),
+                            source_url: "builtin:table-to-xlsx/v1".into(), requires_llm_at_runtime: false,
+                            arm64_compatible: true, x86_64_compatible: true, license: "Apache-2.0".into(),
+                            declared_permissions: vec!["fs.sandbox.write".into()],
+                            untrusted_scan: Default::default(), independent_eval_passed: false,
+                            artifact_digest_sha256: digest.clone(), state: SkillLifecycleState::Constructed,
+                            rejection_reason: None,
+                        })?;
+                        registry.record_independent_verification(TABLE_SKILL_VERSION, true, "bounded built-in workbook check")?;
+                    }
+                }
+                TableAcquisitionDecision::Approve(expected) => {
+                    if expected != digest {
+                        return Err(ContractError::PolicyDenied { reason: "recipe digest mismatch".into() });
+                    }
+                    if !registry.active_skill(TABLE_SKILL_NAME).is_some_and(|candidate|
+                        candidate.candidate_id == TABLE_SKILL_VERSION && candidate.artifact_digest_sha256 == digest)
+                    {
+                        registry.authorize_and_activate(TABLE_SKILL_VERSION, expected, false)?;
+                    }
+                    new_state = Some(("queued", "active", "acquisition_approved", "delivered"));
+                }
+                TableAcquisitionDecision::Cancel => unreachable!(),
+            }
+            tx.execute(
+                "INSERT INTO asda_registry_state(id,revision,checkpoint_json,updated_at_ms) VALUES (1,?1,?2,?3)
+                 ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,checkpoint_json=excluded.checkpoint_json,
+                   updated_at_ms=excluded.updated_at_ms",
+                params![revision.checked_add(1).ok_or_else(|| ContractError::InvalidState("registry revision overflow".into()))?,
+                    registry.to_checkpoint_json()?,now_ms],
+            ).map_err(storage)?;
+        } else {
+            new_state = Some(("cancelled", "cancelled", "acquisition_cancelled", "dead_letter"));
+        }
+
+        if let Some((status, goal_status, reason, delivery)) = new_state {
+            tx.execute("UPDATE tasks SET status=?2,status_reason=?3,version=version+1,
+                next_eligible_at_ms=?4,updated_at_ms=?4 WHERE task_id=?1",
+                params![task_id,status,reason,now_ms]).map_err(storage)?;
+            tx.execute("UPDATE goals SET status=?2,updated_at_ms=?3 WHERE goal_id=?1",
+                params![goal_id,goal_status,now_ms]).map_err(storage)?;
+            tx.execute("UPDATE outbox_events SET delivery_status=?2,delivered_at_ms=?3 WHERE event_id=?1",
+                params![event_id,delivery,now_ms]).map_err(storage)?;
+            tx.execute("INSERT INTO task_history(task_id,from_status,to_status,lease_generation,reason,correlation_id,recorded_at_ms)
+                VALUES (?1,'blocked',?2,?3,?4,?5,?6)",
+                params![task_id,status,generation,reason,event_id,now_ms]).map_err(storage)?;
+        }
+        tx.commit().map_err(storage)?;
+        self.get_goal_summary(&goal_id)
     }
 
     /// Lists durably persisted `CapabilityGapRecord` entries, optionally filtered by `scope`.

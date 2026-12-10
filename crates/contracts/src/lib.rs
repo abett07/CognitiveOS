@@ -332,6 +332,10 @@ pub enum ContractError {
 
 /// Transport-agnostic controller boundary implemented by both in-process `ControllerService`
 /// and authenticated two-node `RemoteControllerClient` (§10).
+pub const TABLE_SKILL_NAME: &str = "table_to_xlsx_extractor";
+pub const TABLE_SKILL_VERSION: &str = "builtin-table-v1";
+pub const TABLE_SKILL_RECIPE: &str = "table-to-xlsx/v1:extract pipe-or-csv; encode OOXML; validate worksheet";
+
 pub trait ControllerEndpoint {
     fn claim_next_task(
         &mut self,
@@ -371,6 +375,10 @@ pub trait ControllerEndpoint {
         lease_generation: i64,
         evidence: &VerifiedEffectEvidence,
         now_ms: i64,
+    ) -> Result<GoalSummary, ContractError>;
+
+    fn defer_table_skill(
+        &mut self, task_id: &str, attempt_id: &str, generation: i64, now_ms: i64,
     ) -> Result<GoalSummary, ContractError>;
 
     fn report_malformed_inference(

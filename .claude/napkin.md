@@ -48,3 +48,5 @@ Reusable, confirmed repository lessons across **Antigravity** and **Codex**. Upd
    - *Check & Scope:* Try the same URL from a second scope with an identical excerpt and then a different excerpt. Both paths must deny the write before changing freshness, publication time, digest, revision or cited text. Reopen the controller before reading the evidence.
 
 - Direct Chromium Snap launch can fail at `snap-confine` in the command runner even when the ordinary desktop user can run Chromium. Reproduce with the exact binary and a throwaway profile. The same headless browser passed from a temporary user-manager unit, with its sandbox active and its DevTools socket on loopback. Keep this distinction in browser test receipts.
+
+- A table skill report used to mark an eligible missing capability as malformed inference. The regression test now exercises the worker's normal dispatch and store reopen. Persist the ASDA gap and outbox intent in the same transaction as the parent suspension and generation fence. A returned worker error alone cannot resume the parent or distinguish a retransmission from a new acquisition.

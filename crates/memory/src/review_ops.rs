@@ -514,12 +514,12 @@ impl DurableStore {
                 decided_by,
             } => {
                 // §16.3 Row 4: Preserve goal and record who selected the fallback route or cancelled.
-                let cur: (String, i64, String) = self
+                let cur: (String, i64, String, Option<String>) = self
                     .conn
                     .query_row(
-                        "SELECT status, version, required_capability FROM tasks WHERE task_id = ?1",
+                        "SELECT status, version, required_capability, status_reason FROM tasks WHERE task_id = ?1",
                         params![task_id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                     )
                     .optional()
                     .map_err(|e| ContractError::Storage(e.to_string()))?
@@ -531,6 +531,10 @@ impl DurableStore {
                         current_state_note: format!("already_updated_v{}", cur.1),
                         task_status: Some(TaskStatus::parse(&cur.0)?),
                     });
+                }
+
+                if cur.3.as_deref() == Some("acquisition_pending") {
+                    return Err(ContractError::InvalidState("resolve this task with cogctl acquisition".into()));
                 }
 
                 let (next_status, next_cap, reason) = match action.as_str() {

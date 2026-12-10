@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use cognitive_cognition::{
     assess_task,
     skill_acquisition::{
-        detect_capability_gap, CapabilityInventory, SkillAcquisitionRegistry, SkillLifecycleState,
+        SkillAcquisitionRegistry, SkillLifecycleState,
     },
     symbolic_planner::{
         plan_goap_astar, validate_deterministic_plan, DeterministicPlan, GoapPlanRequest,
@@ -440,6 +440,16 @@ impl<'a> WorkerRuntime<'a> {
             .strip_prefix("asda:table_to_xlsx\n")
             .or_else(|| note_text.strip_prefix("asda:table_to_xlsx\r\n"))
         {
+            if lease.scope != "notes.local" {
+                let reason = "table capability is restricted to notes.local";
+                controller.report_malformed_inference(&lease.task_id, lease.lease_generation, reason, now_ms + 2)?;
+                return Err(ContractError::PolicyDenied { reason: reason.into() });
+            }
+            if table_body.len() > 64 * 1024 {
+                let reason = "table input exceeds 64 KiB";
+                controller.report_malformed_inference(&lease.task_id, lease.lease_generation, reason, now_ms + 2)?;
+                return Err(ContractError::PolicyDenied { reason: reason.into() });
+            }
             let mut granted = BTreeSet::new();
             granted.insert("fs.sandbox.write".to_string());
             let has_active_skill = self
@@ -480,32 +490,9 @@ impl<'a> WorkerRuntime<'a> {
                     }
                 }
             } else {
-                let mut inventory = CapabilityInventory::default();
-                inventory.granted_permissions = granted;
-                let global_paused = self
-                    .meta_self_model
-                    .as_ref()
-                    .is_some_and(|m| m.global_pause_active);
-                let gap = detect_capability_gap(
-                    &lease.task_id,
-                    &lease.scope,
-                    "table_to_xlsx_extractor",
-                    Some("fs.sandbox.write"),
-                    &inventory,
-                    global_paused,
-                    now_ms,
-                );
-                let reason = format!(
-                    "capability_gap_detected:{}:eligible={}",
-                    gap.requested_capability, gap.eligible_for_research
-                );
-                controller.report_malformed_inference(
-                    &lease.task_id,
-                    lease.lease_generation,
-                    &reason,
-                    now_ms + 2,
-                )?;
-                return Err(ContractError::InvalidState(reason));
+                return controller.defer_table_skill(
+                    &lease.task_id, &lease.attempt_id, lease.lease_generation, now_ms + 2,
+                ).map(Some);
             }
         } else if note_text.starts_with("goap:") {
             match self.dispatch_goap_ordinary_task(&note_text, &lease.scope) {
@@ -1089,11 +1076,17 @@ impl<'a> WorkerRuntime<'a> {
             }
         }
 
-        let short_digest =
-            &skill.artifact_digest_sha256[..12.min(skill.artifact_digest_sha256.len())];
+        let digest = if skill.version == cognitive_contracts::TABLE_SKILL_VERSION {
+            if skill.artifact_digest_sha256 != sha256_hex(cognitive_contracts::TABLE_SKILL_RECIPE.as_bytes()) {
+                return Err(ContractError::PolicyDenied { reason: "unrecognized built-in recipe digest".into() });
+            }
+            skill.artifact_digest_sha256.as_str()
+        } else {
+            &skill.artifact_digest_sha256[..12.min(skill.artifact_digest_sha256.len())]
+        };
         let backend_id = format!(
             "asda_skill:{}:{}:{}",
-            skill.capability_name, skill.version, short_digest
+            skill.capability_name, skill.version, digest
         );
 
         match capability_name {

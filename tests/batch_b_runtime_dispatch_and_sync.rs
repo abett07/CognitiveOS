@@ -3,7 +3,7 @@
 //!    over authenticated `GET /v1/worker/capabilities` with exact SHA-256 digests.
 //! 2. Ordinary `WorkerRuntime::process_next_task` dispatch for ASDA offline skills
 //!    (`asda:table_to_xlsx\n...`) with `NoLlmInferenceBackend` (`0` LLM calls), plus
-//!    explicit `detect_capability_gap` fail-closed behavior when no active skill exists.
+//!    durable suspension when no active skill exists.
 //! 3. Ordinary `WorkerRuntime::process_next_task` dispatch for deterministic GOAP/symbolic
 //!    plans (`goap:backup_and_verify`) with `NoLlmInferenceBackend` (`0` LLM calls).
 
@@ -12,7 +12,7 @@ use cognitive_api::{build_authenticated_router, ApiServerState, ExtendedWorkspac
 use cognitive_cognition::skill_acquisition::{
     CandidateAssessment, SkillAcquisitionRegistry, SkillLifecycleState, UntrustedContentScan,
 };
-use cognitive_contracts::{sha256_hex, ContractError};
+use cognitive_contracts::sha256_hex;
 use cognitive_controller::ControllerService;
 use cognitive_inference::NoLlmInferenceBackend;
 use cognitive_memory::evolution_e3::{CandidateEvalInput, CandidateInput};
@@ -297,18 +297,44 @@ fn test2_ordinary_process_next_task_dispatches_asda_offline_and_detects_gap_when
     )
     .with_asda_registry(SkillAcquisitionRegistry::default());
 
-    let err = worker_without_asda
+    let suspended = worker_without_asda
         .process_next_task(&mut controller, now_ms + 600)
-        .expect_err("missing active ASDA skill must trigger capability gap detection");
-    match err {
-        ContractError::InvalidState(msg) => {
-            assert_eq!(
-                msg,
-                "capability_gap_detected:table_to_xlsx_extractor:eligible=true"
-            );
-        }
-        other => panic!("expected ContractError::InvalidState capability_gap_detected, got {other:?}"),
-    }
+        .expect("publish a durable acquisition request")
+        .expect("suspended task summary");
+    assert_eq!(suspended.goal_status, "suspended");
+    drop(controller);
+    let mut reopened = ControllerService::open(
+        &db_path,
+        PolicyConfig::strict_local_slice(tmp.path().join("sandbox"), false),
+    ).unwrap();
+    assert_eq!(reopened.query_goal(&suspended.goal_id).unwrap().goal_status, "suspended");
+    let gaps = reopened.store().list_capability_gaps_durable(Some("notes.local")).unwrap();
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0].originating_task_id, suspended.task_id);
+    assert!(reopened.claim_next_task("other-worker", 5_000, now_ms + 15_000).unwrap().is_none());
+    use cognitive_memory::asda_store::TableAcquisitionDecision;
+    let key = &gaps[0].gap_id;
+    let resume_at = now_ms + 16_000;
+    let digest = sha256_hex(cognitive_contracts::TABLE_SKILL_RECIPE.as_bytes());
+    reopened.store_mut().resolve_table_acquisition(key,
+        TableAcquisitionDecision::PrepareVerifiedBuiltin, resume_at).unwrap();
+    reopened.store_mut().resolve_table_acquisition(key,
+        TableAcquisitionDecision::Approve(&digest), resume_at + 1).unwrap();
+    let registry = reopened.store().load_asda_registry().unwrap();
+    let stale_worker = WorkerRuntime::new(
+        WorkerConfig::new("stale-capability-cache", tmp.path().join("sandbox")), &no_llm,
+    ).with_asda_registry(registry);
+    let denied = stale_worker.process_next_task_with_pre_dispatch_hook(
+        &mut reopened, resume_at + 2, |controller, _, _| {
+            let (revision, mut registry) = controller.store().load_asda_registry_with_revision().unwrap();
+            registry.revoke_skill(cognitive_contracts::TABLE_SKILL_NAME, "revoke before dispatch").unwrap();
+            controller.store().save_asda_registry_cas(revision, &registry, resume_at + 6).unwrap();
+        },
+    );
+    assert!(matches!(denied, Err(cognitive_contracts::ContractError::ApprovalInvalid { .. })));
+    assert!(reopened.query_goal(&suspended.goal_id).unwrap().result_artifact_ref.is_none());
+
+
 }
 
 #[test]
@@ -346,4 +372,30 @@ fn test3_ordinary_process_next_task_dispatches_goap_backup_and_verify_with_zero_
         backend_id.starts_with("goap_plan:"),
         "expected backend_id starting with goap_plan:, got '{backend_id}'"
     );
+}
+
+#[test]
+fn acquisition_rejects_expired_revoked_and_paused_attempts_without_creating_a_gap() {
+    use cognitive_contracts::ControllerEndpoint;
+
+    let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let path = dir.path().join("note.txt");
+    std::fs::write(&path, "asda:table_to_xlsx\nItem,Count\nBook,2").unwrap();
+    let mut controller = ControllerService::open(
+        &dir.path().join("controller.db"),
+        PolicyConfig::strict_local_slice(dir.path().join("artifacts"), false),
+    ).unwrap();
+    controller.submit_note_goal("table-gap", "owner", "notes.local", &path, 100).unwrap();
+    let report = |controller: &mut ControllerService, lease: &cognitive_contracts::LeasedTask, at|
+        controller.defer_table_skill(&lease.task_id, &lease.attempt_id, lease.lease_generation, at);
+    let expired = controller.claim_next_task("expired", 10, 101).unwrap().unwrap();
+    assert!(report(&mut controller, &expired, expired.deadline_ms + 1).is_err());
+    let live_at = expired.deadline_ms + 2;
+    let live = controller.claim_next_task("revoked", 60_000, live_at).unwrap().unwrap();
+    controller.set_global_pause(true, Some("test"), live_at + 1).unwrap();
+    assert!(report(&mut controller, &live, live_at + 2).is_err());
+    controller.set_global_pause(false, None, live_at + 3).unwrap();
+    controller.store_mut().revoke_worker("revoked", "test", live_at + 4).unwrap();
+    assert!(report(&mut controller, &live, live_at + 5).is_err());
+    assert!(controller.store().list_capability_gaps_durable(None).unwrap().is_empty());
 }

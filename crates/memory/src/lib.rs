@@ -1000,7 +1000,14 @@ impl DurableStore {
                    AND revoked_at_ms IS NULL AND expires_at_ms>=?2
                    AND (SELECT global_pause FROM system_control WHERE singleton_id=1)=0
                    AND EXISTS (SELECT 1 FROM tasks WHERE tasks.task_id=approvals.task_id
-                     AND status='executing' AND lease_generation=?3 AND lease_deadline_ms>=?2)",
+                     AND status='executing' AND lease_generation=?3 AND lease_deadline_ms>=?2)
+                   AND (json_extract(normalized_args_json,'$.backend_id') NOT LIKE 'asda_skill:%:builtin-table-v1:%'
+                     OR EXISTS (SELECT 1 FROM asda_registry_state
+                       WHERE json_extract(checkpoint_json,'$.active_by_capability.table_to_xlsx_extractor')='builtin-table-v1'
+                         AND json_extract(normalized_args_json,'$.backend_id') =
+                           'asda_skill:table_to_xlsx_extractor:builtin-table-v1:' ||
+                           json_extract(checkpoint_json,'$.candidates.builtin-table-v1.artifact_digest_sha256')
+                         AND json_extract(checkpoint_json,'$.candidates.builtin-table-v1.state')='active'))",
                 params![approval_id, now_ms, lease_generation],
             )
             .map_err(|e| ContractError::Storage(e.to_string()))?;

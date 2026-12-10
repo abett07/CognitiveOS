@@ -4769,12 +4769,12 @@
       "runtime_integrated": true,
       "production_enabled": false,
       "live_external_verified": false,
-      "evidence_path": "tests/asda1_asda5_core_policy.rs",
+      "evidence_path": "docs/reports/ordinary-acquisition.md",
       "verdict": "PASS",
       "defect_refs": [
         "CLOSE-04"
       ],
-      "remaining_work": "Opt-in activation post-v16 rollout.",
+      "remaining_work": "Built-in resume and offline reuse verified in isolation. External acquisition needs an owner-bound source and durable fetch consumer.",
       "acceptance_owner": "owner"
     },
     {

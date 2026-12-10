@@ -760,6 +760,7 @@ pub fn build_authenticated_router(state: ApiServerState) -> Router {
         .route("/v1/approvals/revalidate", post(handle_revalidate))
         .route("/v1/tasks/complete", post(handle_complete))
         .route("/v1/tasks/fail", post(handle_fail))
+        .route("/v1/tasks/acquisition", post(handle_acquisition))
         .route("/v1/tasks/ambiguous", post(handle_ambiguous))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -1316,6 +1317,22 @@ async fn handle_complete(
     .map_err(map_error_response)
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AcquisitionWire {
+    task_id: String,
+    attempt_id: String,
+    generation: i64,
+}
+
+async fn handle_acquisition(
+    State(state): State<ApiServerState>, Json(body): Json<AcquisitionWire>,
+) -> Result<Json<GoalSummary>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    state.controller.lock().expect("controller mutex")
+        .defer_table_skill(&body.task_id, &body.attempt_id, body.generation, clock_or_system_ms(None))
+        .map(Json).map_err(map_error_response)
+}
+
 async fn handle_fail(
     State(state): State<ApiServerState>,
     Json(body): Json<FailWire>,
@@ -1742,6 +1759,14 @@ impl ControllerEndpoint for RemoteControllerClient {
                 now_ms,
             },
         )
+    }
+
+    fn defer_table_skill(
+        &mut self, task_id: &str, attempt_id: &str, generation: i64, _now_ms: i64,
+    ) -> Result<GoalSummary, ContractError> {
+        self.post_json("/v1/tasks/acquisition", &AcquisitionWire {
+            task_id: task_id.into(), attempt_id: attempt_id.into(), generation,
+        })
     }
 
     fn report_malformed_inference(
