@@ -449,7 +449,8 @@ impl DurableStore {
             })
             .collect();
         let query_text = messages[source_pos].content.clone();
-        let retrieval = self.retrieve_thread_context(&link.scope, &query_text, now_ms)?;
+        let retrieval =
+            self.retrieve_thread_context(&link.scope, &link.artifact_ref, &query_text, now_ms)?;
         Ok(ThreadReplyContext {
             task_id: task_id.to_string(),
             goal_id,
@@ -467,9 +468,13 @@ impl DurableStore {
     /// owner facts and prior threads/goals/inbox; `imported docs` covers
     /// workspace artifacts (owner-imported documents). Hits are de-duplicated
     /// by source ref and capped at 8.
+    /// `thread_id` is the thread being replied to: its own title/body
+    /// match is already the history, so it is never "retrieved context"
+    /// for its own question.
     fn retrieve_thread_context(
         &self,
         scope: &str,
+        thread_id: &str,
         query_text: &str,
         now_ms: i64,
     ) -> Result<Vec<RetrievedContextItem>, ContractError> {
@@ -516,7 +521,18 @@ impl DurableStore {
                         source_ref: hit.entity_id,
                         snippet: truncate_snippet(&hit.snippet, 500),
                     }),
-                    "thread" | "goal" | "inbox" => retrieval.push(RetrievedContextItem {
+                    "thread" => {
+                        if hit.entity_id == thread_id {
+                            continue;
+                        }
+                        retrieval.push(RetrievedContextItem {
+                            provenance: "local memory".to_string(),
+                            source_kind: hit.entity_kind,
+                            source_ref: hit.entity_id,
+                            snippet: truncate_snippet(&hit.snippet, 500),
+                        });
+                    }
+                    "goal" | "inbox" => retrieval.push(RetrievedContextItem {
                         provenance: "local memory".to_string(),
                         source_kind: hit.entity_kind,
                         source_ref: hit.entity_id,
@@ -1459,7 +1475,7 @@ impl DurableStore {
 /// retrieval (Phase 1 slice B): lowercased alphanumeric words of length
 /// >= 2, de-duplicated, capped at 8. Terms are alphanumeric only, so quoting
 /// them into an FTS5 `MATCH` query cannot inject query syntax.
-fn thread_reply_fts_terms(content: &str) -> Vec<String> {
+pub(crate) fn thread_reply_fts_terms(content: &str) -> Vec<String> {
     let mut terms: Vec<String> = Vec::new();
     for raw in content.split(|c: char| !c.is_alphanumeric()) {
         let term = raw.to_ascii_lowercase();

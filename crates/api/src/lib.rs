@@ -1180,10 +1180,9 @@ async fn handle_dashboard_followup(
         )
         .map_err(map_error_response)?;
     let msg = format!(
-        "Recorded interview follow-up {} on {} (inbox {})",
-        cmt.commitment_id,
-        cmt.due_local_date.as_deref().unwrap_or("-"),
-        cmt.origin_inbox_id
+        "Recorded interview follow-up “{}” on {}.",
+        cmt.title,
+        cmt.due_local_date.as_deref().unwrap_or("-")
     );
     let focus_id = format!("snap-row-{}", form.snapshot_id);
     render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, Some(&msg), Some(&focus_id), DashboardSurface::Career)

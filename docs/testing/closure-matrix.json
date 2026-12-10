@@ -2109,7 +2109,7 @@
       "defect_refs": [
         "DOT-QA-009"
       ],
-      "remaining_work": "Universal search now includes artifacts and thread titles in exact scope; Dot retest pending (DOT-QA-009).",
+      "remaining_work": "Schema 17 indexes scoped tasks, projects, commitments, artifacts, conversation titles and messages, goals, Inbox and memory. Engineering coverage includes the controller Phase 2 Slice B API tests and the populated v13-to-v17/restart migration test. Independent browser retest is pending (DOT-QA-009).",
       "acceptance_owner": "owner"
     },
     {

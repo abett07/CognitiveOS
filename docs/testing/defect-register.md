@@ -53,7 +53,7 @@ Tracks reproduced defects (`DEF-001`–`DEF-014`) and closure-program hardening 
 | DOT-QA-006 | Memory inspection and correction | REQ-16, UI-10 | Confirmed on Dot's tested interface. Engineering repair in the P0/P2 lineage. |
 | DOT-QA-007 | PDF physical page citations | MM-06 | Confirmed by Dot. Physical-page provenance regression in the P0/P2 lineage. |
 | DOT-QA-008 | Flate-compressed PDF | MM-06 | Confirmed by Dot. Compressed-text regression in the P0/P2 lineage. |
-| DOT-QA-009 | Artifact and conversation search | UI-03 | Confirmed by Dot. Prior targeted search repair included. Broader FTS review pending. |
+| DOT-QA-009 | Artifact and conversation search | UI-03 | Schema 17 adds scoped FTS for artifacts, threads and message bodies, with workbook payloads excluded. Engineering API tests passed. Independent retest of the integrated build is open. |
 | DOT-QA-010 | Browser conversation branch | UI-02 | Confirmed by Dot. Browser branching repair included. |
 | DOT-QA-011 | Unedited Obsidian export | MA-06 | Confirmed by Dot. Synthetic Obsidian import repair included. |
 | DOT-QA-012 | Downloadable XLSX | MM-08, MM-09, ASDA-02 | Confirmed by Dot. Verified workbook listing and download included in Prism. |
@@ -74,3 +74,11 @@ Tracks reproduced defects (`DEF-001`–`DEF-014`) and closure-program hardening 
 | 9B Vulkan candidate and model identity | DEF-001, MA-02 | [Host: Ubuntu 26.04.1 Workstation] The P3 comparison qualified 9B for further evaluation. The measured 27B MTP file differs from the non-MTP lock entry. Keep the pinned routing policy until identity and qualification are reconciled. |
 
 Original Dot captures and Muse P3 raw material are private. Original Muse VM records were unavailable during consolidation. See the [source dispositions](../consolidation/README.md).
+
+### Consolidation carryovers
+
+| Issue | Acceptance still required |
+|---|---|
+| Metacognition replay | Repeat the restart and lost-ack path against the current build and verify that outcome recording and adaptation do not duplicate or replay a completed effect. |
+| Lease-state verification | Independently exercise the lease lifecycle and inspect persisted state across expiration, fencing, and restart on the consolidated build. |
+| Remote no-LLM admission | Verify that a registered inference-disabled worker can claim an eligible deterministic task and that admission still rejects ineligible tasks. Local process evidence remains under DEF-013. |

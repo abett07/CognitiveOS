@@ -14,7 +14,7 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use cognitive_cognition::{WorkflowDefinition, WorkflowDryRunReport};
-use cognitive_contracts::ops::CaptureInboxRequest;
+use cognitive_contracts::ops::{CaptureInboxRequest, NotificationItem};
 use cognitive_contracts::{ContractError, TaskStatus, ThreadMode};
 use cognitive_dashboard::{
     render_artifacts_html, render_connectors_html, render_evolution_html, render_intelligence_html, render_memory_html,
@@ -98,6 +98,12 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
         now_ms: i64,
     ) -> Result<ConnectorView, ContractError>;
     fn list_notifications(&self, limit: usize) -> Result<Vec<NotificationView>, ContractError>;
+
+    fn acknowledge_notification(
+        &mut self,
+        notification_id: &str,
+        now_ms: i64,
+    ) -> Result<NotificationView, ContractError>;
 
     fn list_threads(
         &self,
@@ -493,6 +499,11 @@ pub(crate) fn extended_dashboard_routes() -> Router<ApiServerState> {
 pub(crate) fn extended_v1_routes() -> Router<ApiServerState> {
     Router::new()
         .route("/v1/search", get(handle_v1_search))
+        .route("/v1/notifications", get(handle_v1_list_notifications))
+        .route(
+            "/v1/notifications/{id}/read",
+            post(handle_v1_read_notification),
+        )
         .route(
             "/v1/compartments",
             get(handle_v1_list_compartments).post(handle_v1_create_compartment),
@@ -633,6 +644,11 @@ struct SearchQuery {
     q: Option<String>,
     scope: Option<String>,
     scopes: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct NotificationListQuery {
     limit: Option<usize>,
 }
 
@@ -1965,6 +1981,46 @@ async fn handle_v1_search(
     ctl.universal_search(&scope_refs, q.q.as_deref().unwrap_or(""), q.limit.unwrap_or(50))
         .map(Json)
         .map_err(map_error_response)
+}
+
+/// Maps a stored notification to its JSON wire shape. `read` is derived
+/// from the stored status (`acknowledged`); nothing is invented.
+fn notification_item(view: &NotificationView) -> NotificationItem {
+    NotificationItem {
+        notification_id: view.notification_id.clone(),
+        scope: view.scope.clone(),
+        title: view.title.clone(),
+        body: view.body.clone(),
+        status: view.status.clone(),
+        read: view.status == "acknowledged",
+        created_at_ms: view.created_at_ms,
+        acked_at_ms: view.acked_at_ms,
+    }
+}
+
+async fn handle_v1_list_notifications(
+    State(state): State<ApiServerState>,
+    Query(q): Query<NotificationListQuery>,
+) -> Result<Json<Vec<NotificationItem>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    let views = ctl
+        .list_notifications(limit)
+        .map_err(map_error_response)?;
+    Ok(Json(views.iter().map(notification_item).collect()))
+}
+
+async fn handle_v1_read_notification(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<NotificationItem>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    // Server time only: no client clock is accepted here (SEC-P2-01).
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    let view = ctl
+        .acknowledge_notification(&id, now_ms)
+        .map_err(map_error_response)?;
+    Ok(Json(notification_item(&view)))
 }
 
 async fn handle_v1_list_compartments(

@@ -159,7 +159,7 @@ fn map_task_list_row(row: RawTaskListRow) -> Result<TaskListItem, ContractError>
 
 impl DurableStore {
     pub fn open(path: &Path) -> Result<Self, ContractError> {
-        Self::open_up_to_version(path, 16)
+        Self::open_up_to_version(path, 17)
     }
 
     pub fn open_up_to_version(path: &Path, max_version: i64) -> Result<Self, ContractError> {
@@ -398,6 +398,17 @@ impl DurableStore {
                 .map_err(world::storage)?;
             tx.execute_batch(include_str!(
                 "../../../migrations/0016_asda_durable_state.sql"
+            ))
+            .map_err(world::storage)?;
+            tx.commit().map_err(world::storage)?;
+        }
+
+        if current_ver < 17 && max_version >= 17 {
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(world::storage)?;
+            tx.execute_batch(include_str!(
+                "../../../migrations/0017_universal_search_fts.sql"
             ))
             .map_err(world::storage)?;
             tx.commit().map_err(world::storage)?;

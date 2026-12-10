@@ -388,3 +388,18 @@ pub struct ApprovalDecisionResult {
     pub committed: bool,
     pub note: String,
 }
+
+/// One row of `GET /v1/notifications` (Phase 2 slice B). `read` is derived
+/// from the stored status (`acknowledged`); the store carries no priority
+/// and no related task/goal, so those are absent here rather than invented.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationItem {
+    pub notification_id: String,
+    pub scope: String,
+    pub title: String,
+    pub body: String,
+    pub status: String,
+    pub read: bool,
+    pub created_at_ms: i64,
+    pub acked_at_ms: Option<i64>,
+}

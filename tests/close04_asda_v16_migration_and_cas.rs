@@ -52,7 +52,8 @@ fn close04_fresh_db_reaches_schema_v16_with_explicit_asda_tables() {
     let tmp = tempfile::tempdir().expect("create tempdir");
     let db_path = tmp.path().join("fresh_v16.sqlite3");
 
-    let store = DurableStore::open(&db_path).expect("open fresh v16 store");
+    let store =
+        DurableStore::open_up_to_version(&db_path, 16).expect("open fresh v16 store");
     assert_eq!(
         store
             .current_schema_version()
@@ -114,7 +115,7 @@ fn close04_v15_with_legacy_asda_snapshots_migrates_to_v16_preserving_checkpoint(
     }
 
     // Reopen at latest (v16): must migrate row to `asda_registry_state` at revision 1 and drop legacy table.
-    let v16 = DurableStore::open(&db_path).expect("upgrade v15 to v16");
+    let v16 = DurableStore::open_up_to_version(&db_path, 16).expect("upgrade v15 to v16");
     assert_eq!(v16.current_schema_version().expect("v16 schema"), 16);
     assert!(v16
         .asda_table_exists("asda_registry_state")
@@ -267,7 +268,7 @@ fn close04_v15_without_legacy_asda_tables_migrates_cleanly_to_v16() {
             .expect("no v16 state at v15"));
     }
 
-    let v16 = DurableStore::open(&db_path).expect("upgrade clean v15 to v16");
+    let v16 = DurableStore::open_up_to_version(&db_path, 16).expect("upgrade clean v15 to v16");
     assert_eq!(v16.current_schema_version().expect("v16 schema"), 16);
     assert!(v16
         .asda_table_exists("asda_registry_state")

@@ -19,7 +19,7 @@ The tip trees are `f6f6e68d79894b56d92f08dbfaef6b01d8c67ec9` and `1ba189f4498e06
 | Source | Observed revision | Disposition |
 |---|---|---|
 | Canonical workstation checkout | `0ffc280` | Original local history and unredacted records preserved privately. |
-| General AI linked checkout | `0cdd628` / GitHub `37c96f5` | Tip difference confined to the redacted handoff. Published series preserves thread send, worker reply and cancellation, task APIs, commitments, and approvals. The in-progress universal-search FTS work, including migration 17, was snapshotted twice and remains pending schema and scope review. |
+| General AI linked checkout | `b1e4557` / GitHub `37c96f5` | Published series preserves thread send, worker reply and cancellation, task APIs, commitments, and approvals. The schema-17 FTS patch and notifications were integrated with project indexing and workbook payload exclusion. Newer routines source and an untracked schema-18 draft are preserved privately for separate review. |
 | Dot refactor checkout | `f101ab6` / GitHub `70b18d2` | Selective Prism workspace integration. The tip differences affect the handoff. The dashboard retains Rust HTML, local CSS, and the project optical SVG. |
 | Dot release checkout | `1807d72` / GitHub `ee56993` | Preserved historical release branch and evidence. The canonical branch already contains the P0 series, so the release repair was compared and skipped. |
 | Prism interface | `fb4a039` / GitHub `8a842dd` | Earlier Prism state in layout ancestry. |
@@ -37,5 +37,9 @@ The Prism integration keeps the General AI cancellation and reply APIs and adds 
 - The [engineering matrix](../testing/closure-matrix.json) retains all 197 requirements and its existing verdicts. The [defect register](../testing/defect-register.md) records independent Dot and Muse dispositions separately from engineering claims.
 - Dot's original 197-row audit, screenshots, reproduction logs, and historical binary manifests remain private. The workstation Muse P3 material is a partial record. The original separate-VM audit was unavailable to this session.
 - Candidate results apply to the workstation and the exact source tested. Historical Pi or Chromium receipts retain their original source revisions. Independent candidate retest and release approval remain open.
-- The canonical Git metadata was read-only in the consolidation session. Git transport could not resolve the GitHub hostname. The root checkout, candidate, and remote revision are tracked in the handoff. The private checkpoints must stay outside publication.
+- The canonical Git index was aligned with the reconstructed candidate after verifying the source manifest. The previous main and reflog-only commits remain in private references and bundles. The private checkpoints stay outside publication.
 - Previously reported vault and showcase locations were outside the visible workspace. Their contents remain outside this consolidation.
+
+## Canonical layout
+
+Rust code and shared tests live in `crates/` and `tests/`. SQLite revisions live in `migrations/`. Synthetic test data lives in `fixtures/`. The browser extension lives in `extension/`, and operator tooling lives in `scripts/`, `configs/`, and `deploy/`. See the [architecture overview](../architecture.md), [design contract](../design/quiet-intelligence.md), [testing runbook](../testing/harness-runbook.md), and [threat model](../threat-model.md). Workstation evidence, bundles, and build outputs stay under ignored `var/` and `target/`.

@@ -227,11 +227,155 @@ impl DurableStore {
         Ok(out)
     }
 
-    /// Unified scope-first search across `memory_records`, `goals`, `inbox_items`,
-    /// `workspace_artifacts` (title + content) and `conversation_threads` (title) (`UI-03`).
-    /// Every branch filters `scope IN (allowed_scopes)` before any ranking/ordering, so
-    /// protected artifact and conversation content is never surfaced outside its scope.
+    /// Unified scope-first FTS5 search (UI-03, Phase 2 slice B): ranked
+    /// `MATCH` over `memory_fts` (memory facts, keeping the superseded /
+    /// tombstone / provenance-ancestor filters of the old LIKE search),
+    /// `goal_fts`, `inbox_fts`, `artifact_fts`, `commitment_fts`,
+    /// `task_fts`, thread titles (`thread_fts`), and thread message bodies
+    /// (`thread_message_fts`, one hit per thread, snippet from the
+    /// best-ranked match). Every branch filters `scope IN (allowed_scopes)`
+    /// before any ranking, so protected content is never surfaced outside
+    /// its scope. Results are ordered by FTS5 `bm25` rank (best first),
+    /// then `entity_kind`, `entity_id`. The query is tokenized with
+    /// `thread_reply_fts_terms` (alphanumeric terms, at least 2 chars,
+    /// at most 8) and each term is a prefix query, so partial words still
+    /// recall. Stores opened at schema version < 17 have no FTS tables:
+    /// those fall back to the legacy LIKE search instead of failing.
     pub fn universal_search(
+        &self,
+        allowed_scopes: &[&str],
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<UniversalSearchHit>, ContractError> {
+        if allowed_scopes.is_empty() || query.trim().is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let terms = crate::workspace_ui::thread_reply_fts_terms(query);
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !self.universal_search_fts_ready()? {
+            return self.universal_search_like(allowed_scopes, query, limit);
+        }
+        // Terms are alphanumeric-only (see thread_reply_fts_terms), so the
+        // MATCH string cannot inject FTS5 syntax.
+        let fts_query = terms
+            .iter()
+            .map(|t| format!("\"{t}\"*"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let scopes = serde_json::to_string(allowed_scopes)
+            .map_err(|e| ContractError::Serialization(e.to_string()))?;
+        let sql = "SELECT entity_kind, entity_id, scope, snippet FROM (
+                SELECT 'memory' AS entity_kind, m.record_id AS entity_id, m.scope,
+                       m.statement AS snippet, bm25(memory_fts) AS rank
+                FROM memory_fts JOIN memory_records m ON m.record_id = memory_fts.record_id
+                WHERE memory_fts MATCH ?2 AND m.scope IN (SELECT value FROM json_each(?1))
+                  AND m.superseded_by_id IS NULL
+                  AND m.record_id NOT IN (SELECT record_id FROM deletion_tombstones)
+                  AND NOT EXISTS (
+                      WITH RECURSIVE ancestors(id) AS (
+                          SELECT parent_record_id FROM memory_derivations
+                           WHERE derived_kind='memory_record' AND derived_ref=m.record_id
+                          UNION
+                          SELECT edge.parent_record_id FROM ancestors a JOIN memory_derivations edge
+                            ON edge.derived_kind='memory_record' AND edge.derived_ref=a.id
+                      )
+                      SELECT 1 FROM ancestors
+                        LEFT JOIN memory_records parent ON parent.record_id=ancestors.id
+                        LEFT JOIN deletion_tombstones deleted ON deleted.record_id=ancestors.id
+                       WHERE parent.record_id IS NULL OR deleted.record_id IS NOT NULL
+                          OR parent.superseded_by_id IS NOT NULL
+                          OR parent.scope NOT IN (SELECT value FROM json_each(?1))
+                  )
+                UNION ALL
+                SELECT 'goal' AS entity_kind, g.goal_id AS entity_id, g.scope,
+                       g.input_ref AS snippet, bm25(goal_fts) AS rank
+                FROM goal_fts JOIN goals g ON g.goal_id = goal_fts.goal_id
+                WHERE goal_fts MATCH ?2 AND g.scope IN (SELECT value FROM json_each(?1))
+                UNION ALL
+                SELECT 'inbox' AS entity_kind, i.inbox_id AS entity_id, i.scope,
+                       i.raw_text AS snippet, bm25(inbox_fts) AS rank
+                FROM inbox_fts JOIN inbox_items i ON i.inbox_id = inbox_fts.inbox_id
+                WHERE inbox_fts MATCH ?2 AND i.scope IN (SELECT value FROM json_each(?1))
+                UNION ALL
+                SELECT 'artifact' AS entity_kind, a.artifact_id AS entity_id, a.scope,
+                       CASE WHEN a.artifact_id LIKE 'xlsx-task-%' THEN a.title
+                            ELSE a.title || ' — ' || substr(a.content, 1, 160) END AS snippet,
+                       bm25(artifact_fts) AS rank
+                FROM artifact_fts JOIN workspace_artifacts a ON a.artifact_id = artifact_fts.artifact_id
+                WHERE artifact_fts MATCH ?2 AND a.scope IN (SELECT value FROM json_each(?1))
+                UNION ALL
+                SELECT 'commitment' AS entity_kind, c.commitment_id AS entity_id, c.scope,
+                       c.title AS snippet, bm25(commitment_fts) AS rank
+                FROM commitment_fts JOIN commitments c ON c.commitment_id = commitment_fts.commitment_id
+                WHERE commitment_fts MATCH ?2 AND c.scope IN (SELECT value FROM json_each(?1))
+                UNION ALL
+                SELECT 'task' AS entity_kind, t.task_id AS entity_id, t.scope,
+                       t.input_ref AS snippet, bm25(task_fts) AS rank
+                FROM task_fts JOIN tasks t ON t.task_id = task_fts.task_id
+                WHERE task_fts MATCH ?2 AND t.scope IN (SELECT value FROM json_each(?1))
+                UNION ALL
+                SELECT 'project' AS entity_kind, p.project_id AS entity_id, p.scope,
+                       p.name AS snippet, bm25(project_fts) AS rank
+                FROM project_fts JOIN projects p ON p.project_id=project_fts.project_id
+                WHERE project_fts MATCH ?2 AND p.scope IN (SELECT value FROM json_each(?1))
+                UNION ALL
+                SELECT 'thread' AS entity_kind, thread_id AS entity_id, scope, snippet,
+                       MIN(rank) AS rank FROM (
+                    SELECT t.thread_id, t.scope, t.title AS snippet, bm25(thread_fts) AS rank
+                    FROM thread_fts JOIN conversation_threads t ON t.thread_id = thread_fts.thread_id
+                    WHERE thread_fts MATCH ?2 AND t.scope IN (SELECT value FROM json_each(?1))
+                      AND t.archived = 0
+                    UNION ALL
+                    SELECT t.thread_id, t.scope, substr(m.content, 1, 200) AS snippet,
+                           bm25(thread_message_fts) AS rank
+                    FROM thread_message_fts
+                    JOIN conversation_messages m ON m.message_id = thread_message_fts.message_id
+                    JOIN conversation_threads t ON t.thread_id = m.thread_id
+                    WHERE thread_message_fts MATCH ?2 AND t.scope IN (SELECT value FROM json_each(?1))
+                      AND t.archived = 0
+                ) GROUP BY thread_id, scope
+             )
+             ORDER BY rank ASC, entity_kind ASC, entity_id ASC
+             LIMIT ?3";
+        let mut stmt = self.conn.prepare(&sql).map_err(storage)?;
+        let out = stmt
+            .query_map(params![scopes, fts_query, limit as i64], |r| {
+                Ok(UniversalSearchHit {
+                    entity_kind: r.get(0)?,
+                    entity_id: r.get(1)?,
+                    scope: r.get(2)?,
+                    snippet: r.get(3)?,
+                })
+            })
+            .map_err(storage)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(storage)?;
+        Ok(out)
+    }
+
+    /// True when all eight scoped FTS tables exist (schema v17+).
+    fn universal_search_fts_ready(&self) -> Result<bool, ContractError> {
+        let count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN
+                 ('thread_fts','thread_message_fts','commitment_fts','task_fts',
+                  'artifact_fts','goal_fts','inbox_fts','project_fts')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(storage)?;
+        Ok(count == 8)
+    }
+
+    /// Legacy LIKE search, used only when the store predates schema v17 (no
+    /// FTS tables). Kept verbatim so databases opened with
+    /// `open_up_to_version(path, <= 16)` keep the old search behaviour
+    /// instead of failing.
+
+    fn universal_search_like(
         &self,
         allowed_scopes: &[&str],
         query: &str,
@@ -290,10 +434,11 @@ impl DurableStore {
                   AND LOWER(raw_text) LIKE ?{needle_idx}
                 UNION ALL
                 SELECT 'artifact' AS entity_kind, artifact_id AS entity_id, scope,
-                       title || ' — ' || substr(content, 1, 160) AS snippet
+                       CASE WHEN artifact_id LIKE 'xlsx-task-%' THEN title
+                            ELSE title || ' — ' || substr(content, 1, 160) END AS snippet
                 FROM workspace_artifacts
                 WHERE scope IN ({placeholders})
-                  AND (LOWER(title) LIKE ?{needle_idx} OR LOWER(content) LIKE ?{needle_idx})
+                  AND (LOWER(title) LIKE ?{needle_idx} OR (artifact_id NOT LIKE 'xlsx-task-%' AND LOWER(content) LIKE ?{needle_idx}))
                 UNION ALL
                 SELECT 'thread' AS entity_kind, thread_id AS entity_id, scope, title AS snippet
                 FROM conversation_threads

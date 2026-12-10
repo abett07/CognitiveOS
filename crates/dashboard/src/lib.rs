@@ -159,7 +159,7 @@ pub fn render_dashboard_surface(model: &DashboardModel<'_>, surface: DashboardSu
     // 2. Needs Review Queue (§16.3) with interactive forms
     html.push_str("<section aria-labelledby=\"heading-review\">\n");
     html.push_str(&format!(
-        "<h2 id=\"heading-review\">Needs Review ({})</h2>\n",
+        "<h2 id=\"heading-review\">Needs Review <span role=\"status\" aria-live=\"polite\">({})</span></h2>\n",
         model.review.items.len()
     ));
     html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Items needing owner review\"><thead><tr><th>Item</th><th>Category</th><th>Goal / Source</th><th>Details</th><th>Destination</th><th>Actions</th></tr></thead><tbody>\n");
@@ -528,7 +528,7 @@ pub fn render_mobile_companion_html(model: &DashboardModel<'_>) -> String {
     let mut html = shell::page_head("CognitiveOS Mobile Companion", path, "Quick capture", model.status_announcement);
     html.push_str(&format!(
         "<section aria-labelledby=\"mobile-status\"><h2 id=\"mobile-status\">Quick Capture &amp; Status</h2>\
-         <p class=\"muted\">Save a thought here. Approvals still require a live controller connection.</p>\
+         <p class=\"muted\">Save a thought here. Approvals require online controller revalidation.</p>\
          <form class=\"composer\" method=\"post\" action=\"/dashboard/inbox/capture\">\
          <label for=\"mobile-inbox\">Quick Capture</label>\
          <textarea id=\"mobile-inbox\" name=\"raw_text\" required></textarea>\

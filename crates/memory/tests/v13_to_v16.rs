@@ -43,13 +43,21 @@ fn populated_v13_backup_upgrades_and_rollback_replays_retained_deletions() {
     let mut v13 = DurableStore::open_up_to_version(&source, 13).unwrap();
     let original_id = v13.record_owner_fact(&fact("project.test", "Original"), None, 10).unwrap();
     v13.record_owner_fact(&fact("separate.test", "Independent"), None, 11).unwrap();
+    v13.create_project("project-a", "project.test", "Synthetic Pelican", 12).unwrap();
+    let seed = Connection::open(&source).unwrap();
+    seed.execute(
+        "INSERT INTO workspace_artifacts(artifact_id,scope,title,format,content,content_sha256,status,updated_at_ms)
+         VALUES ('xlsx-task-synthetic','project.test','Migration Workbook','xlsx','sealedhexneedle','synthetic','verified',13)",
+        [],
+    ).unwrap();
+    drop(seed);
     v13.backup_to_file(&backup).unwrap();
     drop(v13);
     check_sqlite(&backup, 13);
     std::fs::copy(&backup, &candidate).unwrap();
     std::fs::copy(&backup, &rollback).unwrap();
 
-    let mut v16 = DurableStore::open(&candidate).unwrap();
+    let mut v16 = DurableStore::open_up_to_version(&candidate, 16).unwrap();
     assert_eq!(v16.current_schema_version().unwrap(), 16);
     assert_eq!(answer(&v16, "project.test").as_deref(), Some("Original"));
     assert_eq!(answer(&v16, "separate.test").as_deref(), Some("Independent"));
@@ -59,9 +67,18 @@ fn populated_v13_backup_upgrades_and_rollback_replays_retained_deletions() {
     let tombstones = v16.export_tombstones().unwrap();
     drop(v16);
     check_sqlite(&candidate, 16);
-    let v16 = DurableStore::open(&candidate).unwrap();
-    assert_eq!(answer(&v16, "project.test"), None);
-    assert_eq!(answer(&v16, "postmigration.test").as_deref(), Some("New"));
+    let latest = DurableStore::open(&candidate).unwrap();
+    assert_eq!(answer(&latest, "project.test"), None);
+    assert_eq!(answer(&latest, "postmigration.test").as_deref(), Some("New"));
+    assert!(latest.universal_search(&["project.test"], "Pelican", 10).unwrap()
+        .iter().any(|item| item.entity_kind == "project" && item.entity_id == "project-a"));
+    assert!(latest.universal_search(&["separate.test"], "Pelican", 10).unwrap().is_empty());
+    let workbook = latest.universal_search(&["project.test"], "Migration Workbook", 10).unwrap();
+    assert_eq!(workbook[0].snippet, "Migration Workbook");
+    assert!(latest.universal_search(&["project.test"], "sealedhexneedle", 10).unwrap().is_empty());
+    assert!(latest.universal_search(&["project.test"], "Original", 10).unwrap().is_empty());
+    drop(latest);
+    check_sqlite(&candidate, 17);
 
     let mut restored = DurableStore::open_up_to_version(&rollback, 13).unwrap();
     assert_eq!(answer(&restored, "project.test").as_deref(), Some("Original"));

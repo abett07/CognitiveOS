@@ -188,3 +188,7 @@ Of the 170 required rows, 106 are PASS, 34 PARTIAL, 26 NOT_IMPLEMENTED, 3 OPEN a
 ## Ordinary ASDA continuation checkpoint
 
 [Host: Ubuntu 26.04.1 Workstation] [Fixture: Loopback HTTP Wire Test] Ordinary worker gap reporting, owner approval, restart resumption, and offline reuse passed for the built-in table recipe. The existing classification receipt is persisted. External discovery, automatic synthesis and owner workbook delivery remain open. The requirement denominators are unchanged. [Verification and limitations](../reports/ordinary-acquisition.md)
+
+## Repository consolidation and schema 17
+
+[Host: Ubuntu 26.04.1 Workstation] [Fixture: Synthetic] During repository consolidation the isolated user-service runner exercised all 46 tests that previously stopped or failed. The first rerun passed 42 of those cases. Four reached application assertions and exposed three dashboard presentation regressions and an outdated SSE schema assertion. The affected areas were interview follow-up confirmation, the mobile online revalidation notice, the Needs Review live status, and the public SSE schema field. See the [current handoff](../../HANDOFF.md) for the final integrated run and release gates.

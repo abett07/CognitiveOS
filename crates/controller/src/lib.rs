@@ -1290,6 +1290,14 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
         self.store.list_notifications(limit)
     }
 
+    fn acknowledge_notification(
+        &mut self,
+        notification_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::sync_assistant::NotificationView, ContractError> {
+        self.store.acknowledge_notification(notification_id, now_ms)
+    }
+
     fn list_threads(
         &self,
         scope: Option<&str>,
