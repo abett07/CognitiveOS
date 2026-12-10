@@ -1025,7 +1025,10 @@ async fn handle_dash_queue_workbook(
     Form(form): Form<QueueWorkbookForm>,
 ) -> Result<Response, (StatusCode, Json<ApiErrorEnvelope>)> {
     let mut ctl = state.controller.lock().expect("controller mutex");
-    let table = form.table.trim();
+    // Native form submission sends CRLF for multiline text; normalize the
+    // record before binding its idempotency token to the exact goal bytes.
+    let normalized = form.table.replace("\r\n", "\n").replace('\r', "\n");
+    let table = normalized.trim();
     if table.is_empty() || table.len() > 32_768 || form.request_token.len() != 32
         || !form.request_token.bytes().all(|b| b.is_ascii_hexdigit())
     {
