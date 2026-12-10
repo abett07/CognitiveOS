@@ -1725,6 +1725,19 @@ impl DurableStore {
             .ok_or_else(|| ContractError::NotFound(format!("task '{task_id}'")))
     }
 
+    /// Bounded owner dashboard view; unrelated scopes are never scanned into the result.
+    pub fn recent_dashboard_goals(&self) -> Result<Vec<GoalSummary>, ContractError> {
+        let mut statement = self.conn.prepare(
+            "SELECT goal_id FROM goals WHERE scope IN ('personal','notes.local')
+             ORDER BY updated_at_ms DESC, goal_id DESC LIMIT 40",
+        ).map_err(|e| ContractError::Storage(e.to_string()))?;
+        let ids = statement.query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| ContractError::Storage(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        ids.iter().map(|id| self.get_goal_summary(id)).collect()
+    }
+
     pub fn get_goal_summary(&self, goal_id: &str) -> Result<GoalSummary, ContractError> {
         self.conn
             .query_row(

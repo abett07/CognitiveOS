@@ -1,0 +1,13 @@
+# PrismDL visual study and CognitiveOS translation
+
+References: [PrismDL homepage](https://prismdl.site/), [interactive demo](https://prismdl.site/demo/), [project and license](https://github.com/FortoGraphy/prism-download-manager). Captured in a fresh Chromium profile on 2026-12-10. No download or external form was submitted. The separately supplied `prismdl.site-DESIGN.md` specifies the light surfaces, hierarchy, and micro-elevation; this candidate uses those values and the independently observed live dark tokens. The attachment did not extract dark mode, but the live site rendered one.
+
+| Surface | Observed design | CognitiveOS decision |
+|---|---|---|
+| Public homepage | Near-black canvas (#07080B), cool white (#ECEEF4), purple CTA (#6461F2), spectral second line, and original full-bleed optics behind the hero. The left headline measured 118.08px wide screens and 49.6px at 390px. | Preserve the palette, hierarchy and measured sizes; use CognitiveOS copy, marks and original optical SVG, not Prism's logo or art. |
+| Navigation | Floating glass plate at 12px from the top, 56px high, desktop width 1232px, radius 17.6px. One visually dominant action beside subdued secondary actions. | Main action opens the existing controller sign-in; anchors reach genuine workflow documentation. |
+| Reading flow | Hero and clear next step, then a framed view of the product, supporting evidence, explanatory sections, and a collapsible FAQ. Mobile places the optics above the text and stacks CTAs. | Put the real authentication form in the first glass window, followed by workflow cards, quick start, and native FAQ. No invented benchmark counts. |
+| Desktop demo | Quiet inset window; a tinted navigation rail, dense data rows, panel hairlines, small status accents, dark base with restrained purple highlights. The mobile site replaces its interactive demo with a static image. | Use the glass styling on the existing authenticated app; retain the usable mobile workspace rather than copying the demo's desktop-only restriction. |
+| Light theme | Paper-like tint, dark readable text, glass surfaces, the same spectral motif. | Use the measured light palette under the OS preference; the controller sends no additional network requests. |
+
+This is a separate candidate based on the verified Rune branch, not a production deployment. No external libraries, fonts, assets, or scripts are required. The local font stack prefers Inter Variable when present; no font is downloaded and a system fallback is used elsewhere to preserve the existing CSP. Authentication, routes, storage, approval boundaries, and workflow execution remain unchanged. The previously stopped rollout stays stopped.

@@ -1148,7 +1148,7 @@ impl DurableStore {
             .prepare(
                 "SELECT message_id, thread_id, role, content, model_id, created_at_ms
                  FROM conversation_messages WHERE thread_id = ?1
-                 ORDER BY created_at_ms ASC, message_id ASC",
+                 ORDER BY created_at_ms ASC, rowid ASC",
             )
             .map_err(storage)?;
         let out = stmt

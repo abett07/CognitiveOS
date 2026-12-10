@@ -15,3 +15,17 @@
 *-inventory.txt
 /scripts/__pycache__/
 /tests/__pycache__/
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.pem
+*.key
+*.p12
+*.pfx
+/*.bundle
+/.ssh/
+/.vault/
+/node_modules/

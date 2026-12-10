@@ -1,0 +1,152 @@
+/* Signed-in information architecture. The Prism landing is intentionally unchanged. */
+.app-body .app-shell{--chat-width:720px;--rail-width:212px;--chrome-height:48px;grid-template-rows:48px minmax(0,1fr)}
+.app-body .sidebar{padding:10px 9px}
+.app-body .nav-list a{line-height:1.25}
+.app-body .nav-list a[aria-current]{font-weight:650}
+.app-body .sidebar .nav-heading{font-size:11px;font-weight:650;color:var(--subtle)}
+.app-body .app-shell .search-link{min-height:32px;padding-inline:10px}
+.app-body .app-shell .search-link svg{width:16px;height:16px}
+.app-body .work-surface,.app-body .chat-scroll,.app-body .thread-side{scroll-padding-block:12px}
+.app-body .page-content:not(.chat-surface){width:100%;max-width:1200px;margin-inline:auto;padding:clamp(18px,3.2vw,46px)}
+.app-body .page-content:not(.chat-surface) .page-title{margin-bottom:20px}
+.app-body .page-content:not(.chat-surface) h1{font-size:clamp(25px,3vw,35px);letter-spacing:-.04em}
+
+/* History is a real second pane when open, not a layer above the typed draft. */
+.app-body .assistant-layout{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:52px minmax(0,1fr);isolation:isolate}
+.app-body .assistant-subbar{grid-area:1/1/2/2;height:52px;padding:0 clamp(12px,2.4vw,28px);font-size:14px}
+.app-body .thread-name{color:var(--ink);font-weight:650}
+.app-body .new-thread,.app-body .thread-inspector>summary{height:34px;width:auto;display:inline-flex;align-items:center;gap:6px;padding:0 8px;white-space:nowrap;font-size:12px}
+.app-body .new-thread svg,.app-body .thread-inspector>summary svg{width:16px;height:16px;flex:none}
+.app-body .thread-inspector{grid-area:1/2/3/3;display:flex;flex-direction:column;justify-self:stretch;align-self:stretch;min-height:0;min-width:0;z-index:2;pointer-events:none}
+.app-body .thread-inspector>summary{align-self:flex-end;margin:9px 12px 9px 0;pointer-events:auto}
+.app-body .thread-inspector:not([open]){background:linear-gradient(var(--line),var(--line)) 0 51px/100% 1px no-repeat}
+.app-body .thread-inspector[open]{width:clamp(224px,23vw,302px);border-left:1px solid var(--line)}
+.app-body .thread-inspector[open]::details-content{display:flex;flex:1;min-height:0}
+.app-body .thread-inspector .thread-side{position:static;flex:1;width:auto;min-height:0;padding:14px 12px;margin:0;border:0;border-top:1px solid var(--line);box-shadow:none;pointer-events:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
+.app-body .thread-side h2{margin:0 0 12px}
+.app-body .thread-side ul{list-style:none;margin:0;padding:0}
+.app-body .thread-side li a{display:block;padding:7px 8px;border-radius:6px;color:var(--ink);text-decoration:none}
+.app-body .thread-side li a:hover{background:var(--hover)}
+.app-body .thread-side li a[aria-current]{background:var(--selection);box-shadow:inset 0 0 0 1px var(--accent-line)}
+.app-body .thread-scope{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;margin:14px 0;border-top:1px solid var(--line);padding-top:10px}
+.app-body .thread-scope dt{color:var(--muted)}
+.app-body .thread-scope dd{margin:0;text-align:right}
+.app-body .assistant-pane{grid-area:2/1/3/3}
+.app-body .assistant-layout:has(> .thread-inspector[open])>.assistant-pane{grid-column-end:2}
+.app-body .thread-message{font-size:15px;line-height:1.6}
+.app-body .composer-dock{padding-inline:clamp(12px,2.5vw,28px)}
+.app-body .chat-scroll{padding-inline:clamp(12px,2.5vw,28px)}
+.app-body .chat-surface .composer{border-radius:clamp(10px,1vw,15px)}
+.app-body .chat-surface .composer textarea{font-size:15px;min-height:34px}
+.app-body .assistant-pane.is-start{justify-content:safe center;overflow:auto;scroll-padding-block:10px}
+.app-body .is-start .chat-scroll{flex:0 0 auto;overflow:visible;padding-block:12px 0}
+.app-body .is-start .composer-dock{background:none;padding-block:14px 7px}
+.app-body .chat-start{background:none;border:0;box-shadow:none;padding:0;margin:0}
+.app-body .chat-start h2{margin:0 0 8px;font-size:clamp(24px,3.45vw,43px);max-width:22ch;font-weight:650;letter-spacing:-.05em;line-height:1.1}
+.app-body .chat-start p{margin:0;max-width:58ch;color:var(--muted);font-size:14px}
+.app-body .assistant-emblem{width:34px;height:34px;display:grid;place-items:center;margin-bottom:13px;color:var(--accent);border:1px solid var(--accent-line);border-radius:9px;background:var(--selection)}
+.app-body .assistant-emblem svg{width:20px;height:20px}
+.app-body .assistant-next{padding:0 clamp(12px,2.5vw,28px) 16px}
+.app-body .assistant-next>*{width:100%;max-width:var(--chat-width);margin-inline:auto}
+.app-body .assistant-next .start-actions{gap:6px 10px}
+.app-body .assistant-next .start-actions a{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:4px 8px;color:var(--muted);font-size:13px}
+.app-body .assistant-next .start-actions a:hover{color:var(--ink)}
+.app-body .assistant-next .start-actions svg{width:16px;height:16px;flex:none}
+.app-body .assistant-next .secondary-setup{margin-top:6px}
+.app-body .assistant-next .secondary-setup[open]{padding-bottom:4px}
+
+/* Action-first agenda; the source and why are still reachable. */
+.app-body .agenda{max-width:1000px}
+.app-body .agenda-brief{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:6px 16px;margin:0 0 22px;padding:14px 0 16px;border-block:1px solid var(--line)}
+.app-body .agenda-brief h2,.app-body .agenda-brief p{margin:0}
+.app-body .agenda-brief time,.app-body .agenda-when span{font-variant-numeric:tabular-nums;color:var(--muted);font-size:13px}
+.app-body .agenda-brief p{grid-column:1/-1;color:var(--muted)}
+.app-body .agenda-group{margin:0 0 22px}
+.app-body .agenda-group h3{font-size:16px;margin:0 0 9px}
+.app-body .agenda-list{list-style:none;padding:0;margin:0;border-top:1px solid var(--line)}
+.app-body .agenda-row{display:grid;grid-template-columns:minmax(88px,.32fr) minmax(140px,1fr) auto;align-items:start;gap:12px 14px;margin:0;padding:13px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.app-body .agenda-when{display:flex;flex-direction:column}
+.app-body .agenda-when small{color:var(--subtle);font-size:12px}
+.app-body .agenda-item h4{margin:0;font-size:15px;font-weight:650}
+.app-body .agenda-evidence>summary{margin:4px 0 0;padding:1px 0;color:var(--muted);font-size:12px}
+.app-body .agenda-evidence p{max-width:56ch;margin:3px 0}
+.app-body .agenda-action{display:flex;align-items:center;gap:6px;margin:0}
+.app-body .agenda-action input{margin:0;width:clamp(135px,16vw,200px)}
+.app-body .agenda-action button,.app-body .agenda-review{min-height:36px;white-space:nowrap}
+
+/* A task list/detail split appears only when a real item is selected. */
+.app-body .task-toolbar{display:flex;align-items:flex-start;justify-content:space-between;gap:10px 16px;flex-wrap:wrap;margin:0 0 20px}
+.app-body .task-toolbar p{margin:0}
+.app-body .task-toolbar>div{display:flex;flex-wrap:wrap;gap:6px}
+.app-body .task-workbench{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.app-body .task-workbench:has(.task-inspector){grid-template-columns:minmax(210px,.75fr) minmax(0,1.25fr)}
+.app-body .task-queue h2,.app-body .task-inspector h2{margin:0 0 6px}
+.app-body .task-queue .ledger-list{margin:10px 0 0}
+.app-body .task-queue li{margin:0}
+.app-body .task-choice{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;color:var(--ink);text-decoration:none;padding:9px 10px;min-height:46px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.app-body .task-choice>span{font-size:12px;color:var(--muted)}
+.app-body .task-choice small{grid-column:1/-1}
+.app-body .task-choice[aria-current]{background:var(--selection);box-shadow:inset 3px 0 var(--accent)}
+.app-body .task-choice:hover{background:var(--hover)}
+.app-body .task-inspector{align-self:start;background:var(--alt);padding:14px 16px;border:1px solid var(--line);border-radius:10px;overflow-wrap:anywhere}
+.app-body .layout-kicker{margin:0 0 5px;color:var(--muted);font-size:12px}
+.app-body .task-inspector h2{font-size:19px;scroll-margin-block-start:12px}
+.app-body .task-compose{margin-top:22px;padding-top:14px;border-top:1px solid var(--line)}
+.app-body .task-compose .composer{max-width:680px}
+.app-body .task-compose textarea{width:100%;min-height:92px}
+
+/* Put secondary navigation into the header at tablet width, not in the rail. */
+@media(max-width:1080px){
+ .app-body .mobile-menu>nav{position:absolute;z-index:10;top:calc(100% + 5px);left:0;right:auto;width:min(244px,calc(100vw - 20px));padding:8px;max-height:min(68dvh,540px);overflow:auto;background:var(--rail);border:1px solid var(--border);border-radius:11px;box-shadow:var(--float)}
+}
+@media(min-width:861px) and (max-width:1080px){
+ .app-body .app-shell{--rail-width:105px}
+ .app-body .sidebar>.nav-list>a{justify-content:flex-start;min-height:42px;padding-inline:5px;gap:5px;font-size:11px}
+ .app-body .sidebar>.nav-list>a:nth-of-type(n+6),.app-body .sidebar .advanced-nav,.app-body .sidebar .nav-heading,.app-body .sidebar .brand span,.app-body .sidebar .brand small,.app-body .sidebar-footer>span{display:none}
+ .app-body .sidebar .brand{justify-content:center;margin-bottom:5px}
+ .app-body .mobile-menu{display:block}
+ .app-body .mobile-menu>summary{display:grid;place-items:center;width:32px;height:32px;padding:0;color:var(--muted)}
+ .app-body .mobile-menu>nav{left:0;right:auto;top:calc(100% + 5px)}
+}
+@media(max-width:860px){
+ .app-body .app-shell{grid-template-rows:48px minmax(0,1fr) calc(var(--mobile-dock-height) + env(safe-area-inset-bottom,0px))}
+ .app-body .app-shell .search-link{display:inline-grid;padding:0;width:44px;height:44px;border:0;background:none}
+ .app-body .app-shell .search-link span{display:none}
+ .app-body .topbar-tools{gap:2px}
+ .app-body .crumb{display:block}
+ .app-body .assistant-layout{grid-template-rows:44px auto minmax(0,1fr);grid-template-columns:minmax(0,1fr) auto}
+ .app-body .assistant-subbar{grid-area:1/1/2/2;height:44px}
+ .app-body .assistant-pane,.app-body .assistant-layout:has(> .thread-inspector[open])>.assistant-pane{grid-area:3/1/4/3}
+ .app-body .thread-inspector{grid-area:1/2/2/3;width:auto;border-bottom:1px solid var(--line);background:none}
+ .app-body .thread-inspector[open]{grid-area:1/1/3/3;width:auto;border-left:0;background:none}
+ .app-body .assistant-layout:has(> .thread-inspector[open])>.assistant-subbar{grid-column-end:3;padding-inline-end:94px}
+ .app-body .thread-inspector>summary{height:44px;padding-inline:10px;margin:0 3px 0 0;justify-content:flex-start}
+ .app-body .thread-inspector .thread-side{max-height:min(32dvh,245px)}
+ .app-body .new-thread,.app-body .assistant-next .start-actions a{min-height:44px}
+ .app-body .is-start .chat-scroll{padding-top:15px}
+ .app-body .agenda-row{grid-template-columns:minmax(75px,.3fr) minmax(0,1fr)}
+ .app-body .agenda-action,.app-body .agenda-review{grid-column:2}
+ .app-body .agenda-action input{flex:1;width:0;min-width:0}
+ .app-body .agenda-action input,.app-body .agenda-action button,.app-body .agenda-review,
+ .app-body .agenda-evidence>summary,.app-body .agenda-evidence>a,
+ .app-body .task-toolbar .button-link,.app-body .task-inspector .button-link{min-height:44px}
+ .app-body .agenda-evidence>summary,.app-body .agenda-evidence>a{align-content:center}
+ .app-body .agenda-evidence>a{display:inline-block}
+ .app-body .task-workbench:has(.task-inspector){grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:420px){
+ .app-body .page-content:not(.chat-surface){padding:14px 12px 22px}
+ .app-body .assistant-subbar{font-size:13px}
+ .app-body .new-thread span{display:none}
+ .app-body .new-thread{width:44px;justify-content:center}
+ .app-body .task-choice{grid-template-columns:minmax(0,1fr)}
+ .app-body .agenda-row{gap:8px 10px}
+}
+@media(max-width:360px){
+ .app-body .agenda-action,.app-body .agenda-review{grid-column:1/-1}
+}
+@media(max-height:490px) and (max-width:860px){
+ .app-body .thread-inspector .thread-side{max-height:25dvh}
+ .app-body .composer-dock{padding-block:4px}
+ .app-body .chat-surface .composer textarea{max-height:58px}
+}

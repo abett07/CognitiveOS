@@ -112,3 +112,26 @@ fn workspace_dashboard_exposes_a_branch_action_per_message() {
     assert!(html.contains("name=\"message_id\""), "branch form must carry the message id");
     assert!(!html.to_ascii_lowercase().contains("<script"), "strict CSP: no scripts");
 }
+
+#[test]
+fn same_millisecond_messages_and_branches_keep_append_order_after_reopen() {
+    let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let path = tmp.path().join("same-time.db");
+    let mut store = DurableStore::open(&path).unwrap();
+    store.create_thread("same-time", "personal", "Same time", "local", 100).unwrap();
+    let mut expected = Vec::new();
+    let mut ids = Vec::new();
+    for i in 0..16 {
+        let role = if i % 2 == 0 { "owner" } else { "assistant" };
+        let body = format!("Message {i}");
+        ids.push(store.append_thread_message("same-time", role, &body, None, 101).unwrap().message_id);
+        expected.push(body);
+    }
+    store.branch_thread("same-time", &ids[5], "branch", None, 102).unwrap();
+    drop(store);
+    let reopened = DurableStore::open(&path).unwrap();
+    let contents = |thread| reopened.get_thread_messages(thread).unwrap().into_iter()
+        .map(|message| message.content).collect::<Vec<_>>();
+    assert_eq!(contents("same-time"), expected);
+    assert_eq!(contents("branch"), expected[..6]);
+}

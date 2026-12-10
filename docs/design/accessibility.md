@@ -1,0 +1,5 @@
+# Accessibility acceptance
+
+Use [WCAG 2.2 Level AA](https://www.w3.org/TR/WCAG22/) and relevant WAI-ARIA patterns. Verify 4.5:1 ordinary text, 3:1 applicable large text and essential graphical controls, keyboard and visible unobscured focus, actionable cues without color, labels and validation association, heading order, skip target and accessible names. Target 44px where practical and independently evaluate applicable 24px minimum rules and spacing exceptions. Use tables and plain-text provenance; do not make a chart or drag gesture the only path.
+
+Manual gate: keyboard sign-in, first send, check response state, return to thread, interactive dialog/sheet focus if introduced, stale review form, accessible error, sign-out. Test zoom/reflow, dark/light, high contrast and reduced motion independently. Inspect an accessibility tree and use real screen readers when available. Automated results are evidence only, not a declaration of full WCAG conformance. Avoid live announcements for polling loops; status messages must be meaningful.

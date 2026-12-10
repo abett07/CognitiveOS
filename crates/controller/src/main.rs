@@ -21,7 +21,7 @@ struct Args {
     #[arg(long, default_value = "./var/worker/artifacts")]
     sandbox_root: PathBuf,
 
-    /// Optional expected sandbox root path on remote workstation workers (e.g. /home/user/...).
+    /// Optional expected sandbox root path on remote workstation workers.
     #[arg(long)]
     worker_sandbox_root: Vec<PathBuf>,
 
@@ -169,11 +169,13 @@ async fn main() -> Result<()> {
             })
         );
         let state = ApiServerState::new(svc, token);
+        let no_chat_inference = std::env::var("COGOS_NO_LLM")
+            .is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
         let state = match &args.chat_inference_endpoint {
-            Some(endpoint) => state
+            Some(endpoint) if !no_chat_inference => state
                 .with_chat_inference(endpoint.clone(), args.chat_model_id.clone())
                 .context("invalid chat inference endpoint")?,
-            None => state,
+            _ => state,
         };
         let router = build_authenticated_router(state.clone());
         let serve = async { axum::serve(listener, router).await };

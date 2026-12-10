@@ -39,11 +39,38 @@ Tracks reproduced defects (`DEF-001`–`DEF-013`) and closure-program hardening 
 | `CLOSE-08` | High | Network Security / Headless Chromium | Fail-closed isolated headless Chromium egress containment | A proxy address or direct-lab flag could reach URL handling without network and filesystem containment evidence. | `crates/tools/src/public_research.rs` (`ChromiumNetworkContainment`, `fetch_isolated_chromium_dom`, `fetch_isolated_chromium_dom_strict`) | `tests/close07_close08_network_hardening.rs` | **Denial verified for both settings. Public browser qualification remains open under `ASDA-10`.** |
 | `CLOSE-09` | Medium | Governance / Closure Traceability | Exhaustive closure matrix, closure report, refreshed defect register & v16 feature coverage | `feature-coverage.md` was stale at `62d5453` (v13) and no machine-checked closure matrix reconciled §21, cognitive/evolution, and `CLOSE-01..09` denominators | `docs/testing/closure-matrix.json`, `docs/testing/closure-report.md`, `docs/testing/defect-register.md`, `docs/testing/feature-coverage.md`, `tests/test_closure_matrix.py` | `python3 -m unittest -v tests/test_closure_matrix.py` | **Fixed & Verified** |
 
-## Dot browser retest queue
+## Independent Dot audit
 
-| Finding | Root cause and engineering result | Evidence | Independent status |
+[Host: Ubuntu 26.04.1 Workstation] The independent ledger recorded 197 requirements with 41 partial, 6 observed failures, 4 blocked, and 146 untested. Its verdicts refer to its pinned runs. The candidate keeps the prior engineering matrix and requires an independent rerun.
+
+| Audit ID | Finding | Requirements in Dot's record | Disposition |
 |---|---|---|---|
-| DOT-QA-001 | Direct browser navigation entered the shared bearer rejection path. Loopback HTML navigation now offers a keyboard-accessible sign-in backed by existing owner sessions. The form uses a Secure, HttpOnly, SameSite cookie, exact-origin checks, bounded input, throttling, and POST sign-out. | `tests/security_and_admission.rs`, `scripts/audit-dashboard-entry.mjs` | Chromium engineering run passed. Dot retest pending. |
-| DOT-QA-002 | Search default selected `personal` and Inbox capture stored `inbox.personal`. Default browser search now shows both named scopes. Explicit scope selection stays in effect across search and restart. | Same suite and browser harness. Separate SQLite read matched the result ID. | Chromium engineering run passed. Dot retest pending. |
+| DOT-QA-001 | Browser sign-in | SEC-01, UI-09 | Verified fixed on Dot's earlier pinned build. |
+| DOT-QA-002 | Default Inbox search scope | UI-03 | Verified fixed on Dot's earlier pinned build. |
+| DOT-QA-003 | Inbox and Today commitment actions | REQ-16.1, REQ-16.2, SEC-14 | Confirmed by Dot. Engineering repair in the P0/P2 lineage. |
+| DOT-QA-004 | Evolution denial recovery | DRM-03, EVO-02, UI-11 | Confirmed by Dot. Engineering repair in the P0/P2 lineage. |
+| DOT-QA-005 | Assistant reply action | REQ-16, UI-01 | Confirmed on Dot's tested interface. Browser local reply and worker JSON reply are separate paths. |
+| DOT-QA-006 | Memory inspection and correction | REQ-16, UI-10 | Confirmed on Dot's tested interface. Engineering repair in the P0/P2 lineage. |
+| DOT-QA-007 | PDF physical page citations | MM-06 | Confirmed by Dot. Physical-page provenance regression in the P0/P2 lineage. |
+| DOT-QA-008 | Flate-compressed PDF | MM-06 | Confirmed by Dot. Compressed-text regression in the P0/P2 lineage. |
+| DOT-QA-009 | Artifact and conversation search | UI-03 | Confirmed by Dot. Prior targeted search repair included. Broader FTS review pending. |
+| DOT-QA-010 | Browser conversation branch | UI-02 | Confirmed by Dot. Browser branching repair included. |
+| DOT-QA-011 | Unedited Obsidian export | MA-06 | Confirmed by Dot. Synthetic Obsidian import repair included. |
+| DOT-QA-012 | Downloadable XLSX | MM-08, MM-09, ASDA-02 | Confirmed by Dot. Verified workbook listing and download included in Prism. |
+| DOT-QA-013 | Completed Dream cancellation | EVO-02, DRM-03 | Confirmed by Dot. Engineering cancellation repair included. |
+| DOT-QA-014 | Tablet layout overflow | UI-08, UI-11 | Confirmed by Dot. Prism reflow requires a candidate browser run. |
+| DOT-QA-015 | Conversation display order | UI-01, UI-02 | Confirmed by Dot on an earlier candidate. Prism preserves insertion order on ties. |
 
-| `DEF-015` | High | Ordinary ASDA continuation | Table skill gap was reported as malformed inference and left the parent failed. | Transactional suspension and an owner-approved, verified built-in recipe now resume the same task. | `tests/batch_b_runtime_dispatch_and_sync.rs`, `scripts/audit-table-acquisition.py` | Host loopback verified for the built-in recipe. External research and workbook delivery remain open. |
+
+## Independent Muse evidence available on the workstation
+
+| Finding | Engineering mapping | Disposition |
+|---|---|---|
+| Server-time auth/RPC | SEC-P2-01 | P0 source integrated through `47d4788` |
+| Replayed completion | R3-01 | P0 source integrated through `47d4788` |
+| Claims before admission | H-01 | P0 source integrated through `47d4788` |
+| Poisoned controller lock | H-04 | P0 source integrated through `47d4788` and used by the incoming browser routes |
+| 27B CUDA headroom | DEF-001 | [Host: Ubuntu 26.04.1 Workstation] Historical Muse P3 reruns did not reproduce the prior allocation failure. Remaining headroom was 84–97 MiB in the reported runs. Leave the defect open. |
+| 9B Vulkan candidate and model identity | DEF-001, DEF-008 | [Host: Ubuntu 26.04.1 Workstation] The P3 comparison qualified 9B for further evaluation. The measured 27B MTP file differs from the non-MTP lock entry. Keep the pinned routing policy until identity and qualification are reconciled. |
+
+Original Dot captures and Muse P3 raw material are private. Original Muse VM records were unavailable during consolidation. See the [source dispositions](../consolidation/README.md).

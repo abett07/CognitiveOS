@@ -85,8 +85,12 @@ try {
   await field('#secret','synthetic wrong value');
   await until(() => js("document.body.innerText.includes('was rejected')"));
   await field('#secret',token);
-  await until(() => js("location.pathname==='/dashboard' && !!document.querySelector('[name=raw_text]')"));
-  await field('[name=raw_text]',note);
+  await until(() => js("location.pathname==='/dashboard/workspace' && !!document.querySelector('[name=content]')"));
+  await call('Page.navigate',{url:base+'/dashboard?view=inbox'});
+  await until(() => js("!!document.querySelector('[name=raw_text]')"));
+  await js("document.querySelector('[name=raw_text]').focus()");
+  await call('Input.insertText',{text:note});
+  await js("document.querySelector('[name=raw_text]').form.requestSubmit()");
   await until(() => js(`document.body.innerText.includes(${JSON.stringify(note)})`));
   await call('Page.navigate',{url:base+'/dashboard/search'});
   await until(() => js("location.pathname==='/dashboard/search'"));
