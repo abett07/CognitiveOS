@@ -1,0 +1,5 @@
+# Responsive behavior
+
+Use content breakpoints, not device names. Broad desktop: navigation + workspace; optional inspector only if content can still fit. Medium: reduced navigation, inspector becomes a routed side view rather than squeezing a table. Under 640: stable Assistant/Today/Tasks/More; reserve safe area for composer and allow viewport changes when keyboard opens. Horizontal scroll only within bounded operational tables with discoverable overflow. Avoid inactive fixed overlays hiding controls or focus. Keep task/section identity when switching presentation.
+
+Measure real CSS viewport at 320, 360, 390, 430, 768, 1024, 1280, 1440, 1920; test both orientations, 200% zoom, high DPI and increased text size as separate dimensions. Chromium baseline now independently verified the nine width values on key pages; measured Overview 1073px content at 768 and 1024. Earlier in-app viewport override read 1280 and never qualified a breakpoint. Real mobile soft keyboard and native assistive technology remain distinct acceptance gates.

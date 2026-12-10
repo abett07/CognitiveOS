@@ -1,0 +1,9 @@
+# Design tokens
+
+Semantic starting tokens (light / dark): canvas #F4F5F2 / #141617; workspace #FFFFFF / #1C1F21; muted surface #EDF1ED / #24282A; border #DADFDA / #303638; strong control border #77837F / #73817E; primary text #202624 / #E5E8E7; secondary #626C68 / #A1AAA8; muted #59645F / #A1AAA8; accent #176B59 / #72C9B3; inverse on accent #FFFFFF / #141617. Status text on workspace: success #176B59 / #72C9B3, warning #754C12 / #F2CC86, error #9F2837 / #FFABA8, information #225B83 / #94C7EF. Use descriptive text as well as color. Decorative light borders are not the sole boundary of required affordances. Focus uses a 2px accent ring + clear offset and a background-aware dedicated color.
+
+Define semantic aliases for overlay, divider, selected/pending, control hover/pressed and destructive state; do not add bespoke colors per screen. Keep inactive controls distinguishable without reducing ordinary text below contrast target. Validate paired tokens on actual surface and interaction state (not just palette screenshot).
+
+UI: system-ui at 15px / 1.5; prose 16px / 1.6, 66–74ch measure; metadata 13px (12px only supplemental), navigation 14px, h2 18–20px, h1 26px. Tabular figures for numeric/date columns; monospace only identifiers, code and digests. One 4/8/12/16/20/24/32/40/48/64 scale; 6–8px small radii, 12px for floating elements; no routine elevation. System fonts initially: zero downloads. Prefer labeled text and one reviewed, local SVG family when needed.
+
+Calculated WCAG contrast on the proposed workspace surface (light/dark): primary 15.39/13.44, secondary 5.43/6.97, accent 6.40/8.46, strong control border 3.93/4.08. On each theme's proposed canvas the lowest ordinary semantic text ratio tested was 4.97 (light secondary). These calculations are not a rendered conformance result.

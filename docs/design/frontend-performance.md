@@ -1,0 +1,7 @@
+# Frontend performance and architecture
+
+Retain the existing frontend stack ADR. Server renders typed presentation models; policy, approval, persistence and task transitions remain backend authority. Extract reusable shell and token/component styles from the monolith when a second view uses them; start with native forms and strict default-src none. No npm/SPA, third-party fonts, scripts or analytics. No model-generated script. A same-origin SSE browser enhancement, if needed, requires a new reviewed security decision and no-script parity.
+
+Baseline: isolated Chromium 158 on x86-64 workstation, no model; 11 HTML routes, 8 loopback wire samples per route, gzip approximation 2.3–4.2 KB, measured route median ~0.8–7.8 ms. Actual CSP observed; no off-origin page requests during the capture. These are lab shell values, not Pi, field performance, or inference. Keep launch assets small (50KB compressed CSS ceiling, no JavaScript for v1) and bound reads for conversations, events and artifacts on the server. Check shell latency separately from inference, and measure before asserting progress-time estimates.
+
+[Core Web Vitals](https://web.dev/articles/vitals) targets LCP ≤2.5s, INP ≤200ms, CLS ≤0.1 at p75 for real visits, not guarantees from a lab run. Test cold/warm cache, constrained resources and stale/slow workers, plus dense synthetics and actual Pi before release. Performance measurements must identify browser, hardware, data volume, samples and timing source.
