@@ -4,6 +4,13 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Rune reference frontend (separate local implementation branch)
+
+- The baseline is committed 1b55358; do not blend the original checkout's active edits into this branch. The owner-provided Quiet Intelligence and Rune Native Interface files informed the Rust-native, zero-script shell and mobile layout; no prototype script or sample state shipped. See `docs/design/rune-interface.md`.
+- [Host: Ubuntu Workstation] [Fixture: Synthetic] Verification before completion exercised authentication, scope, real local CPU inference, browser history/branching, explicit-date commitment completion, memory correction, and verified workbook delivery under zero-LLM worker execution. QA is commit+digest scoped under the original repository's ignored `var/dot-qa/frontend-rune-*/qa-manifest.json`. Never qualify a changed HEAD or use a mutable target binary.
+- Applied 100x by preserving browser/SQLite/OOXML acceptance, Napkin by reusing the isolated Chromium setup, Ponytail by preserving existing server-owned forms and CLI approval, Karpathy by separating render evidence from released capability, and systematic debugging by isolating CRLF replays, metadata projection, and equal-timestamp message order. The legacy failure-mode regressions are not deployment results.
+- Next open gates include interrupted model-turn durability, richer advanced workflow acceptance, physical mobile keyboard/screen readers, and native Pi release qualification. No production state changed.
+
 ## Scrapling and adaptive research follow-up
 
 - Owner authorized scoped development and verification in chat after the interruption, including inspection, local edits, reviewed and pinned project-local dependencies, public documentation research, isolated Bubblewrap and loopback tests, offline builds, disposable migrations, and staging/committing verified source on `main` where the sandbox permits. Release approval, production and Pi changes, privileged system changes, uploads and sensitive external effects remain outside this authorization.

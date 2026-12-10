@@ -396,53 +396,51 @@ pub fn render_dashboard_surface(model: &DashboardModel<'_>, surface: DashboardSu
          <textarea id=\"inbox-text\" name=\"raw_text\" placeholder=\"What should you remember?\" aria-label=\"Inbox capture text\" required></textarea>\
          <div class=\"composer-footer\"><span class=\"meta\">Saved to your personal Inbox</span><button class=\"primary\" type=\"submit\">Capture</button></div></form>",
     ));
-    html.push_str("<div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Scrollable table\"><table aria-label=\"Captured inbox items\"><thead><tr><th>ID</th><th>Status</th><th>Captured Text</th><th>Proposed Date</th><th>Linked Commitment</th><th>Actions</th></tr></thead><tbody>\n");
+    html.push_str("<ul class=\"ledger-list inbox-list\" aria-label=\"Captured inbox items\">");
     if model.inbox.is_empty() {
-        html.push_str("<tr><td colspan=\"6\">Inbox is empty.</td></tr>\n");
+        html.push_str("<li class=\"empty\">Your Inbox is empty. Save a note above to get started.</li>");
     } else {
         for item in model.inbox {
-            let date_note = match (&item.proposed_local_date, item.date_ambiguous) {
-                (Some(d), true) => format!("{d} (confirm date)"),
-                (Some(d), false) => d.clone(),
-                (None, _) => "-".to_string(),
+            let id = html_escape(&item.inbox_id);
+            let title = html_escape(&item.proposed_title);
+            let text = html_escape(&item.raw_text);
+            let status = match item.status.as_str() {
+                "open" => "New capture",
+                "confirmed" => "Commitment linked",
+                other => other,
             };
-            // DOT-QA-003: open captures expose a Confirm action (idempotent server-side);
-            // a linked commitment is a link to its Today row (the underlying record).
-            let linked_cell = match &item.linked_commitment_id {
-                Some(cid) => format!(
-                    "<a href=\"/dashboard?view=today#today-row-{c}\">{c}</a>",
-                    c = html_escape(cid)
-                ),
-                None => "-".to_string(),
-            };
-            let action_cell = if item.status == "open" && item.linked_commitment_id.is_none() {
-                format!(
-                    "<details><summary>Plan a commitment</summary><form class=\"inline\" method=\"post\" action=\"/dashboard/inbox/confirm\">\
+            html.push_str(&format!(
+                "<li class=\"ledger-row\" id=\"inbox-row-{id}\"><div class=\"inbox-record\">\
+                 <span class=\"meta\">{}</span><p>{text}</p>",
+                html_escape(status),
+            ));
+            if item.status == "open" {
+                if let Some(date) = &item.proposed_local_date {
+                    html.push_str(&format!("<p class=\"meta\">Suggested date: {}. Choose the date when confirming.</p>", html_escape(date)));
+                }
+            }
+            html.push_str("</div><div class=\"inbox-actions\">");
+            if item.status == "open" && item.linked_commitment_id.is_none() {
+                html.push_str(&format!(
+                    "<details class=\"inbox-plan\"><summary>Plan a commitment</summary>\
+                     <form class=\"stack\" method=\"post\" action=\"/dashboard/inbox/confirm\">\
                      <input type=\"hidden\" name=\"inbox_id\" value=\"{id}\">\
                      <input type=\"hidden\" name=\"title\" value=\"{title}\">\
                      <input type=\"hidden\" name=\"tz\" value=\"{tz}\">\
                      <label>Due date <input type=\"date\" name=\"due_local_date\" required></label>\
-                     <button type=\"submit\" aria-label=\"Confirm inbox item {id} as commitment\">Confirm commitment</button></form></details>",
-                    id = html_escape(&item.inbox_id),
-                    title = html_escape(&item.proposed_title),
-                    tz = tz,
-                )
-            } else {
-                html_escape(&item.status)
-            };
+                     <button class=\"primary\" type=\"submit\" aria-label=\"Confirm inbox item {id} as commitment\">Confirm commitment</button></form></details>",
+                ));
+            } else if item.linked_commitment_id.is_some() {
+                html.push_str("<a href=\"/dashboard?view=today\">Open Today</a>");
+            }
             html.push_str(&format!(
-                "<tr id=\"inbox-row-{id}\"><td>{id}</td><td>{st}</td><td>{txt}</td><td>{dt}</td><td>{cid}</td><td>{act}</td></tr>\n",
-                id = html_escape(&item.inbox_id),
-                st = html_escape(&item.status),
-                txt = html_escape(&item.raw_text),
-                dt = html_escape(&date_note),
-                cid = linked_cell,
-                act = action_cell,
+                "<details class=\"inbox-ref\"><summary>Record details</summary><p class=\"meta\">Capture ID <code>{id}</code></p>{}</details>",
+                item.linked_commitment_id.as_ref().map(|id| format!("<p class=\"meta\">Linked commitment <code>{}</code></p>",html_escape(id))).unwrap_or_default(),
             ));
+            html.push_str("</div></li>");
         }
     }
-    html.push_str("</tbody></table></div>\n</section>\n");
-
+    html.push_str("</ul>\n</section>\n");
     }
 
     if matches!(surface, DashboardSurface::Overview | DashboardSurface::Health) {

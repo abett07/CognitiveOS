@@ -136,3 +136,15 @@ pre.mono,.artifact-preview{padding:.65rem;background:var(--surface);border:1px s
 .secondary-setup .create-thread{padding:.45rem .55rem}
 .assistant-pane:has(.assistant-start){min-height:29rem}
 #assistant-input,#assistant-start{scroll-margin-block:3.5rem}
+.inbox-list{margin-top:1.15rem}
+.inbox-list .ledger-row{align-items:flex-start}
+.inbox-record p{white-space:pre-wrap;margin-top:.2rem}
+.inbox-actions{min-width:0;font-size:.86rem}
+.inbox-ref summary{font-size:.75rem}
+@media (max-width:760px){
+  html{scroll-padding-block-end:4.5rem}
+  .table-scroll table{min-width:34rem}
+  .inbox-list .ledger-row{display:grid;gap:.3rem}
+  .inbox-actions summary{min-height:2.75rem;align-content:center}
+  .inbox-actions form{display:grid;justify-items:start}
+}
