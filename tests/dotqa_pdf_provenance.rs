@@ -1,8 +1,7 @@
 //! DOT-QA-007 / DOT-QA-008: PDF page citations must name the physical page, and
 //! bounded regular Flate-compressed text streams must extract (`MM-06`).
 //!
-//! Fixtures are the checked-in QA evidence files
-//! `var/dot-qa/reproduction-steps/pdf-fixtures/*.pdf`; Poppler `pdftotext`
+//! Fixtures are synthetic cases under `fixtures/pdf/`; Poppler `pdftotext`
 //! independently confirms the token is on physical page 2 in each fixture.
 
 use cognitive_tools::multimodal::{
@@ -12,7 +11,7 @@ use std::path::PathBuf;
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("var/dot-qa/reproduction-steps/pdf-fixtures")
+        .join("fixtures/pdf")
         .join(name)
 }
 
