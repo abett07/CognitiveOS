@@ -46,7 +46,40 @@ impl Workbook {
     }
 }
 
+/// Dashboard summaries are projected in SQLite; the signed listing never loads
+/// or renders the workbook's hex envelope.
+#[derive(Debug)]
+pub struct WorkbookListing {
+    pub artifact_id: String,
+    pub byte_len: i64,
+    pub source_sha256: String,
+    pub skill_version: String,
+    pub recipe_sha256: String,
+    pub verifier: String,
+    pub verified_cells: i64,
+}
+
 impl crate::DurableStore {
+    pub fn list_dashboard_workbooks(&self, scope: Option<&str>) -> Result<Vec<WorkbookListing>, ContractError> {
+        let storage = |err: rusqlite::Error| ContractError::Storage(err.to_string());
+        let mut query = self.conn.prepare(
+            "SELECT artifact_id, json_extract(content,'$.byte_len'),
+                    json_extract(content,'$.source_sha256'), json_extract(content,'$.skill_version'),
+                    json_extract(content,'$.recipe_sha256'), json_extract(content,'$.verifier'),
+                    json_extract(content,'$.verified_cells')
+               FROM workspace_artifacts
+              WHERE status = 'verified' AND format = ?2 AND substr(artifact_id,1,10) = 'xlsx-task-'
+                AND (?1 IS NULL OR scope = ?1) AND json_valid(content)
+              ORDER BY updated_at_ms DESC, artifact_id ASC LIMIT 100",
+        ).map_err(storage)?;
+        let rows = query.query_map(rusqlite::params![scope, WORKBOOK_MIME], |r| Ok(WorkbookListing {
+            artifact_id: r.get(0)?, byte_len: r.get(1)?, source_sha256: r.get(2)?,
+            skill_version: r.get(3)?, recipe_sha256: r.get(4)?, verifier: r.get(5)?,
+            verified_cells: r.get(6)?,
+        })).map_err(storage)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(storage)
+    }
+
     pub fn workspace_workbook(&self, artifact_id: &str, scope: &str) -> Result<Workbook, ContractError> {
         let item = self.get_workspace_artifact(artifact_id)?;
         if item.scope != scope || item.status != "verified" || item.format != WORKBOOK_MIME

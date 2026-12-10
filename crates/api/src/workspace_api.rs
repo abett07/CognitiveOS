@@ -171,6 +171,9 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
         scope: Option<&str>,
     ) -> Result<Vec<WorkspaceArtifactView>, ContractError>;
     fn recent_dashboard_goals(&self) -> Result<Vec<cognitive_contracts::GoalSummary>, ContractError>;
+    fn list_dashboard_workbooks(
+        &self, scope: Option<&str>,
+    ) -> Result<Vec<cognitive_memory::workbook::WorkbookListing>, ContractError>;
     fn read_downloadable_workbook(
         &self, artifact_id: &str, scope: &str, revision: i64, digest: &str,
     ) -> Result<Vec<u8>, ContractError>;
@@ -1327,7 +1330,8 @@ fn render_artifacts_for(
     notice: Option<&str>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let items = ctl.list_workspace_artifacts(scope).map_err(map_error_response)?;
-    Ok(Html(render_artifacts_html(&items, notice)))
+    let metadata = ctl.list_dashboard_workbooks(scope).map_err(map_error_response)?;
+    Ok(Html(render_artifacts_html(&items, &metadata, notice)))
 }
 
 #[derive(Deserialize)]

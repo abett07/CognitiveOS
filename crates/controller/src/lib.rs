@@ -1043,6 +1043,12 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
         self.store.recent_dashboard_goals()
     }
 
+    fn list_dashboard_workbooks(
+        &self, scope: Option<&str>,
+    ) -> Result<Vec<cognitive_memory::workbook::WorkbookListing>, ContractError> {
+        self.store.list_dashboard_workbooks(scope)
+    }
+
     fn read_downloadable_workbook(
         &self, artifact_id: &str, scope: &str, revision: i64, digest: &str,
     ) -> Result<Vec<u8>, ContractError> {

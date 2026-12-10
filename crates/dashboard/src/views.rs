@@ -207,8 +207,12 @@ fn create_thread_form(html: &mut String) {
         <button type=\"submit\" class=\"primary\">Start conversation</button></form>");
 }
 
-pub fn render_artifacts_html(artifacts: &[WorkspaceArtifactView], announcement: Option<&str>) -> String {
-    use cognitive_memory::workbook::{Workbook, WORKBOOK_MIME};
+pub fn render_artifacts_html(
+    artifacts: &[WorkspaceArtifactView],
+    workbooks: &[cognitive_memory::workbook::WorkbookListing],
+    announcement: Option<&str>,
+) -> String {
+    use cognitive_memory::workbook::{WORKBOOK_MIME, WORKBOOK_PREFIX};
     let path = "/dashboard/workspace?view=artifacts";
     let mut html = page_head("Artifacts · CognitiveOS", path, "Artifacts", announcement);
     html.push_str("<section aria-labelledby=\"artifacts-heading\"><h2 id=\"artifacts-heading\">Saved output</h2>\
@@ -223,21 +227,23 @@ pub fn render_artifacts_html(artifacts: &[WorkspaceArtifactView], announcement: 
             "<li class=\"ledger-row\"><div><h3>{}</h3><p class=\"meta\">{} · Version {} · {}</p></div>",
             html_escape(&a.title), html_escape(&a.scope), a.version, html_escape(&a.status),
         ));
-        if a.format == WORKBOOK_MIME && a.status == "verified" {
-            if let Ok(book) = serde_json::from_str::<Workbook>(&a.content) {
+        if a.format == WORKBOOK_MIME && a.status == "verified" && a.artifact_id.starts_with(WORKBOOK_PREFIX) {
+            html.push_str(&format!(
+                "<a class=\"button-link\" href=\"/dashboard/artifacts/download?id={}&amp;scope={}&amp;revision={}&amp;digest={}\">Download XLSX</a>\
+                 <details class=\"artifact-details\"><summary>Workbook details</summary>\
+                 <p class=\"meta\">Workbook SHA-256: <code>{sha}</code></p>",
+                query_value(&a.artifact_id), query_value(&a.scope), a.version, query_value(&a.content_sha256)
+            ));
+            if let Some(book) = workbooks.iter().find(|w| w.artifact_id == a.artifact_id) {
                 html.push_str(&format!(
-                    "<a class=\"button-link\" href=\"/dashboard/artifacts/download?id={}&amp;scope={}&amp;revision={}&amp;digest={}\">Download XLSX</a>\
-                     <details class=\"artifact-details\"><summary>Workbook details</summary>\
-                     <p class=\"meta\">{} bytes · {} independently checked cells</p>\
+                    "<p class=\"meta\">{} bytes · {} independently checked cells</p>\
                      <p class=\"meta\">Skill: {} · Verifier: {}</p><p class=\"meta\">Source SHA-256: <code>{}</code></p>\
-                     <p class=\"meta\">Workbook SHA-256: <code>{sha}</code></p></details>",
-                    query_value(&a.artifact_id), query_value(&a.scope), a.version, query_value(&a.content_sha256),
+                     <p class=\"meta\">Recipe SHA-256: <code>{}</code></p>",
                     book.byte_len, book.verified_cells, html_escape(&book.skill_version),
-                    html_escape(&book.verifier), html_escape(&book.source_sha256)
+                    html_escape(&book.verifier), html_escape(&book.source_sha256), html_escape(&book.recipe_sha256),
                 ));
-            } else {
-                html.push_str("<span class=\"pill-warn\">Workbook metadata unavailable</span>");
             }
+            html.push_str("</details>");
         } else {
             if a.status != "verified" && a.format != WORKBOOK_MIME {
                 html.push_str(&format!(
