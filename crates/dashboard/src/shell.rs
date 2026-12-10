@@ -3,7 +3,7 @@ use std::fmt::Write;
 
 use crate::html_escape;
 
-pub(crate) const CSS: &str = include_str!("rune.css");
+pub(crate) const CSS: &str = concat!(include_str!("rune.css"), include_str!("quiet-dock.css"));
 
 pub(crate) fn query_value(s: &str) -> String {
     let mut out = String::new();
@@ -17,7 +17,7 @@ pub(crate) fn query_value(s: &str) -> String {
     out
 }
 
-fn icon(key: &str) -> String {
+pub(crate) fn icon(key: &str) -> String {
     let shape = match key {
         "assistant" => "M20 11a7 7 0 0 1-7 7H5l1.6-3.2A7 7 0 1 1 20 11Z",
         "inbox" => "M3 12l3-7h12l3 7v7H3z M3 12h6l1 3h4l1-3h6",
@@ -25,7 +25,10 @@ fn icon(key: &str) -> String {
         "review" => "M5 4h14v16H5z M8 9l1 1 2-2 M13 9h3 M8 15l1 1 2-2 M13 15h3",
         "memory" => "M4 5h6a2 2 0 0 1 2 2v13a3 3 0 0 0-3-3H4z M20 5h-6a2 2 0 0 0-2 2v13a3 3 0 0 1 3-3h5z",
         "search" => "M15 10a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z M14 14l5 5",
-        "mark" => "M4 18V7l8-3 8 3v11 M8 16v-6l4-2 4 2v6 M12 12v8",
+        "mark" => "M8 4h8a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
+        "menu" => "M4 7h16 M4 12h16 M4 17h16",
+        "node" => "M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
+        "panel" => "M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M14 4v16",
         _ => "M5 8h14v12H5z M5 8V4h6l2 4",
     };
     format!("<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.65\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><path d=\"{}\"/></svg>", shape)
@@ -78,26 +81,31 @@ fn secondary(out: &mut String, active: &str) {
 
 pub(crate) fn page_head(title: &str, active: &str, heading: &str, announcement: Option<&str>) -> String {
     let mut html = document_head(title);
-    let _ = write!(
-        html,
+    let is_assistant = active == "/dashboard/workspace";
+    let header = if is_assistant { "Assistant · Quiet Dock" } else { heading };
+    let main_class = if is_assistant { "page-content chat-surface" } else { "page-content" };
+    let title_class = if is_assistant { "page-title sr-only" } else { "page-title" };
+    let _ = write!(html,
         "<body class=\"app-body\"><a class=\"skip-link\" href=\"#main-content\">Skip to main content</a>\
-         <div class=\"app-shell\"><aside class=\"sidebar\"><a class=\"brand\" href=\"/dashboard/workspace\">{}<span>CognitiveOS<small>Local workspace</small></span></a>\
-         <nav class=\"nav-list\" aria-label=\"Workspace navigation\"><div class=\"nav-heading\">Everyday</div>",
-        icon("mark"),
-    );
+         <div class=\"app-shell\"><header class=\"topbar\" aria-label=\"Current workspace\">\
+         <div class=\"topbar-left\"><details class=\"mobile-menu\"><summary aria-label=\"Open navigation\">{}</summary>\
+         <nav class=\"nav-list\" aria-label=\"More destinations\">",
+        icon("menu"));
+    secondary(&mut html, active);
+    let _ = write!(html,
+        "{}</nav></details><a class=\"desktop-home\" href=\"/dashboard/workspace\" aria-label=\"CognitiveOS home\">{}</a>\
+         <span class=\"crumb\">{}</span></div><div class=\"topbar-tools\">\
+         <a class=\"search-link\" href=\"/dashboard/search\" aria-label=\"Search CognitiveOS\">{}<span>Jump to…</span></a>\
+         <a class=\"local-pill\" href=\"/dashboard?view=health\"><span aria-hidden=\"true\"></span>Local session</a>\
+         </div></header><aside class=\"sidebar\"><a class=\"brand\" href=\"/dashboard/workspace\">{}<span>CognitiveOS</span><small>rune</small></a>\
+         <nav class=\"nav-list\" aria-label=\"Workspace navigation\">",
+        sign_out(), icon("mark"), html_escape(header), icon("search"), icon("mark"));
     links(&mut html, active, &CORE);
     secondary(&mut html, active);
-    let _ = write!(html, "</nav><div class=\"sidebar-footer\"><span>Local session</span>{}</div></aside>\
-        <div class=\"work-surface\"><header class=\"topbar\" aria-label=\"Current workspace\">\
-        <span class=\"topbar-name\">{}<span>CognitiveOS</span></span>\
-        <span class=\"crumb\">{}</span>\
-        <div class=\"topbar-tools\"><a class=\"search-link\" href=\"/dashboard/search\">{}<span>Search</span></a>\
-        <details class=\"mobile-menu\"><summary>More</summary><nav class=\"nav-list\" aria-label=\"More destinations\">",
-        sign_out(), icon("mark"), html_escape(heading), icon("search"));
-    secondary(&mut html, active);
-    let _ = write!(html, "{}</nav></details></div></header>\
-        <main id=\"main-content\" class=\"page-content\" tabindex=\"-1\"><div class=\"page-title\">\
-        <span class=\"eyebrow\">Workspace</span><h1>{}</h1></div>", sign_out(), html_escape(heading));
+    let _ = write!(html,
+        "</nav><div class=\"sidebar-footer\"><span>Local session</span>{}</div></aside>\
+         <div class=\"work-surface\"><main id=\"main-content\" class=\"{}\" tabindex=\"-1\"><div class=\"{}\"><h1>{}</h1></div>",
+        sign_out(), main_class, title_class, html_escape(heading));
     if let Some(msg) = announcement {
         let _ = write!(html, "<p class=\"notice\" role=\"status\" aria-live=\"polite\" tabindex=\"-1\" autofocus>{}</p>", html_escape(msg));
     }

@@ -390,11 +390,11 @@ pub fn render_dashboard_surface(model: &DashboardModel<'_>, surface: DashboardSu
     ));
     html.push_str(&format!(
         "<p class=\"muted\">Save a note, link, or follow-up without using a model.</p>\
-         <form class=\"composer\" method=\"post\" action=\"/dashboard/inbox/capture\" aria-label=\"Capture inbox item\">\
+         <form class=\"capture-bar\" method=\"post\" action=\"/dashboard/inbox/capture\" aria-label=\"Capture inbox item\">\
          <input type=\"hidden\" name=\"tz\" value=\"{tz}\">\
-         <label for=\"inbox-text\">Quick capture</label>\
-         <textarea id=\"inbox-text\" name=\"raw_text\" placeholder=\"What should you remember?\" aria-label=\"Inbox capture text\" required></textarea>\
-         <div class=\"composer-footer\"><span class=\"meta\">Saved to your personal Inbox</span><button class=\"primary\" type=\"submit\">Capture</button></div></form>",
+         <label class=\"sr-only\" for=\"inbox-text\">Quick capture</label>\
+         <textarea id=\"inbox-text\" rows=\"1\" name=\"raw_text\" placeholder=\"Capture a thought or commitment…\" aria-label=\"Inbox capture text\" required></textarea>\
+         <button class=\"primary\" type=\"submit\">Capture</button></form>",
     ));
     html.push_str("<ul class=\"ledger-list inbox-list\" aria-label=\"Captured inbox items\">");
     if model.inbox.is_empty() {

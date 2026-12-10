@@ -92,93 +92,19 @@ pub fn render_workspace_html_with_start(
     let path = "/dashboard/workspace";
     let mut html = page_head("Assistant · CognitiveOS", path, "Assistant", announcement);
     let selected = selected_thread_id.and_then(|id| threads.iter().find(|t| t.thread_id == id));
-    html.push_str("<div class=\"assistant-layout\"><div class=\"assistant-pane\">");
-    if let Some(thread) = selected {
-        let tid = html_escape(&thread.thread_id);
-        html.push_str(&format!(
-            "<section aria-labelledby=\"threads-heading\"><h2 id=\"threads-heading\">{}</h2>\
-             <p class=\"meta\">{} conversation · <a href=\"#assistant-input\">Jump to composer</a></p>",
-            html_escape(&thread.title), html_escape(&thread.scope),
-        ));
-        if messages.is_empty() {
-            html.push_str("<p class=\"empty\">Nothing in this conversation yet. Start with a question or a note.</p>");
-        } else {
-            html.push_str("<ol class=\"thread-messages\" aria-label=\"Conversation messages\">");
-            for m in messages {
-                let (class, label) = match (m.role.as_str(), m.model_id.is_some()) {
-                    ("owner", _) => ("owner", "You"),
-                    ("assistant", true) => ("assistant", "Assistant"),
-                    ("assistant", false) => ("note", "Manual note"),
-                    _ => ("note", "System record"),
-                };
-                let model = m.model_id.as_deref().map(|v| format!("<span class=\"meta\">{}</span>", html_escape(v))).unwrap_or_default();
-                html.push_str(&format!(
-                    "<li class=\"thread-message {class}\"><article><div class=\"message-heading\"><strong>{label}</strong>{model}</div>\
-                     <p class=\"message-text\">{content}</p>\
-                     <details class=\"message-actions\"><summary>Message options</summary>\
-                     <form method=\"post\" action=\"/dashboard/threads/branch\" aria-label=\"Branch thread from this message\">\
-                     <input type=\"hidden\" name=\"thread_id\" value=\"{tid}\">\
-                     <input type=\"hidden\" name=\"message_id\" value=\"{mid}\">\
-                     <button type=\"submit\">Branch from this message</button></form></details></article></li>",
-                    content = html_escape(&m.content), mid = html_escape(&m.message_id)
-                ));
-            }
-            html.push_str("</ol>");
-        }
-        let (action, button, help) = if let Some(model) = chat_inference {
-            ("/dashboard/threads/send", "Send", format!("Local model: {}", html_escape(model)))
-        } else {
-            ("/dashboard/threads/message", "Save note", "No model is configured. Notes are saved without an assistant reply.".into())
-        };
-        html.push_str(&format!(
-            "<form class=\"composer\" method=\"post\" action=\"{action}\" aria-label=\"Conversation composer\">\
-             <input type=\"hidden\" name=\"thread_id\" value=\"{tid}\">\
-             <input type=\"hidden\" name=\"role\" value=\"owner\">\
-             <label for=\"assistant-input\">Message</label>\
-             <textarea id=\"assistant-input\" name=\"content\" aria-describedby=\"composer-help\" placeholder=\"Write a message…\" required></textarea>\
-             <div class=\"composer-footer\"><span id=\"composer-help\" class=\"meta\">{help}</span>\
-             <button type=\"submit\" class=\"primary\">{button}</button></div></form>\
-             <p class=\"meta\"><a href=\"/dashboard?view=inbox\">Capture in Inbox</a> without a model.</p></section>"
-        ));
-    } else {
-        let note = if chat_inference.is_some() {
-            "Ask a question. A new conversation will start when you send."
-        } else {
-            "No model is configured right now. You can still keep a private note or capture it in Inbox."
-        };
-        html.push_str(&format!(
-            "<section class=\"assistant-start\" aria-labelledby=\"threads-heading\">\
-             <div class=\"assistant-intro\"><span class=\"eyebrow\">New conversation</span>\
-             <h2 id=\"threads-heading\">What would you like to work on?</h2>\
-             <p id=\"assistant-start-help\" class=\"muted\">{note}</p></div>"
-        ));
-        if !start_token.is_empty() {
-            html.push_str(&format!(
-                "<form class=\"composer\" method=\"post\" action=\"/dashboard/assistant/start\" aria-label=\"Start with a message\">\
-                <input type=\"hidden\" name=\"request_token\" value=\"{}\">\
-                <label for=\"assistant-start\">{}</label>\
-                <textarea id=\"assistant-start\" name=\"content\" maxlength=\"12000\" aria-describedby=\"assistant-start-help\" placeholder=\"Write a message…\" required></textarea>\
-                <div class=\"composer-footer\"><a href=\"/dashboard?view=inbox\">Open Inbox</a>\
-                <button type=\"submit\" class=\"primary\">{}</button></div></form>",
-                html_escape(start_token),
-                if chat_inference.is_some() { "Message" } else { "Private note" },
-                if chat_inference.is_some() { "Send" } else { "Save note" },
-            ));
-        }
-        html.push_str("<details class=\"secondary-setup\"><summary>Name a conversation first</summary>");
-        create_thread_form(&mut html);
-        html.push_str("</details></section>");
-    }
-    html.push_str("</div><aside class=\"thread-side\" aria-label=\"Conversation history\"><h2>Conversations</h2>");
-    html.push_str("<p><a class=\"button-link\" href=\"/dashboard/assistant/new\">New conversation</a></p>");
+    let title = selected.map(|thread| thread.title.as_str()).unwrap_or("New conversation");
+    let model_is_ready = chat_inference.is_some();
+    html.push_str(&format!(
+        "<div class=\"assistant-layout\"><div class=\"assistant-subbar\">\
+         <span class=\"thread-name\" title=\"{}\">{}</span>\
+         <div class=\"assistant-tools\"><a href=\"/dashboard/assistant/new\" class=\"new-thread\">New conversation</a>\
+         <details class=\"thread-inspector\"><summary aria-label=\"Conversations and settings\" title=\"Conversation history\">{}</summary>\
+         <aside class=\"thread-side\" aria-label=\"Conversation history\"><h2>Conversations</h2>",
+        html_escape(title), html_escape(title), crate::shell::icon("panel")
+    ));
     if threads.is_empty() {
         html.push_str("<p class=\"muted\">Your conversation history will appear here.</p>");
     } else {
-        if selected.is_some() {
-            html.push_str("<details><summary>Name a conversation first</summary>");
-            create_thread_form(&mut html);
-            html.push_str("</details>");
-        }
         html.push_str("<ul>");
         for thread in threads {
             let current = if selected_thread_id == Some(thread.thread_id.as_str()) { " aria-current=\"page\"" } else { "" };
@@ -189,14 +115,104 @@ pub fn render_workspace_html_with_start(
         }
         html.push_str("</ul>");
     }
+    if selected.is_some() {
+        html.push_str("<details><summary>Name a conversation first</summary>");
+        create_thread_form(&mut html);
+        html.push_str("</details>");
+    }
     html.push_str("<p><a href=\"/dashboard/workspace?view=artifacts\">Open artifacts</a></p>\
-         <details class=\"advanced-nav\"><summary>Conversation settings</summary>\
-         <form class=\"create-thread\" method=\"post\" action=\"/dashboard/threads\" aria-label=\"Create scoped thread manually\">\
-         <label>Thread ID<input name=\"thread_id\" required></label>\
-         <label>Scope<input name=\"scope\" value=\"personal\" required></label>\
-         <label>Title<input name=\"title\" required></label>\
-         <label>Model ID<input name=\"model_id\" value=\"unconfigured\" required></label>\
-         <button type=\"submit\">Create scoped thread</button></form></details></aside></div>");
+        <details class=\"advanced-nav\"><summary>Conversation settings</summary>\
+        <form class=\"create-thread\" method=\"post\" action=\"/dashboard/threads\" aria-label=\"Create scoped thread manually\">\
+        <label>Thread ID<input name=\"thread_id\" required></label>\
+        <label>Scope<input name=\"scope\" value=\"personal\" required></label>\
+        <label>Title<input name=\"title\" required></label>\
+        <label>Model ID<input name=\"model_id\" value=\"unconfigured\" required></label>\
+        <button type=\"submit\">Create scoped thread</button></form></details></aside></details></div></div>\
+        <div class=\"assistant-pane\"><div class=\"chat-scroll\" role=\"region\" aria-label=\"Conversation transcript\" tabindex=\"0\">\
+        <div class=\"chat-inner\">");
+    if let Some(thread) = selected {
+        let tid = html_escape(&thread.thread_id);
+        if messages.is_empty() {
+            html.push_str("<div class=\"chat-start\"><h2>Start a private local session</h2>\
+                <p>Nothing in this conversation yet. Start with a question or a note.</p></div>");
+        } else {
+            html.push_str("<ol class=\"thread-messages\" aria-label=\"Conversation messages\">");
+            for m in messages {
+                let (class, label) = match (m.role.as_str(), m.model_id.is_some()) {
+                    ("owner", _) => ("owner", "You"),
+                    ("assistant", true) => ("assistant", "CognitiveOS"),
+                    ("assistant", false) => ("note", "Manual note"),
+                    _ => ("note", "System record"),
+                };
+                let meta = if class == "assistant" {
+                    let provider = m.model_id.as_deref().unwrap_or_default();
+                    format!("<span class=\"meta mono\" title=\"{}\">local model</span>", html_escape(provider))
+                } else {
+                    String::new()
+                };
+                let heading = format!("<div class=\"message-heading\"><strong>{label}</strong>{meta}</div>");
+                let (head, foot) = if class == "owner" { ("", heading.as_str()) } else { (heading.as_str(), "") };
+                html.push_str(&format!(
+                    "<li class=\"thread-message {class}\"><article>{head}\
+                     <p class=\"message-text\">{content}</p>{foot}\
+                     <details class=\"message-actions\"><summary>Message options</summary>\
+                     <form method=\"post\" action=\"/dashboard/threads/branch\" aria-label=\"Branch thread from this message\">\
+                     <input type=\"hidden\" name=\"thread_id\" value=\"{tid}\">\
+                     <input type=\"hidden\" name=\"message_id\" value=\"{mid}\">\
+                     <button type=\"submit\">Branch from this message</button></form></details></article></li>",
+                    content = html_escape(&m.content), mid = html_escape(&m.message_id)
+                ));
+            }
+            html.push_str("</ol>");
+        }
+        html.push_str("</div></div>");
+        let (action, button, help, placeholder) = if model_is_ready {
+            ("/dashboard/threads/send", "Send", "Local model", "Ask CognitiveOS, or delegate a local task…")
+        } else {
+            ("/dashboard/threads/message", "Save note", "Local notes only", "Write a private note…")
+        };
+        html.push_str(&format!(
+            "<div class=\"composer-dock\"><form class=\"composer\" method=\"post\" action=\"{action}\" aria-label=\"Conversation composer\">\
+             <input type=\"hidden\" name=\"thread_id\" value=\"{tid}\">\
+             <input type=\"hidden\" name=\"role\" value=\"owner\">\
+             <label class=\"sr-only\" for=\"assistant-input\">Message</label>\
+             <textarea id=\"assistant-input\" rows=\"1\" name=\"content\" aria-describedby=\"composer-help\" placeholder=\"{placeholder}\" required></textarea>\
+             <div class=\"composer-footer\"><span id=\"composer-help\" class=\"meta mono\">{help}</span>\
+             <div class=\"composer-actions\"><a href=\"/dashboard?view=inbox\">Capture to Inbox</a>\
+             <button type=\"submit\" class=\"primary\">{button}</button></div></div></form></div>"
+        ));
+    } else {
+        let note = if model_is_ready {
+            "Ask a question, capture a commitment without invoking a model, or delegate a file task with explicit approval."
+        } else {
+            "No model is configured. You can still save a private note, capture a commitment, or delegate a file task."
+        };
+        html.push_str(&format!(
+            "<div class=\"chat-start\"><h2>Start a private local session</h2>\
+             <p id=\"assistant-start-help\">{note}</p>\
+             <div class=\"start-actions\"><a class=\"button-link\" href=\"/dashboard/tasks#compose-task\">Turn a table into a spreadsheet</a>\
+             <a href=\"/dashboard?view=inbox\">Open Inbox</a></div></div>\
+             <details class=\"secondary-setup\"><summary>Name a conversation first</summary>"
+        ));
+        create_thread_form(&mut html);
+        html.push_str("</details></div></div>");
+        if !start_token.is_empty() {
+            html.push_str(&format!(
+                "<div class=\"composer-dock\"><form class=\"composer\" method=\"post\" action=\"/dashboard/assistant/start\" aria-label=\"Start with a message\">\
+                <input type=\"hidden\" name=\"request_token\" value=\"{}\">\
+                <label class=\"sr-only\" for=\"assistant-start\">{}</label>\
+                <textarea id=\"assistant-start\" rows=\"1\" name=\"content\" maxlength=\"12000\" aria-describedby=\"assistant-start-help\" placeholder=\"{}\" required></textarea>\
+                <div class=\"composer-footer\"><span class=\"meta mono\">{}</span><div class=\"composer-actions\">\
+                <a href=\"/dashboard?view=inbox\">Capture to Inbox</a><button type=\"submit\" class=\"primary\">{}</button></div></div></form></div>",
+                html_escape(start_token),
+                if model_is_ready { "Message" } else { "Private note" },
+                if model_is_ready { "Ask CognitiveOS, or delegate a local task…" } else { "Write a private note…" },
+                if model_is_ready { "Local model" } else { "Local notes only" },
+                if model_is_ready { "Send" } else { "Save note" },
+            ));
+        }
+    }
+    html.push_str("</div></div>");
     html.push_str(&page_tail(path));
     html
 }

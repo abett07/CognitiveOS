@@ -4,6 +4,11 @@ Shared state file for **Google Antigravity** and **OpenAI Codex** (§13.3). Read
 
 ---
 
+## Quiet Dock visual fidelity correction
+
+- Keep this correction on the isolated Rune branch. The previous candidate borrowed the navigation shape but diverged from the reference's palette and hierarchy; it is not visual acceptance evidence. The task is to match the supplied Quiet Dock tokens, dimensions, empty state, conversation canvas and compact controls while retaining the existing controller actions.
+- Reuse the existing synthetic browser/Rust regressions. Compare rendered desktop and mobile against the script-free reference with identical transcript content, assert measured desktop/mobile geometry and colors, and inspect the side-by-side captures. No prototype code runs and production stays untouched.
+
 ## Rune reference frontend (separate local implementation branch)
 
 - The baseline is committed 1b55358; do not blend the original checkout's active edits into this branch. The owner-provided Quiet Intelligence and Rune Native Interface files informed the Rust-native, zero-script shell and mobile layout; no prototype script or sample state shipped. See `docs/design/rune-interface.md`.

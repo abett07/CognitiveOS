@@ -1,6 +1,6 @@
 # Quiet Dock: native frontend
 
-The Rune Native Interface reference names its first direction **Quiet Dock**: a fixed navigation rail, a focused reading column and a contextual inspector. We use that layout for the main application, the Quiet Intelligence reference's warm surfaces, and Rune's five-action mobile dock. The alternatives and prototype-only controls are not shipped. The references were inspected as data; their scripts, remote fonts, example states and data were not copied.
+The owner asked for the **Rune Native Interface — Direction A (Quiet Dock)** as the visual target, not as loose inspiration. The shell uses the prototype’s exact warm dark and light tokens, 40px full-width chrome, 236px desktop rail, centered 720px conversation, restrained controls, separate docked composer, 52px mobile navigation, and a closed-by-default conversation inspector. The prototype's 48px mobile titlebar was a comment only; its CSS renders 40px. Prototype state switches, fake hardware readouts, and native window buttons are not shipped on the browser app. The layout uses the same font stack offline; no browser font fetch is required.
 
 ## Architecture and states
 
@@ -14,3 +14,5 @@ The Rune Native Interface reference names its first direction **Quiet Dock**: a 
 ## Verification gate
 
 Use a clean, isolated workstation instance on ext4 with synthetic records and commit-pinned binaries. Measure real viewport, no document overflow, authorized routes, text rendering, native keyboard focus, and persistent records after restart. Do not promote a screenshot, a manually appended reply, a mock assignment or a local candidate into release evidence. Native Pi, full screen-reader coverage, approved owner-live sources and production release remain separate.
+
+The desktop and mobile acceptance renders use the same synthetic transcript on both sides. The reference is reconstructed as inert HTML from its original palette and shell; no supplied script runs. Compare computed core colors and dimensions, and retain the real side-by-side browser screenshots. These checks are visual fidelity evidence, not pixel-identity or a deployment.
