@@ -1,0 +1,25 @@
+/* Quiet Intelligence, shared semantic colors. App surfaces supply their own layout. */
+:root {
+  color-scheme: light dark;
+  --canvas:#f4f5f2; --panel:#fff; --surface-alt:#edf1ed;
+  --ink:#202624; --muted:#626c68; --accent:#176b59; --on-accent:#fff;
+  --border:#dadfda; --border-soft:#e8ece8; --field:#77837f; --selected:#e3eee9;
+  --ok-bg:#e3eee9; --ok-fg:#176b59; --warn-bg:#f9efd8; --warn-fg:#754c12;
+  --err-bg:#fae6e8; --err-fg:#9f2837; --info-bg:#e6f0f7; --info-fg:#225b83;
+  --focus:var(--accent); --bg:var(--canvas); --surface:var(--panel); --text:var(--ink);
+  --accent-fg:var(--on-accent);
+  --font-ui:system-ui,-apple-system,"Segoe UI",sans-serif;
+  --font-code:ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+@media(prefers-color-scheme:dark) {
+  :root {
+    --canvas:#141617; --panel:#1c1f21; --surface-alt:#24282a;
+    --ink:#e5e8e7; --muted:#a1aaa8; --accent:#72c9b3; --on-accent:#141617;
+    --border:#303638; --border-soft:#394341; --field:#73817e; --selected:#263934;
+    --ok-bg:#253b32; --ok-fg:#72c9b3; --warn-bg:#402f1e; --warn-fg:#f2cc86;
+    --err-bg:#442c2f; --err-fg:#ffaba8; --info-bg:#293b49; --info-fg:#94c7ef;
+  }
+}
+@media(prefers-reduced-motion:reduce) {
+  *, *::before, *::after { animation-duration:.01ms !important; transition-duration:.01ms !important; scroll-behavior:auto !important; }
+}

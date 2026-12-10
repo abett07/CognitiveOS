@@ -25,71 +25,54 @@ use cognitive_memory::workspace_ui::{
 use crate::html_escape;
 
 pub(crate) const BASE_DASHBOARD_CSS: &str =
-    ":root{--bg:#f8fafc;--surface:#ffffff;--surface-alt:#f1f5f9;--text:#0f172a;--muted:#475569;--border:#cbd5e1;--border-soft:#e2e8f0;--accent:#1d4ed8;--accent-fg:#ffffff;--focus:#2563eb;--ok-bg:#dcfce7;--ok-fg:#166534;--warn-bg:#fef3c7;--warn-fg:#92400e;--err-bg:#fee2e2;--err-fg:#991b1b;--info-bg:#e0f2fe;--info-fg:#075985}\
-     @media(prefers-color-scheme:dark){:root{--bg:#0b1120;--surface:#111827;--surface-alt:#1e293b;--text:#f1f5f9;--muted:#94a3b8;--border:#334155;--border-soft:#1e293b;--accent:#60a5fa;--accent-fg:#0b1120;--focus:#93c5fd;--ok-bg:#052e16;--ok-fg:#86efac;--warn-bg:#451a03;--warn-fg:#fde68a;--err-bg:#450a0a;--err-fg:#fca5a5;--info-bg:#082f49;--info-fg:#7dd3fc}}\
-     @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}\
-     *{box-sizing:border-box}\
-     body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:1180px;margin:1.25rem auto;padding:0 1rem;line-height:1.5;color:var(--text);background:var(--bg)}\
-     .skip-link{position:absolute;left:-9999px;top:0;background:var(--accent);color:var(--accent-fg);padding:.5rem .85rem;border-radius:6px;font-weight:600;text-decoration:none;z-index:100}\
-     .skip-link:focus{left:1rem;top:.75rem}\
-     a{color:var(--accent)}a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--focus);outline-offset:2px}\
-     header,section{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:1rem 1.25rem;margin-bottom:1rem}\
-     nav.tabs{display:flex;flex-wrap:wrap;gap:.45rem;margin:.5rem 0 .75rem 0}\
-     nav.tabs a{text-decoration:none;padding:.35rem .7rem;border:1px solid var(--border);border-radius:6px;color:var(--text);background:var(--surface-alt);font-weight:500;font-size:.92rem}\
-     nav.tabs a.active{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}\
-     h1,h2,h3{margin-top:0;letter-spacing:-.01em}h1{font-size:1.45rem}h2{font-size:1.15rem}\
-     .muted{color:var(--muted);font-size:.9rem}\
-     table{width:100%;border-collapse:collapse;margin-top:.5rem;font-size:.92rem}\
-     th,td{text-align:left;padding:.45rem .55rem;border-bottom:1px solid var(--border-soft);vertical-align:top}\
-     th{font-weight:600;color:var(--muted);font-size:.82rem;text-transform:uppercase;letter-spacing:.03em}\
-     .badge-warn,.pill-warn{background:var(--warn-bg);color:var(--warn-fg);padding:.15rem .5rem;border-radius:999px;font-weight:600;font-size:.82rem;display:inline-block}\
-     .badge-ok,.pill-ok{background:var(--ok-bg);color:var(--ok-fg);padding:.15rem .5rem;border-radius:999px;font-weight:600;font-size:.82rem;display:inline-block}\
-     .pill-err{background:var(--err-bg);color:var(--err-fg);padding:.15rem .5rem;border-radius:999px;font-weight:600;font-size:.82rem;display:inline-block}\
-     .pill-info{background:var(--info-bg);color:var(--info-fg);padding:.15rem .5rem;border-radius:999px;font-weight:600;font-size:.82rem;display:inline-block}\
-     .kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:.75rem;margin:.5rem 0 .85rem 0}\
-     .kpi-card{background:var(--surface-alt);border:1px solid var(--border-soft);border-radius:8px;padding:.75rem .9rem}\
-     .kpi-label{font-size:.78rem;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}\
-     .kpi-val{font-size:1.3rem;font-weight:700;margin-top:.15rem;font-variant-numeric:tabular-nums}\
-     .grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem}\
-     @media(max-width:720px){.grid-3{grid-template-columns:1fr}table{display:block;overflow-x:auto}}\
-     .lane{border:1px solid var(--border-soft);border-radius:6px;padding:.75rem;background:var(--surface-alt)}\
-     form.inline{display:inline;margin-right:.35rem}form.stack{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center;margin-bottom:.75rem}\
-     input,select,textarea{padding:.35rem .5rem;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text)}\
-     textarea{width:100%;min-height:4.5rem;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}\
-     button{padding:.38rem .7rem;margin-right:.35rem;cursor:pointer;border:1px solid var(--border);border-radius:6px;background:var(--surface-alt);color:var(--text);font-weight:500}\
-     button[type=submit]{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}\
-     pre.mono,code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}\
-     pre.mono{background:var(--surface-alt);padding:.6rem;border-radius:6px;overflow-x:auto;white-space:pre-wrap}\n";
+    concat!(include_str!("theme.css"), include_str!("dashboard.css"));
 
 pub(crate) fn render_nav(active_path: &str) -> String {
-    let links = [
+    fn group(out: &mut String, label: &str, links: &[(&str, &str)], active: &str) {
+        out.push_str(&format!("<nav class=\"tabs\" aria-label=\"{label}\">"));
+        for &(href, title) in links {
+            let current = if active == href {
+                " class=\"active\" aria-current=\"page\""
+            } else {
+                ""
+            };
+            out.push_str(&format!("<a href=\"{href}\"{current}>{title}</a>"));
+        }
+        out.push_str("</nav>");
+    }
+
+    let everyday = [
         ("/dashboard/assistant", "Assistant"),
-        ("/dashboard", "Overview"),
-        ("/dashboard/models", "Model Lab"),
-        ("/dashboard/observatory", "Observatory"),
-        ("/dashboard/evolution", "Evolution"),
-        ("/dashboard/mobile", "Mobile"),
+        ("/dashboard", "Today"),
         ("/dashboard/search", "Search"),
-        ("/dashboard/workspace", "Threads & Artifacts"),
-        ("/dashboard/connectors", "Connectors & Compartments"),
-        ("/dashboard/workflows", "Workflows & Graphs"),
         ("/dashboard/projects", "Projects Kanban"),
-        ("/dashboard/intelligence", "Research, Decisions & Review"),
     ];
-    let mut out = String::from("<nav class=\"tabs\" aria-label=\"Dashboard navigation\">\n");
-    for (href, label) in links {
-        let cls = if active_path == href {
-            " class=\"active\" aria-current=\"page\""
+    let workspace = [
+        ("/dashboard/workspace", "Threads &amp; Artifacts"),
+        ("/dashboard/workflows", "Workflows &amp; Graphs"),
+        ("/dashboard/intelligence", "Research, Decisions &amp; Review"),
+        ("/dashboard/mobile", "Mobile Companion"),
+    ];
+    let advanced = [
+        ("/dashboard/connectors", "Connectors &amp; Compartments"),
+        ("/dashboard/models", "Model Lab"),
+        ("/dashboard/evolution", "Evolution"),
+        ("/dashboard/observatory", "Observatory"),
+    ];
+
+    let mut out = String::from("<div class=\"top-nav\">");
+    group(&mut out, "Dashboard navigation", &everyday, active_path);
+    for (label, links) in [("Workspace", &workspace), ("Advanced", &advanced)] {
+        let open = if links.iter().any(|(href, _)| *href == active_path) {
+            " open"
         } else {
             ""
         };
-        out.push_str(&format!(
-            "  <a href=\"{href}\"{cls}>{label}</a>\n",
-            href = html_escape(href),
-            label = html_escape(label),
-        ));
+        out.push_str(&format!("<details{open}><summary>{label}</summary>"));
+        group(&mut out, label, links, active_path);
+        out.push_str("</details>");
     }
-    out.push_str("</nav>\n<form method=\"post\" action=\"/sign-out\"><button type=\"submit\">Sign out of local session</button></form>\n");
+    out.push_str("</div><form method=\"post\" action=\"/sign-out\"><button type=\"submit\">Sign out of local session</button></form>\n");
     out
 }
 

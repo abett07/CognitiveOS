@@ -377,18 +377,7 @@ async fn browser_session_boundary(req: Request, next: Next) -> Response {
 }
 
 fn sign_in_page(status: StatusCode, message: &'static str) -> Response {
-    (status, Html(format!(r#"<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in to CognitiveOS</title>
-<style>body{{font:1rem system-ui;max-width:32rem;margin:3rem auto;padding:0 1rem}}
-label,input,button{{display:block;margin:.75rem 0}}input{{width:100%;box-sizing:border-box}}</style>
-</head><body><main><h1>Sign in to CognitiveOS</h1><p role="status">{message}</p>
-<form action="/sign-in" method="post">
-<label for="secret">Controller secret</label>
-<input type="password" id="secret" name="secret" required autocomplete="current-password">
-<button type="submit">Sign in</button>
-</form></main></body></html>"#))).into_response()
+    (status, Html(cognitive_dashboard::render_sign_in_html(message))).into_response()
 }
 
 async fn browser_sign_in_page() -> Response {

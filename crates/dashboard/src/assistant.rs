@@ -2,7 +2,7 @@ use std::fmt::Write;
 use cognitive_memory::assistant::{AssistantView, MAX_ASSISTANT_PROMPT_BYTES};
 use crate::html_escape;
 
-const STYLE: &str = include_str!("assistant.css");
+const STYLE: &str = concat!(include_str!("theme.css"), include_str!("assistant.css"));
 
 /// Native files/forms only. All non-static text is escaped and model output is never interpreted.
 pub fn render(view: Option<&AssistantView>, enabled: bool, notice: Option<&str>, draft: &str) -> String {

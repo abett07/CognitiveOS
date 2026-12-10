@@ -89,7 +89,7 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
         html_escape(&model.today.owner_local_date),
         html_escape(&model.today.daily_briefing_text)
     ));
-    html.push_str("<table aria-label=\"Scheduled items due today\"><thead><tr><th>Due</th><th>Type</th><th>Title</th><th>Why Shown</th><th>Next Action</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" role=\"region\" aria-label=\"Scheduled items due today, scrollable table\" tabindex=\"0\"><table aria-label=\"Scheduled items due today\"><thead><tr><th>Due</th><th>Type</th><th>Title</th><th>Why Shown</th><th>Next Action</th></tr></thead><tbody>\n");
     if model.today.scheduled_items.is_empty() {
         html.push_str("<tr><td colspan=\"5\">No scheduled items due.</td></tr>\n");
     } else {
@@ -105,10 +105,10 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
             ));
         }
     }
-    html.push_str("</tbody></table>\n");
+    html.push_str("</tbody></table></div>\n");
 
     if !model.today.undated_items.is_empty() {
-        html.push_str("<h3>Items Without Deadline</h3>\n<table aria-label=\"Items without deadline\"><thead><tr><th>ID</th><th>Type</th><th>Title</th><th>Reason</th><th>Next Action</th></tr></thead><tbody>\n");
+        html.push_str("<h3>Items Without Deadline</h3>\n<div class=\"table-scroll\" role=\"region\" aria-label=\"Items without deadline, scrollable table\" tabindex=\"0\"><table aria-label=\"Items without deadline\"><thead><tr><th>ID</th><th>Type</th><th>Title</th><th>Reason</th><th>Next Action</th></tr></thead><tbody>\n");
         for item in &model.today.undated_items {
             html.push_str(&format!(
                 "<tr id=\"undated-row-{id}\"><td>{id}</td><td>{kind}</td><td>{title}</td><td>{why}</td><td>{act}</td></tr>\n",
@@ -119,7 +119,7 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
                 act = html_escape(&item.next_action),
             ));
         }
-        html.push_str("</tbody></table>\n");
+        html.push_str("</tbody></table></div>\n");
     }
     html.push_str("</section>\n");
 
@@ -129,7 +129,7 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
         "<h2 id=\"heading-review\">Needs Review ({})</h2>\n",
         model.review.items.len()
     ));
-    html.push_str("<table aria-label=\"Items needing owner review\"><thead><tr><th>Item</th><th>Category</th><th>Goal / Source</th><th>Details</th><th>Destination</th><th>Actions</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" role=\"region\" aria-label=\"Items needing owner review, scrollable table\" tabindex=\"0\"><table aria-label=\"Items needing owner review\"><thead><tr><th>Item</th><th>Category</th><th>Goal / Source</th><th>Details</th><th>Destination</th><th>Actions</th></tr></thead><tbody>\n");
     if model.review.items.is_empty() {
         html.push_str("<tr><td colspan=\"6\">No items awaiting owner review.</td></tr>\n");
     } else {
@@ -213,7 +213,7 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
+    html.push_str("</tbody></table></div>\n</section>\n");
 
     // 3. Career Applications, Mock ATS Drafts & Interview Follow-up (§12, §16.4)
     html.push_str("<section aria-labelledby=\"heading-career\">\n");
@@ -222,7 +222,7 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
         model.career_snapshots.len(),
         model.mock_applications.len()
     ));
-    html.push_str("<table aria-label=\"Prepared career snapshots\"><thead><tr><th>Snapshot</th><th>Role / Company</th><th>Platform</th><th>Résumé SHA-256</th><th>Schedule Follow-up (§16.4)</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" role=\"region\" aria-label=\"Prepared career snapshots, scrollable table\" tabindex=\"0\"><table aria-label=\"Prepared career snapshots\"><thead><tr><th>Snapshot</th><th>Role / Company</th><th>Platform</th><th>Résumé SHA-256</th><th>Schedule Follow-up (§16.4)</th></tr></thead><tbody>\n");
     if model.career_snapshots.is_empty() {
         html.push_str("<tr><td colspan=\"5\">No saved career application snapshots.</td></tr>\n");
     } else {
@@ -243,10 +243,10 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
             ));
         }
     }
-    html.push_str("</tbody></table>\n");
+    html.push_str("</tbody></table></div>\n");
 
     if !model.mock_applications.is_empty() {
-        html.push_str("<h3>Mock ATS Application Drafts</h3>\n<table aria-label=\"Mock ATS drafts\"><thead><tr><th>Draft</th><th>State</th><th>Preview SHA-256</th><th>Receipt</th><th>Actions</th></tr></thead><tbody>\n");
+        html.push_str("<h3>Mock ATS Application Drafts</h3>\n<div class=\"table-scroll\" role=\"region\" aria-label=\"Mock ATS drafts, scrollable table\" tabindex=\"0\"><table aria-label=\"Mock ATS drafts\"><thead><tr><th>Draft</th><th>State</th><th>Preview SHA-256</th><th>Receipt</th><th>Actions</th></tr></thead><tbody>\n");
         for m in model.mock_applications {
             let d = &m.draft;
             let state_str = match d.state {
@@ -310,7 +310,7 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
                 act = act,
             ));
         }
-        html.push_str("</tbody></table>\n");
+        html.push_str("</tbody></table></div>\n");
     }
     html.push_str("</section>\n");
 
@@ -325,7 +325,7 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
          <input type=\"text\" name=\"raw_text\" placeholder=\"Capture note or follow-up...\" aria-label=\"Inbox capture text\" required>\
          <button type=\"submit\">Capture</button></form>\n",
     );
-    html.push_str("<table aria-label=\"Captured inbox items\"><thead><tr><th>ID</th><th>Status</th><th>Captured Text</th><th>Proposed Date</th><th>Linked Commitment</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" role=\"region\" aria-label=\"Captured inbox items, scrollable table\" tabindex=\"0\"><table aria-label=\"Captured inbox items\"><thead><tr><th>ID</th><th>Status</th><th>Captured Text</th><th>Proposed Date</th><th>Linked Commitment</th></tr></thead><tbody>\n");
     if model.inbox.is_empty() {
         html.push_str("<tr><td colspan=\"5\">Inbox is empty.</td></tr>\n");
     } else {
@@ -345,7 +345,7 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
             ));
         }
     }
-    html.push_str("</tbody></table>\n</section>\n");
+    html.push_str("</tbody></table></div>\n</section>\n");
 
     // 5. Node & Storage Health Snapshot (§10.1)
     html.push_str("<section aria-labelledby=\"heading-health\">\n");
@@ -386,7 +386,7 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
             .map(|v| v.to_string())
             .unwrap_or_else(|| "none".into()),
     ));
-    html.push_str("<table aria-label=\"Node health table\"><thead><tr><th>Node</th><th>Role</th><th>Reachable</th><th>Protocol</th><th>Free Storage (B)</th><th>Sampled At (ms)</th><th>Suspension / Compatibility</th></tr></thead><tbody>\n");
+    html.push_str("<div class=\"table-scroll\" role=\"region\" aria-label=\"Node health table, scrollable table\" tabindex=\"0\"><table aria-label=\"Node health table\"><thead><tr><th>Node</th><th>Role</th><th>Reachable</th><th>Protocol</th><th>Free Storage (B)</th><th>Sampled At (ms)</th><th>Suspension / Compatibility</th></tr></thead><tbody>\n");
     for n in &model.health.nodes {
         let note = n
             .compatibility_reason
@@ -406,7 +406,7 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
             note = html_escape(note),
         ));
     }
-    html.push_str("</tbody></table>\n</section>\n</main>\n");
+    html.push_str("</tbody></table></div>\n</section>\n</main>\n");
 
     if let Some(focus_id) = model.focus_row_id {
         html.push_str(&format!(
@@ -487,4 +487,32 @@ pub fn render_mobile_companion_html(model: &DashboardModel<'_>) -> String {
         rev = model.review.items.len(),
         inb = model.inbox.len()
     )
+}
+
+/// Shared theme for the native owner sign-in; auth and session rules remain in the API.
+pub fn render_sign_in_html(message: &str) -> String {
+    let theme = include_str!("theme.css");
+    let message = html_escape(message);
+    format!(r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in to CognitiveOS</title>
+<style>{theme}
+*{{box-sizing:border-box}}
+body{{font:1rem/1.5 var(--font-ui);margin:0;background:var(--canvas);color:var(--ink)}}
+main{{width:100%;max-width:30rem;margin:clamp(1.5rem,8vw,6rem) auto;padding:1.75rem clamp(1rem,4vw,2rem);background:var(--panel);border:1px solid var(--border)}}
+h1{{font-size:1.65rem;line-height:1.3;letter-spacing:-.025em}}
+p{{color:var(--muted)}}
+label,input,button{{display:block;margin:.75rem 0}}
+input,button{{min-height:2.75rem;padding:.5rem .75rem;border-radius:5px;font:inherit}}
+input{{width:100%;border:1px solid var(--field);color:var(--ink);background:var(--panel)}}
+button{{background:var(--accent);color:var(--on-accent);border:1px solid var(--accent)}}
+:focus-visible{{outline:2px solid var(--focus);outline-offset:3px}}
+</style>
+</head><body><main><h1>Sign in to CognitiveOS</h1><p role="status">{message}</p>
+<form action="/sign-in" method="post">
+<label for="secret">Controller secret</label>
+<input type="password" id="secret" name="secret" required autocomplete="current-password">
+<button type="submit">Sign in</button>
+</form></main></body></html>"#)
 }
