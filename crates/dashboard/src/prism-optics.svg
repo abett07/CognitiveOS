@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 900" preserveAspectRatio="xMinYMin slice" role="presentation">
 <defs>
- <radialGradient id="co-night" cx="56%" cy="44%" r="74%"><stop stop-color="#263251"/><stop offset=".57" stop-color="#0c1220"/><stop offset="1" stop-color="#07080b"/></radialGradient>
+ <radialGradient id="co-night" cx="60%" cy="54%" r="72%"><stop stop-color="#20283d"/><stop offset=".57" stop-color="#0b101c"/><stop offset="1" stop-color="#07080b"/></radialGradient>
  <linearGradient id="co-glass" x1="0" x2="1" y2="1"><stop stop-color="#a6baff" stop-opacity=".37"/><stop offset=".5" stop-color="#325b96" stop-opacity=".30"/><stop offset="1" stop-color="#13d1df" stop-opacity=".19"/></linearGradient>
- <linearGradient id="co-edge" x1="0" x2="1" y2="1"><stop stop-color="#c2c6ff" stop-opacity=".92"/><stop offset=".56" stop-color="#5777bc" stop-opacity=".55"/><stop offset="1" stop-color="#7fd8f3" stop-opacity=".76"/></linearGradient>
+ <linearGradient id="co-edge" x1="0" x2="1" y2="1"><stop stop-color="#c2c6ff" stop-opacity=".80"/><stop offset=".56" stop-color="#5777bc" stop-opacity=".55"/><stop offset="1" stop-color="#7fd8f3" stop-opacity=".76"/></linearGradient>
  <linearGradient id="co-white"><stop stop-color="#a7c7f1" stop-opacity=".10"/><stop offset="1" stop-color="#f6faff" stop-opacity=".88"/></linearGradient>
  <filter id="co-blur"><feGaussianBlur stdDeviation="8"/></filter>
  <filter id="co-bloom"><feGaussianBlur stdDeviation="27"/></filter>
@@ -19,7 +19,7 @@
 </defs>
 <path fill="url(#co-night)" opacity=".91" d="M0 0h1440v900H0z"/>
 <path fill="url(#co-grid)" mask="url(#co-grid-mask)" d="M0 0h1440v900H0z"/>
-<use href="#co-rays" stroke-width="31" opacity=".72" filter="url(#co-bloom)"/>
+<use href="#co-rays" stroke-width="31" opacity=".62" filter="url(#co-bloom)"/>
 <use href="#co-rays" stroke-width="13" opacity=".77" filter="url(#co-blur)"/>
 <use href="#co-rays" stroke-width="3.1" opacity=".71"/>
 <path d="M-60 591L428 327" stroke="url(#co-white)" stroke-width="32" opacity=".52" filter="url(#co-bloom)"/>
