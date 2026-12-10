@@ -402,4 +402,7 @@ pub struct NotificationItem {
     pub read: bool,
     pub created_at_ms: i64,
     pub acked_at_ms: Option<i64>,
+    /// Server time of the dismiss (Phase 3 slice A); `None` unless
+    /// `status == "dismissed"`.
+    pub dismissed_at_ms: Option<i64>,
 }

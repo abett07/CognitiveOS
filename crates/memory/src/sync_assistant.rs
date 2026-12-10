@@ -56,6 +56,9 @@ pub struct NotificationView {
     pub status: String,
     pub created_at_ms: i64,
     pub acked_at_ms: Option<i64>,
+    /// Server time of the dismiss (Phase 3 slice A); `None` unless
+    /// `status == "dismissed"`.
+    pub dismissed_at_ms: Option<i64>,
 }
 
 fn in_quiet_hours(hour: u8, start: u8, end: u8) -> bool {
@@ -390,10 +393,36 @@ impl DurableStore {
         self.get_notification(notification_id)
     }
 
+    /// Dismisses a notification (Phase 3 slice A; the `dismissed` state was
+    /// added by migration 0018). Like acknowledge, this is a plain status
+    /// transition with no state guard: dismissing an already-acknowledged
+    /// notification moves it to `dismissed`, mirroring acknowledge's
+    /// behaviour. Unknown id -> 404.
+    pub fn dismiss_notification(
+        &mut self,
+        notification_id: &str,
+        now_ms: i64,
+    ) -> Result<NotificationView, ContractError> {
+        self.ensure_storage_writable()?;
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE notifications SET status = 'dismissed', dismissed_at_ms = ?1 WHERE notification_id = ?2",
+                params![now_ms, notification_id],
+            )
+            .map_err(storage)?;
+        if changed == 0 {
+            return Err(ContractError::NotFound(format!(
+                "notification {notification_id}"
+            )));
+        }
+        self.get_notification(notification_id)
+    }
+
     pub fn get_notification(&self, notification_id: &str) -> Result<NotificationView, ContractError> {
         self.conn
             .query_row(
-                "SELECT notification_id, scope, title, body, status, created_at_ms, acked_at_ms
+                "SELECT notification_id, scope, title, body, status, created_at_ms, acked_at_ms, dismissed_at_ms
                  FROM notifications
                  WHERE notification_id = ?1",
                 [notification_id],
@@ -406,6 +435,7 @@ impl DurableStore {
                         status: r.get(4)?,
                         created_at_ms: r.get(5)?,
                         acked_at_ms: r.get(6)?,
+                        dismissed_at_ms: r.get(7)?,
                     })
                 },
             )
@@ -421,7 +451,7 @@ impl DurableStore {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT notification_id, scope, title, body, status, created_at_ms, acked_at_ms
+                "SELECT notification_id, scope, title, body, status, created_at_ms, acked_at_ms, dismissed_at_ms
                  FROM notifications
                  ORDER BY created_at_ms DESC, notification_id ASC
                  LIMIT ?1",
@@ -437,6 +467,7 @@ impl DurableStore {
                     status: r.get(4)?,
                     created_at_ms: r.get(5)?,
                     acked_at_ms: r.get(6)?,
+                    dismissed_at_ms: r.get(7)?,
                 })
             })
             .map_err(storage)?

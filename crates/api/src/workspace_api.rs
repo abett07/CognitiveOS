@@ -42,6 +42,10 @@ use cognitive_memory::research_and_projects::{
     CitedResearchReport, PeriodReviewSummary, ProjectBoardView, ResearchIngestResult,
     ResearchSourceSummary,
 };
+use cognitive_memory::routines::{
+    DeletionReceipt, FixtureTestReport, ResponsibilityVersionView, ResponsibilityView,
+    RoutineDefinition, RoutineRunView, RoutineVersionView, RoutineView, ValidationReport,
+};
 use cognitive_memory::sync_assistant::NotificationView;
 use cognitive_memory::workspace_ui::{
     ConversationMessageView, ConversationThreadView, ThreadBranchView, WorkspaceArtifactView,
@@ -104,6 +108,178 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
         notification_id: &str,
         now_ms: i64,
     ) -> Result<NotificationView, ContractError>;
+
+    /// Dismisses a notification (Phase 3 slice A; migration 0018 added the
+    /// `dismissed` status). Unknown id -> 404.
+    fn dismiss_notification(
+        &mut self,
+        notification_id: &str,
+        now_ms: i64,
+    ) -> Result<NotificationView, ContractError>;
+
+    // --- Routines + responsibilities (Phase 3 slice A) ---
+    //
+    // Routines are versioned records: `draft -> tested -> scheduled ->
+    // paused -> scheduled`, with `disabled` / soft-`deleted` terminal.
+    // Nothing auto-activates: activation needs a passing fixture test AND
+    // an explicit owner call. Responsibilities are ongoing delegations
+    // (`draft -> active -> paused -> completed/disabled`) that execute
+    // nothing in this slice.
+
+    /// Structured routine create: strict six-point validation; any problem
+    /// rejects the create (422) and persists nothing. Born `draft`.
+    fn create_routine(
+        &mut self,
+        def: &RoutineDefinition,
+        now_ms: i64,
+    ) -> Result<RoutineView, ContractError>;
+    fn get_routine(&self, routine_id: &str) -> Result<RoutineView, ContractError>;
+    fn list_routines(
+        &self,
+        state: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<RoutineView>, ContractError>;
+    /// Dry-run validation: no state change, no run recorded.
+    fn validate_routine(
+        &self,
+        routine_id: &str,
+        now_ms: i64,
+    ) -> Result<ValidationReport, ContractError>;
+    /// Fixture test against the bounded fixture (no side effects). Records
+    /// a run; moves `draft -> tested` only on a full pass.
+    fn test_routine(
+        &mut self,
+        routine_id: &str,
+        now_ms: i64,
+    ) -> Result<FixtureTestReport, ContractError>;
+    /// Explicit owner activation: `tested -> scheduled` only.
+    fn activate_routine(
+        &mut self,
+        routine_id: &str,
+        now_ms: i64,
+    ) -> Result<RoutineView, ContractError>;
+    fn pause_routine(
+        &mut self,
+        routine_id: &str,
+        now_ms: i64,
+    ) -> Result<RoutineView, ContractError>;
+    fn resume_routine(
+        &mut self,
+        routine_id: &str,
+        now_ms: i64,
+    ) -> Result<RoutineView, ContractError>;
+    /// Edit snapshots the prior version and returns the record to `draft`.
+    fn edit_routine(
+        &mut self,
+        routine_id: &str,
+        def: &RoutineDefinition,
+        now_ms: i64,
+    ) -> Result<RoutineView, ContractError>;
+    fn list_routine_versions(
+        &self,
+        routine_id: &str,
+    ) -> Result<Vec<RoutineVersionView>, ContractError>;
+    /// Manual trigger: requires `scheduled`; records a `queued` run (no
+    /// executor exists in this slice, so no work is performed).
+    fn run_routine_now(
+        &mut self,
+        routine_id: &str,
+        now_ms: i64,
+    ) -> Result<RoutineRunView, ContractError>;
+    fn list_routine_runs(
+        &self,
+        routine_id: &str,
+        limit: usize,
+    ) -> Result<Vec<RoutineRunView>, ContractError>;
+    /// Cancel is eligible only for `queued` runs.
+    fn cancel_routine_run(
+        &mut self,
+        routine_id: &str,
+        run_id: &str,
+        now_ms: i64,
+    ) -> Result<RoutineRunView, ContractError>;
+    fn disable_routine(
+        &mut self,
+        routine_id: &str,
+        now_ms: i64,
+    ) -> Result<RoutineView, ContractError>;
+    /// Soft delete under the retention policy; returns a receipt.
+    fn delete_routine(
+        &mut self,
+        routine_id: &str,
+        now_ms: i64,
+    ) -> Result<DeletionReceipt, ContractError>;
+    /// `Automate` thread-send path: creates an incomplete `draft` routine
+    /// from a bare owner message (objective + thread scope only). The only
+    /// path that creates an incomplete record, by design.
+    fn create_routine_draft_from_message(
+        &mut self,
+        thread_id: &str,
+        content: &str,
+        now_ms: i64,
+    ) -> Result<RoutineView, ContractError>;
+
+    fn create_responsibility(
+        &mut self,
+        def: &RoutineDefinition,
+        now_ms: i64,
+    ) -> Result<ResponsibilityView, ContractError>;
+    fn get_responsibility(
+        &self,
+        responsibility_id: &str,
+    ) -> Result<ResponsibilityView, ContractError>;
+    fn list_responsibilities(
+        &self,
+        state: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<ResponsibilityView>, ContractError>;
+    fn validate_responsibility(
+        &self,
+        responsibility_id: &str,
+        now_ms: i64,
+    ) -> Result<ValidationReport, ContractError>;
+    /// Explicit owner activation: `draft -> active` only. Activation does
+    /// NOT wire execution: the responsibility stays `execution_wired: false`.
+    fn activate_responsibility(
+        &mut self,
+        responsibility_id: &str,
+        now_ms: i64,
+    ) -> Result<ResponsibilityView, ContractError>;
+    fn pause_responsibility(
+        &mut self,
+        responsibility_id: &str,
+        now_ms: i64,
+    ) -> Result<ResponsibilityView, ContractError>;
+    fn resume_responsibility(
+        &mut self,
+        responsibility_id: &str,
+        now_ms: i64,
+    ) -> Result<ResponsibilityView, ContractError>;
+    fn complete_responsibility(
+        &mut self,
+        responsibility_id: &str,
+        now_ms: i64,
+    ) -> Result<ResponsibilityView, ContractError>;
+    fn disable_responsibility(
+        &mut self,
+        responsibility_id: &str,
+        now_ms: i64,
+    ) -> Result<ResponsibilityView, ContractError>;
+    fn edit_responsibility(
+        &mut self,
+        responsibility_id: &str,
+        def: &RoutineDefinition,
+        now_ms: i64,
+    ) -> Result<ResponsibilityView, ContractError>;
+    fn list_responsibility_versions(
+        &self,
+        responsibility_id: &str,
+    ) -> Result<Vec<ResponsibilityVersionView>, ContractError>;
+    fn delete_responsibility(
+        &mut self,
+        responsibility_id: &str,
+        now_ms: i64,
+    ) -> Result<DeletionReceipt, ContractError>;
 
     fn list_threads(
         &self,
@@ -505,6 +681,74 @@ pub(crate) fn extended_v1_routes() -> Router<ApiServerState> {
             post(handle_v1_read_notification),
         )
         .route(
+            "/v1/notifications/{id}/dismiss",
+            post(handle_v1_dismiss_notification),
+        )
+        .route(
+            "/v1/routines",
+            get(handle_v1_list_routines).post(handle_v1_create_routine),
+        )
+        .route(
+            "/v1/routines/{id}",
+            get(handle_v1_get_routine)
+                .put(handle_v1_edit_routine)
+                .delete(handle_v1_delete_routine),
+        )
+        .route("/v1/routines/{id}/validate", post(handle_v1_validate_routine))
+        .route("/v1/routines/{id}/test", post(handle_v1_test_routine))
+        .route("/v1/routines/{id}/activate", post(handle_v1_activate_routine))
+        .route("/v1/routines/{id}/pause", post(handle_v1_pause_routine))
+        .route("/v1/routines/{id}/resume", post(handle_v1_resume_routine))
+        .route("/v1/routines/{id}/disable", post(handle_v1_disable_routine))
+        .route(
+            "/v1/routines/{id}/versions",
+            get(handle_v1_list_routine_versions),
+        )
+        .route("/v1/routines/{id}/run-now", post(handle_v1_run_routine_now))
+        .route("/v1/routines/{id}/runs", get(handle_v1_list_routine_runs))
+        .route(
+            "/v1/routines/{id}/runs/{run_id}/cancel",
+            post(handle_v1_cancel_routine_run),
+        )
+        .route(
+            "/v1/responsibilities",
+            get(handle_v1_list_responsibilities).post(handle_v1_create_responsibility),
+        )
+        .route(
+            "/v1/responsibilities/{id}",
+            get(handle_v1_get_responsibility)
+                .put(handle_v1_edit_responsibility)
+                .delete(handle_v1_delete_responsibility),
+        )
+        .route(
+            "/v1/responsibilities/{id}/validate",
+            post(handle_v1_validate_responsibility),
+        )
+        .route(
+            "/v1/responsibilities/{id}/activate",
+            post(handle_v1_activate_responsibility),
+        )
+        .route(
+            "/v1/responsibilities/{id}/pause",
+            post(handle_v1_pause_responsibility),
+        )
+        .route(
+            "/v1/responsibilities/{id}/resume",
+            post(handle_v1_resume_responsibility),
+        )
+        .route(
+            "/v1/responsibilities/{id}/complete",
+            post(handle_v1_complete_responsibility),
+        )
+        .route(
+            "/v1/responsibilities/{id}/disable",
+            post(handle_v1_disable_responsibility),
+        )
+        .route(
+            "/v1/responsibilities/{id}/versions",
+            get(handle_v1_list_responsibility_versions),
+        )
+        .route(
             "/v1/compartments",
             get(handle_v1_list_compartments).post(handle_v1_create_compartment),
         )
@@ -649,6 +893,15 @@ struct SearchQuery {
 
 #[derive(Debug, Default, Deserialize)]
 struct NotificationListQuery {
+    limit: Option<usize>,
+}
+
+/// List filter for routines / responsibilities: optional exact state
+/// (`draft`, `tested`, `scheduled`, `paused`, `active`, `completed`,
+/// `disabled`, `deleted`).
+#[derive(Debug, Default, Deserialize)]
+struct RoutineListQuery {
+    state: Option<String>,
     limit: Option<usize>,
 }
 
@@ -1984,7 +2237,8 @@ async fn handle_v1_search(
 }
 
 /// Maps a stored notification to its JSON wire shape. `read` is derived
-/// from the stored status (`acknowledged`); nothing is invented.
+/// from the stored status (`acknowledged` or `dismissed`); nothing is
+/// invented.
 fn notification_item(view: &NotificationView) -> NotificationItem {
     NotificationItem {
         notification_id: view.notification_id.clone(),
@@ -1992,9 +2246,10 @@ fn notification_item(view: &NotificationView) -> NotificationItem {
         title: view.title.clone(),
         body: view.body.clone(),
         status: view.status.clone(),
-        read: view.status == "acknowledged",
+        read: view.status == "acknowledged" || view.status == "dismissed",
         created_at_ms: view.created_at_ms,
         acked_at_ms: view.acked_at_ms,
+        dismissed_at_ms: view.dismissed_at_ms,
     }
 }
 
@@ -2021,6 +2276,320 @@ async fn handle_v1_read_notification(
         .acknowledge_notification(&id, now_ms)
         .map_err(map_error_response)?;
     Ok(Json(notification_item(&view)))
+}
+
+async fn handle_v1_dismiss_notification(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<NotificationItem>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    // Server time only: no client clock is accepted here (SEC-P2-01).
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    let view = ctl
+        .dismiss_notification(&id, now_ms)
+        .map_err(map_error_response)?;
+    Ok(Json(notification_item(&view)))
+}
+
+// --- Routines + responsibilities (Phase 3 slice A) ---
+//
+// All lifecycle posts use server time only: no client clock is accepted
+// (SEC-P2-01). Creates/edits take a structured `RoutineDefinition`; the
+// store rejects incomplete or ambiguous definitions (422, nothing
+// persisted) and nothing here auto-activates.
+
+async fn handle_v1_create_routine(
+    State(state): State<ApiServerState>,
+    Json(body): Json<RoutineDefinition>,
+) -> Result<Json<RoutineView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.create_routine(&body, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_list_routines(
+    State(state): State<ApiServerState>,
+    Query(q): Query<RoutineListQuery>,
+) -> Result<Json<Vec<RoutineView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.list_routines(q.state.as_deref(), limit)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_get_routine(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<RoutineView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.get_routine(&id).map(Json).map_err(map_error_response)
+}
+
+async fn handle_v1_edit_routine(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<RoutineDefinition>,
+) -> Result<Json<RoutineView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.edit_routine(&id, &body, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_delete_routine(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<DeletionReceipt>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.delete_routine(&id, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_validate_routine(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<ValidationReport>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.validate_routine(&id, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_test_routine(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<FixtureTestReport>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.test_routine(&id, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_activate_routine(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<RoutineView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.activate_routine(&id, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_pause_routine(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<RoutineView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.pause_routine(&id, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_resume_routine(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<RoutineView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.resume_routine(&id, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_disable_routine(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<RoutineView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.disable_routine(&id, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_list_routine_versions(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Vec<RoutineVersionView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.list_routine_versions(&id)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_run_routine_now(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<RoutineRunView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.run_routine_now(&id, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_list_routine_runs(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<NotificationListQuery>,
+) -> Result<Json<Vec<RoutineRunView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.list_routine_runs(&id, limit)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_cancel_routine_run(
+    State(state): State<ApiServerState>,
+    AxumPath((id, run_id)): AxumPath<(String, String)>,
+) -> Result<Json<RoutineRunView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.cancel_routine_run(&id, &run_id, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_create_responsibility(
+    State(state): State<ApiServerState>,
+    Json(body): Json<RoutineDefinition>,
+) -> Result<Json<ResponsibilityView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.create_responsibility(&body, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_list_responsibilities(
+    State(state): State<ApiServerState>,
+    Query(q): Query<RoutineListQuery>,
+) -> Result<Json<Vec<ResponsibilityView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.list_responsibilities(q.state.as_deref(), limit)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_get_responsibility(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<ResponsibilityView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.get_responsibility(&id)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_edit_responsibility(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<RoutineDefinition>,
+) -> Result<Json<ResponsibilityView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.edit_responsibility(&id, &body, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_delete_responsibility(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<DeletionReceipt>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.delete_responsibility(&id, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_validate_responsibility(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<ValidationReport>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.validate_responsibility(&id, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_activate_responsibility(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<ResponsibilityView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.activate_responsibility(&id, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_pause_responsibility(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<ResponsibilityView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.pause_responsibility(&id, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_resume_responsibility(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<ResponsibilityView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.resume_responsibility(&id, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_complete_responsibility(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<ResponsibilityView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.complete_responsibility(&id, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_disable_responsibility(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<ResponsibilityView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.disable_responsibility(&id, now_ms)
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+async fn handle_v1_list_responsibility_versions(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Vec<ResponsibilityVersionView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.list_responsibility_versions(&id)
+        .map(Json)
+        .map_err(map_error_response)
 }
 
 async fn handle_v1_list_compartments(
@@ -2192,8 +2761,10 @@ pub struct ThreadSendWire {
     pub idempotency_key: Option<String>,
     /// Request mode (Phase 1 slice B): `ask` / `research` / `work` /
     /// `automate` / `learn` / `auto`. Defaults to `auto` when absent.
-    /// `automate` and `learn` are rejected (422) — no routines / no
-    /// learning backend exist yet.
+    /// `learn` is rejected (422) — no learning backend exists yet.
+    /// `automate` (Phase 3 slice A) creates a routine DRAFT only: the owner
+    /// message is persisted, a draft routine is recorded, and no task is
+    /// submitted, nothing is scheduled, nothing is activated.
     pub mode: Option<String>,
     pub now_ms: Option<i64>,
 }
@@ -2209,6 +2780,10 @@ pub struct ThreadSendResponse {
     /// The mode recorded for the task (the original mode on replay).
     pub mode: String,
     pub note: String,
+    /// Routine draft created by `automate` mode (Phase 3 slice A); `None`
+    /// for every other mode. A draft is never activated or scheduled here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine_draft_id: Option<String>,
 }
 
 /// Monotonic suffix so auto-generated idempotency keys are unique even for
@@ -2223,8 +2798,10 @@ static THREAD_SEND_AUTO_KEY_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// `idempotency_key` body field) makes re-POSTs return the original persisted
 /// message + task without duplicating either.
 /// Phase 1 slice B: `mode` selects the reply contract (`ask` / `research` /
-/// `work` / `auto`, default `auto`); `automate` / `learn` are rejected with
-/// an honest unavailable reason (422) and create no task.
+/// `work` / `auto`, default `auto`); `learn` is rejected with an honest
+/// unavailable reason (422) and creates no task.
+/// Phase 3 slice A: `automate` creates a routine DRAFT only (no task, no
+/// schedule, no activation) and reports it via `routine_draft_id`.
 async fn handle_v1_thread_send(
     State(state): State<ApiServerState>,
     AxumPath(id): AxumPath<String>,
@@ -2255,6 +2832,41 @@ async fn handle_v1_thread_send(
             let n = THREAD_SEND_AUTO_KEY_COUNTER.fetch_add(1, Ordering::Relaxed);
             format!("auto-{id}-{nanos}-{n}")
         });
+    // Phase 3 slice A: `automate` creates a routine DRAFT only. The owner
+    // message is persisted, a draft routine is recorded with the message as
+    // its objective, and NO task is submitted, nothing is scheduled, and
+    // nothing is activated. The draft must be completed, fixture-tested,
+    // and explicitly activated before anything runs. Automate sends are not
+    // idempotency-replayed in this slice: each POST records a distinct
+    // draft (the idempotency table assumes a goal/task pair).
+    if mode == ThreadMode::Automate {
+        if body.content.trim().is_empty() {
+            return Err(map_error_response(ContractError::InvalidState(
+                "thread message content must not be empty".to_string(),
+            )));
+        }
+        let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+        let message = ctl
+            .append_thread_message(&id, "owner", &body.content, None, now_ms)
+            .map_err(map_error_response)?;
+        let draft = ctl
+            .create_routine_draft_from_message(&id, &body.content, now_ms)
+            .map_err(map_error_response)?;
+        let draft_id = draft.routine_id.clone();
+        return Ok(Json(ThreadSendResponse {
+            message,
+            goal_id: String::new(),
+            task_id: String::new(),
+            task_status: TaskStatus::Blocked,
+            replayed: false,
+            idempotency_key,
+            mode: mode.as_str().to_string(),
+            routine_draft_id: Some(draft_id.clone()),
+            note: format!(
+                "automate mode: created routine draft {draft_id} (state draft, definition incomplete -- complete it, fixture-test it, and explicitly activate it before anything runs); no task was submitted and nothing is scheduled"
+            ),
+        }));
+    }
     let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let outcome = ctl
         .submit_thread_message_task(&id, &body.content, &idempotency_key, mode.as_str(), now_ms)
@@ -2280,6 +2892,7 @@ async fn handle_v1_thread_send(
         idempotency_key,
         mode: outcome.mode,
         note,
+        routine_draft_id: None,
     }))
 }
 

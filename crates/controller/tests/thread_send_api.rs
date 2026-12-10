@@ -348,9 +348,9 @@ async fn thread_send_mode_mapping_rejects_unavailable_modes() {
     assert_eq!(status, StatusCode::OK, "default-mode send: {sent}");
     assert_eq!(sent["mode"], "auto");
 
-    // automate / learn / bogus are rejected with an honest reason and
-    // create no message and no task.
-    for mode in ["automate", "learn", "bogus"] {
+    // learn / bogus are rejected with an honest reason and create no
+    // message and no task.
+    for mode in ["learn", "bogus"] {
         let (status, err) = call(
             router.clone(),
             authed(
@@ -368,6 +368,29 @@ async fn thread_send_mode_mapping_rejects_unavailable_modes() {
             assert!(err_text.contains("not available"), "{err_text}");
         }
     }
+
+    // Phase 3 slice A: automate creates a routine DRAFT only -- the owner
+    // message is persisted, no task is submitted, nothing is scheduled.
+    let (status, sent) = call(
+        router.clone(),
+        authed(
+            "POST",
+            "/v1/threads/thread-modes/send",
+            json!({"content": "brief me every weekday", "idempotency_key": "mode-automate", "mode": "automate", "now_ms": 5_000}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "automate send: {sent}");
+    assert_eq!(sent["mode"], "automate");
+    assert_eq!(sent["task_status"], "blocked");
+    assert_eq!(sent["task_id"], "");
+    assert_eq!(sent["goal_id"], "");
+    assert!(sent["routine_draft_id"].is_string(), "automate send: {sent}");
+    assert!(
+        sent["note"].as_str().unwrap().contains("routine draft"),
+        "automate send: {sent}"
+    );
+
     let (status, messages) = call(
         router.clone(),
         Request::builder()
@@ -381,8 +404,8 @@ async fn thread_send_mode_mapping_rejects_unavailable_modes() {
     assert_eq!(status, StatusCode::OK, "list messages: {messages}");
     assert_eq!(
         messages.as_array().unwrap().len(),
-        2,
-        "only the two accepted sends persisted"
+        3,
+        "the two accepted sends plus the automate message persisted"
     );
 }
 

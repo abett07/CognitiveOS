@@ -78,7 +78,7 @@ fn populated_v13_backup_upgrades_and_rollback_replays_retained_deletions() {
     assert!(latest.universal_search(&["project.test"], "sealedhexneedle", 10).unwrap().is_empty());
     assert!(latest.universal_search(&["project.test"], "Original", 10).unwrap().is_empty());
     drop(latest);
-    check_sqlite(&candidate, 17);
+    check_sqlite(&candidate, 18);
 
     let mut restored = DurableStore::open_up_to_version(&rollback, 13).unwrap();
     assert_eq!(answer(&restored, "project.test").as_deref(), Some("Original"));

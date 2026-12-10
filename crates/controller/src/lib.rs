@@ -1298,6 +1298,241 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
         self.store.acknowledge_notification(notification_id, now_ms)
     }
 
+    fn dismiss_notification(
+        &mut self,
+        notification_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::sync_assistant::NotificationView, ContractError> {
+        self.store.dismiss_notification(notification_id, now_ms)
+    }
+
+    // --- Routines + responsibilities (Phase 3 slice A): thin delegation to
+    // the store; the lifecycle rules live in `cognitive-memory::routines`.
+
+    fn create_routine(
+        &mut self,
+        def: &cognitive_memory::routines::RoutineDefinition,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::RoutineView, ContractError> {
+        self.store.create_routine(def, now_ms)
+    }
+
+    fn get_routine(
+        &self,
+        routine_id: &str,
+    ) -> Result<cognitive_memory::routines::RoutineView, ContractError> {
+        self.store.get_routine(routine_id)
+    }
+
+    fn list_routines(
+        &self,
+        state: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<cognitive_memory::routines::RoutineView>, ContractError> {
+        self.store.list_routines(state, limit)
+    }
+
+    fn validate_routine(
+        &self,
+        routine_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::ValidationReport, ContractError> {
+        self.store.validate_routine(routine_id, now_ms)
+    }
+
+    fn test_routine(
+        &mut self,
+        routine_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::FixtureTestReport, ContractError> {
+        self.store.test_routine(routine_id, now_ms)
+    }
+
+    fn activate_routine(
+        &mut self,
+        routine_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::RoutineView, ContractError> {
+        self.store.activate_routine(routine_id, now_ms)
+    }
+
+    fn pause_routine(
+        &mut self,
+        routine_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::RoutineView, ContractError> {
+        self.store.pause_routine(routine_id, now_ms)
+    }
+
+    fn resume_routine(
+        &mut self,
+        routine_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::RoutineView, ContractError> {
+        self.store.resume_routine(routine_id, now_ms)
+    }
+
+    fn edit_routine(
+        &mut self,
+        routine_id: &str,
+        def: &cognitive_memory::routines::RoutineDefinition,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::RoutineView, ContractError> {
+        self.store.edit_routine(routine_id, def, now_ms)
+    }
+
+    fn list_routine_versions(
+        &self,
+        routine_id: &str,
+    ) -> Result<Vec<cognitive_memory::routines::RoutineVersionView>, ContractError> {
+        self.store.list_routine_versions(routine_id)
+    }
+
+    fn run_routine_now(
+        &mut self,
+        routine_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::RoutineRunView, ContractError> {
+        self.store.run_routine_now(routine_id, now_ms)
+    }
+
+    fn list_routine_runs(
+        &self,
+        routine_id: &str,
+        limit: usize,
+    ) -> Result<Vec<cognitive_memory::routines::RoutineRunView>, ContractError> {
+        self.store.list_routine_runs(routine_id, limit)
+    }
+
+    fn cancel_routine_run(
+        &mut self,
+        routine_id: &str,
+        run_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::RoutineRunView, ContractError> {
+        self.store.cancel_routine_run(routine_id, run_id, now_ms)
+    }
+
+    fn disable_routine(
+        &mut self,
+        routine_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::RoutineView, ContractError> {
+        self.store.disable_routine(routine_id, now_ms)
+    }
+
+    fn delete_routine(
+        &mut self,
+        routine_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::DeletionReceipt, ContractError> {
+        self.store.delete_routine(routine_id, now_ms)
+    }
+
+    fn create_routine_draft_from_message(
+        &mut self,
+        thread_id: &str,
+        content: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::RoutineView, ContractError> {
+        self.store.create_routine_draft_from_message(thread_id, content, now_ms)
+    }
+
+    fn create_responsibility(
+        &mut self,
+        def: &cognitive_memory::routines::RoutineDefinition,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::ResponsibilityView, ContractError> {
+        self.store.create_responsibility(def, now_ms)
+    }
+
+    fn get_responsibility(
+        &self,
+        responsibility_id: &str,
+    ) -> Result<cognitive_memory::routines::ResponsibilityView, ContractError> {
+        self.store.get_responsibility(responsibility_id)
+    }
+
+    fn list_responsibilities(
+        &self,
+        state: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<cognitive_memory::routines::ResponsibilityView>, ContractError> {
+        self.store.list_responsibilities(state, limit)
+    }
+
+    fn validate_responsibility(
+        &self,
+        responsibility_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::ValidationReport, ContractError> {
+        self.store.validate_responsibility(responsibility_id, now_ms)
+    }
+
+    fn activate_responsibility(
+        &mut self,
+        responsibility_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::ResponsibilityView, ContractError> {
+        self.store.activate_responsibility(responsibility_id, now_ms)
+    }
+
+    fn pause_responsibility(
+        &mut self,
+        responsibility_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::ResponsibilityView, ContractError> {
+        self.store.pause_responsibility(responsibility_id, now_ms)
+    }
+
+    fn resume_responsibility(
+        &mut self,
+        responsibility_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::ResponsibilityView, ContractError> {
+        self.store.resume_responsibility(responsibility_id, now_ms)
+    }
+
+    fn complete_responsibility(
+        &mut self,
+        responsibility_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::ResponsibilityView, ContractError> {
+        self.store.complete_responsibility(responsibility_id, now_ms)
+    }
+
+    fn disable_responsibility(
+        &mut self,
+        responsibility_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::ResponsibilityView, ContractError> {
+        self.store.disable_responsibility(responsibility_id, now_ms)
+    }
+
+    fn edit_responsibility(
+        &mut self,
+        responsibility_id: &str,
+        def: &cognitive_memory::routines::RoutineDefinition,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::ResponsibilityView, ContractError> {
+        self.store.edit_responsibility(responsibility_id, def, now_ms)
+    }
+
+    fn list_responsibility_versions(
+        &self,
+        responsibility_id: &str,
+    ) -> Result<Vec<cognitive_memory::routines::ResponsibilityVersionView>, ContractError> {
+        self.store.list_responsibility_versions(responsibility_id)
+    }
+
+    fn delete_responsibility(
+        &mut self,
+        responsibility_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::routines::DeletionReceipt, ContractError> {
+        self.store.delete_responsibility(responsibility_id, now_ms)
+    }
+
     fn list_threads(
         &self,
         scope: Option<&str>,

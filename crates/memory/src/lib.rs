@@ -20,6 +20,7 @@ pub mod intelligence_d;
 pub mod metacognition_store;
 pub mod research_and_projects;
 pub mod review_ops;
+pub mod routines;
 pub mod standing;
 pub mod sync_assistant;
 pub mod world;
@@ -159,7 +160,7 @@ fn map_task_list_row(row: RawTaskListRow) -> Result<TaskListItem, ContractError>
 
 impl DurableStore {
     pub fn open(path: &Path) -> Result<Self, ContractError> {
-        Self::open_up_to_version(path, 17)
+        Self::open_up_to_version(path, 18)
     }
 
     pub fn open_up_to_version(path: &Path, max_version: i64) -> Result<Self, ContractError> {
@@ -409,6 +410,17 @@ impl DurableStore {
                 .map_err(world::storage)?;
             tx.execute_batch(include_str!(
                 "../../../migrations/0017_universal_search_fts.sql"
+            ))
+            .map_err(world::storage)?;
+            tx.commit().map_err(world::storage)?;
+        }
+
+        if current_ver < 18 && max_version >= 18 {
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(world::storage)?;
+            tx.execute_batch(include_str!(
+                "../../../migrations/0018_routines_responsibilities.sql"
             ))
             .map_err(world::storage)?;
             tx.commit().map_err(world::storage)?;

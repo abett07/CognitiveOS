@@ -171,9 +171,10 @@ pub const THREAD_REPLY_TASK_CATEGORY: &str = "thread_reply";
 
 /// Request mode for a thread send (Phase 1 slice B, backend only). A mode
 /// maps only to contracts that actually exist: `Ask` / `Research` / `Work` /
-/// `Auto` are executable; `Automate` and `Learn` are honestly unavailable
-/// (no routines / no learning backend exist yet) and must be rejected at
-/// intake and failed closed by the worker. A mode never grants permissions.
+/// `Auto` are executable; `Automate` creates a routine DRAFT only (Phase 3
+/// slice A -- never activates it, never schedules anything); `Learn` is
+/// honestly unavailable (no learning backend exists yet) and must be rejected
+/// at intake and failed closed by the worker. A mode never grants permissions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreadMode {
@@ -212,18 +213,36 @@ impl ThreadMode {
     }
 
     /// Whether the mode maps to a contract that exists after this slice.
+    /// `Automate` became available in Phase 3 slice A (routine drafts only);
+    /// `Learn` still has no backend.
     pub fn is_available(self) -> bool {
-        !matches!(self, Self::Automate | Self::Learn)
+        !matches!(self, Self::Learn)
     }
 
     /// Honest reason for an unavailable mode; `None` when available.
     pub fn unavailable_reason(self) -> Option<&'static str> {
         match self {
-            Self::Automate => Some(
-                "mode 'automate' is not available: routines do not exist yet, so nothing can be scheduled or run on a trigger",
-            ),
             Self::Learn => Some(
                 "mode 'learn' is not available: no learning backend exists yet, so nothing can be taught or retained as a skill",
+            ),
+            _ => None,
+        }
+    }
+
+    /// Honest reason when a mode cannot drive a thread reply in the worker;
+    /// `None` when the mode may drive a reply. `Automate` creates a routine
+    /// draft at intake and never submits a task, so a task carrying it must
+    /// fail closed here (defense in depth against stale/foreign tasks);
+    /// `Learn` has no backend. This is separate from `unavailable_reason`
+    /// (intake gating): intake accepts `Automate`, the worker never executes
+    /// it as a reply.
+    pub fn reply_unavailable_reason(self) -> Option<String> {
+        match self {
+            Self::Automate => Some(
+                "mode 'automate' is not available for thread replies: automate creates a routine draft at intake and never submits a reply task".to_string(),
+            ),
+            Self::Learn => Some(
+                "mode 'learn' is not available: no learning backend exists yet, so nothing can be taught or retained as a skill".to_string(),
             ),
             _ => None,
         }
@@ -807,16 +826,26 @@ mod tests {
         assert!(ThreadMode::Research.is_available());
         assert!(ThreadMode::Work.is_available());
         assert!(ThreadMode::Auto.is_available());
-        assert!(!ThreadMode::Automate.is_available());
+        // Phase 3 slice A: Automate creates a routine draft only.
+        assert!(ThreadMode::Automate.is_available());
+        assert_eq!(ThreadMode::Automate.unavailable_reason(), None);
         assert!(!ThreadMode::Learn.is_available());
-        assert!(ThreadMode::Automate
-            .unavailable_reason()
-            .unwrap()
-            .contains("routines do not exist"));
         assert!(ThreadMode::Learn
             .unavailable_reason()
             .unwrap()
             .contains("no learning backend"));
         assert_eq!(ThreadMode::Ask.unavailable_reason(), None);
+        // Phase 3 slice A: the worker never executes automate/learn as a
+        // reply, even though intake accepts automate (draft only).
+        assert!(ThreadMode::Automate
+            .reply_unavailable_reason()
+            .unwrap()
+            .contains("not available for thread replies"));
+        assert!(ThreadMode::Learn
+            .reply_unavailable_reason()
+            .unwrap()
+            .contains("no learning backend"));
+        assert_eq!(ThreadMode::Ask.reply_unavailable_reason(), None);
+        assert_eq!(ThreadMode::Auto.reply_unavailable_reason(), None);
     }
 }

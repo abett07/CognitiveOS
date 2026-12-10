@@ -1001,17 +1001,21 @@ impl<'a> WorkerRuntime<'a> {
             }
         };
 
-        if let Some(reason) = ctx.mode.unavailable_reason() {
+        // A task carrying `automate` or `learn` must fail closed here:
+        // automate creates a routine draft at intake and never submits a
+        // reply task, so executing one as a reply would be wrong (defense
+        // in depth against stale/foreign tasks).
+        if let Some(reason) = ctx.mode.reply_unavailable_reason() {
             if Self::task_was_cancelled(controller, &lease.task_id) {
                 return Ok(None);
             }
             controller.report_malformed_inference(
                 &lease.task_id,
                 lease.lease_generation,
-                reason,
+                &reason,
                 now_ms + 1,
             )?;
-            return Err(ContractError::InvalidState(reason.to_string()));
+            return Err(ContractError::InvalidState(reason));
         }
 
         if matches!(ctx.mode, ThreadMode::Auto | ThreadMode::Work) {
