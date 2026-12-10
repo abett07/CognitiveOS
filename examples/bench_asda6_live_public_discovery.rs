@@ -211,6 +211,7 @@ fn main() {
         untrusted_scan: crates_scan,
         independent_eval_passed: false,
         artifact_digest_sha256: skill_digest.clone(),
+        artifact_content_json: None,
         state: SkillLifecycleState::Researched,
         rejection_reason: None,
     };

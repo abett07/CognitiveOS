@@ -464,6 +464,12 @@ pub struct CandidateAssessment {
     pub untrusted_scan: UntrustedContentScan,
     pub independent_eval_passed: bool,
     pub artifact_digest_sha256: String,
+    /// Digest-bound executable content for data-only synthesized skills (e.g. the
+    /// bounded-synthesis `Program` JSON). `None` for builtin / externally-fetched
+    /// candidates. `serde(default)` keeps older checkpoints readable. Any consumer
+    /// must verify `sha256_hex(content) == artifact_digest_sha256` before use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_content_json: Option<String>,
     pub state: SkillLifecycleState,
     pub rejection_reason: Option<String>,
 }

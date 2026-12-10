@@ -340,6 +340,14 @@ pub const TABLE_SKILL_NAME: &str = "table_to_xlsx_extractor";
 pub const TABLE_SKILL_VERSION: &str = "builtin-table-v1";
 pub const TABLE_SKILL_RECIPE: &str = "table-to-xlsx/v1:extract pipe-or-csv; encode OOXML; validate worksheet";
 
+/// Capability, version, and candidate id of the bounded-synthesized expense-table
+/// normalizer (single continuous run, P2). The program is data stored on the candidate
+/// (`artifact_content_json`) and bound by `artifact_digest_sha256`; the worker and the
+/// controller only execute it when that digest matches exactly.
+pub const SYNTH_TABLE_CAPABILITY: &str = "expense_table_normalize_to_xlsx";
+pub const SYNTH_TABLE_VERSION: &str = "synth-v1";
+pub const SYNTH_TABLE_CANDIDATE_ID: &str = "synth-expense-normalizer-v1";
+
 pub trait ControllerEndpoint {
     fn claim_next_task(
         &mut self,

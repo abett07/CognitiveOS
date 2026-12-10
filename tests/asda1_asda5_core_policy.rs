@@ -34,6 +34,7 @@ fn make_candidate(
         untrusted_scan: scan,
         independent_eval_passed: false,
         artifact_digest_sha256: sha256_hex(payload),
+        artifact_content_json: None,
         state: SkillLifecycleState::Discovered,
         rejection_reason: None,
     }

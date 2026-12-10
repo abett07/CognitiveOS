@@ -163,6 +163,24 @@ impl Program {
     }
 }
 
+/// Load a synthesized program from digest-bound JSON (e.g. a candidate's
+/// `artifact_content_json`). The bytes must hash to exactly
+/// `expected_digest` and must deserialize as a `Program` (`deny_unknown_fields`:
+/// unknown operations or extra fields are rejected). Any mismatch is denied,
+/// never silently executed.
+pub fn program_from_digest_bound_json(
+    json: &str,
+    expected_digest: &str,
+) -> Result<Program, ContractError> {
+    if sha256_hex(json.as_bytes()) != expected_digest {
+        return Err(denied(
+            "synthesized program digest mismatch: stored content does not match its bound digest",
+        ));
+    }
+    serde_json::from_str::<Program>(json)
+        .map_err(|e| ContractError::Serialization(format!("invalid synthesized program: {e}")))
+}
+
 /// How a capability came to be available. Recorded separately per outcome;
 /// acquisition of one predefined capability is NOT autonomous discovery
 /// or novel procedural learning.

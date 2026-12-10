@@ -256,6 +256,7 @@ fn offline_verified_catalog_skill_recovers_from_stored_layout_drift() {
             untrusted_scan: scan_untrusted_research_content(original),
             independent_eval_passed: false,
             artifact_digest_sha256: digest.clone(),
+            artifact_content_json: None,
             state: SkillLifecycleState::Researched,
             rejection_reason: None,
         })
@@ -392,6 +393,7 @@ fn asda10_browser_workflow_acquisition_verifies_v1_and_recovers_on_v2_layout_dri
         untrusted_scan: scan,
         independent_eval_passed: false,
         artifact_digest_sha256: skill_digest.clone(),
+        artifact_content_json: None,
         state: SkillLifecycleState::Researched,
         rejection_reason: None,
     };

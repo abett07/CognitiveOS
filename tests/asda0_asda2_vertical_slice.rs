@@ -165,6 +165,7 @@ fn asda_end_to_end_capability_acquisition_resumption_and_offline_reuse() {
         untrusted_scan: mal_scan,
         independent_eval_passed: false,
         artifact_digest_sha256: mal_resp.body_sha256.clone(),
+        artifact_content_json: None,
         state: SkillLifecycleState::Researched,
         rejection_reason: None,
     };
@@ -197,6 +198,7 @@ fn asda_end_to_end_capability_acquisition_resumption_and_offline_reuse() {
         untrusted_scan: clean_scan,
         independent_eval_passed: false,
         artifact_digest_sha256: artifact_digest.clone(),
+        artifact_content_json: None,
         state: SkillLifecycleState::Researched,
         rejection_reason: None,
     };
@@ -332,6 +334,7 @@ fn asda_end_to_end_capability_acquisition_resumption_and_offline_reuse() {
         untrusted_scan: scan_untrusted_research_content("clean"),
         independent_eval_passed: false,
         artifact_digest_sha256: sha256_hex(b"bad-v2"),
+        artifact_content_json: None,
         state: SkillLifecycleState::Researched,
         rejection_reason: None,
     };

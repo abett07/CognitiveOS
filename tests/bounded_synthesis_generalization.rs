@@ -423,6 +423,7 @@ fn promoted_program_runs_with_llm_disabled_and_activates_by_exact_digest() {
         untrusted_scan: scan,
         independent_eval_passed: false,
         artifact_digest_sha256: report.program_digest.clone(),
+        artifact_content_json: None,
         state: SkillLifecycleState::Quarantined,
         rejection_reason: None,
     };

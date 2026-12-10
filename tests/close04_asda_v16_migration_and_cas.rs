@@ -26,6 +26,7 @@ fn make_candidate(id: &str, capability_name: &str, payload: &[u8]) -> CandidateA
         untrusted_scan: UntrustedContentScan::default(),
         independent_eval_passed: false,
         artifact_digest_sha256: sha256_hex(payload),
+        artifact_content_json: None,
         state: SkillLifecycleState::Researched,
         rejection_reason: None,
     }

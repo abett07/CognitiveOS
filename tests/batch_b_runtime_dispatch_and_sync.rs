@@ -38,6 +38,7 @@ fn make_table_to_xlsx_candidate(payload: &[u8]) -> CandidateAssessment {
         untrusted_scan: UntrustedContentScan::default(),
         independent_eval_passed: false,
         artifact_digest_sha256: sha256_hex(payload),
+        artifact_content_json: None,
         state: SkillLifecycleState::Researched,
         rejection_reason: None,
     }
