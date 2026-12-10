@@ -151,6 +151,39 @@ pub struct AsdaRuntimeExecutionOutcome {
     pub llm_tokens_used: u64,
 }
 
+/// Parse an optional `normalize:<capability>` directive line from a table task body.
+/// At most one directive is allowed and the capability name must be a single token.
+/// Directive lines are task routing, not table data, and are stripped before extraction.
+fn normalize_directive(table_body: &str) -> Result<Option<String>, ContractError> {
+    let mut found: Option<String> = None;
+    for line in table_body.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("normalize:") else {
+            continue;
+        };
+        let capability = rest.trim();
+        if capability.is_empty()
+            || capability.chars().any(|c| c.is_whitespace())
+            || found.is_some()
+        {
+            return Err(ContractError::InvalidState(
+                "malformed normalize directive in table task".into(),
+            ));
+        }
+        found = Some(capability.to_string());
+    }
+    Ok(found)
+}
+
+/// Remove `normalize:` directive lines so table extraction sees only table rows.
+fn strip_normalize_directives(table_body: &str) -> String {
+    table_body
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("normalize:"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Structured output returned by a real local-model `DRM-04` Deep Dream worker call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeepDreamInferenceOutput {
@@ -450,17 +483,50 @@ impl<'a> WorkerRuntime<'a> {
                 controller.report_malformed_inference(&lease.task_id, lease.lease_generation, reason, now_ms + 2)?;
                 return Err(ContractError::PolicyDenied { reason: reason.into() });
             }
+            // A `normalize:<capability>` directive line in the frozen task input routes
+            // the table to a bounded-synthesized normalizer instead of the builtin
+            // identity recipe. An unknown capability fails closed here (never a silent
+            // builtin fallback); a known-but-inactive one defers through the ordinary
+            // gap path below.
+            let directive = match normalize_directive(table_body) {
+                Ok(directive) => directive,
+                Err(err) => {
+                    let reason = err.to_string();
+                    controller.report_malformed_inference(
+                        &lease.task_id,
+                        lease.lease_generation,
+                        &reason,
+                        now_ms + 2,
+                    )?;
+                    return Err(err);
+                }
+            };
+            if let Some(other) = &directive {
+                if other != cognitive_contracts::SYNTH_TABLE_CAPABILITY {
+                    let reason = format!("unsupported normalize capability '{other}'");
+                    controller.report_malformed_inference(
+                        &lease.task_id,
+                        lease.lease_generation,
+                        &reason,
+                        now_ms + 2,
+                    )?;
+                    return Err(ContractError::PolicyDenied { reason });
+                }
+            }
+            let capability_name = directive
+                .as_deref()
+                .unwrap_or("table_to_xlsx_extractor");
             let mut granted = BTreeSet::new();
             granted.insert("fs.sandbox.write".to_string());
             let has_active_skill = self
                 .asda_registry
                 .as_ref()
-                .and_then(|reg| reg.active_skill("table_to_xlsx_extractor"))
+                .and_then(|reg| reg.active_skill(capability_name))
                 .is_some();
 
             if has_active_skill {
                 match self.execute_acquired_offline_skill(
-                    "table_to_xlsx_extractor",
+                    capability_name,
                     &lease.task_id,
                     table_body,
                     &granted,
@@ -1100,6 +1166,57 @@ impl<'a> WorkerRuntime<'a> {
                     build_valid_xlsx_from_rows("ExtractedTable", &provenance, &rows)?;
                 let mut expected_substrings = vec![provenance.as_str()];
                 if let Some(first_cell) = rows
+                    .first()
+                    .and_then(|r| r.first())
+                    .map(|s| s.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    expected_substrings.push(first_cell);
+                }
+                let report = verify_xlsx_with_def004(&output_bytes, &expected_substrings)?;
+
+                Ok(AsdaRuntimeExecutionOutcome {
+                    capability_name: skill.capability_name.clone(),
+                    version: skill.version.clone(),
+                    skill_digest_sha256: skill.artifact_digest_sha256.clone(),
+                    backend_id,
+                    output_bytes,
+                    verified_cells: report.recovered_cell_count,
+                    llm_calls: 0,
+                    llm_tokens_used: 0,
+                })
+            }
+            cognitive_contracts::SYNTH_TABLE_CAPABILITY => {
+                use cognitive_cognition::bounded_synthesis::{
+                    apply_program, program_from_digest_bound_json,
+                };
+                let content = skill.artifact_content_json.as_deref().ok_or_else(|| {
+                    ContractError::PolicyDenied {
+                        reason: "synthesized program content missing from active candidate".into(),
+                    }
+                })?;
+                let program = program_from_digest_bound_json(
+                    content,
+                    &skill.artifact_digest_sha256,
+                )?;
+                // Full program digest in the backend id: the controller re-checks it
+                // exactly at workbook publication time.
+                let backend_id = format!(
+                    "asda_skill:{}:{}:{}",
+                    skill.capability_name, skill.version, skill.artifact_digest_sha256
+                );
+                let body = strip_normalize_directives(input_report);
+                let rows = extract_pipe_or_csv_table(&body)?;
+                let outcome = apply_program(&program, &rows)?;
+                let provenance = format!(
+                    "task:{task_id}|skill:{}:{}",
+                    skill.capability_name, skill.version
+                );
+                let output_bytes =
+                    build_valid_xlsx_from_rows("ExtractedTable", &provenance, &outcome.table)?;
+                let mut expected_substrings = vec![provenance.as_str()];
+                if let Some(first_cell) = outcome
+                    .table
                     .first()
                     .and_then(|r| r.first())
                     .map(|s| s.as_str())

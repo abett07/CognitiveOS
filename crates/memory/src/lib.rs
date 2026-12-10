@@ -75,6 +75,15 @@ pub struct DurableStore {
     pub(crate) simulated_free_bytes: Option<u64>,
 }
 
+/// Which approved workbook recipe a frozen task input maps to at completion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompletionWorkbookKind {
+    /// The builtin `table_to_xlsx/v1` identity recipe.
+    Builtin,
+    /// A bounded-synthesized normalizer program, bound by its exact digest.
+    SynthesizedProgram { program_digest: String },
+}
+
 impl DurableStore {
     pub fn open(path: &Path) -> Result<Self, ContractError> {
         Self::open_up_to_version(path, 16)
@@ -1008,12 +1017,18 @@ impl DurableStore {
                    AND EXISTS (SELECT 1 FROM tasks WHERE tasks.task_id=approvals.task_id
                      AND status='executing' AND lease_generation=?3 AND lease_deadline_ms>=?2)
                    AND (json_extract(normalized_args_json,'$.backend_id') NOT LIKE 'asda_skill:%:builtin-table-v1:%'
+                     AND json_extract(normalized_args_json,'$.backend_id') NOT LIKE 'asda_skill:expense_table_normalize_to_xlsx:%'
                      OR EXISTS (SELECT 1 FROM asda_registry_state
                        WHERE json_extract(checkpoint_json,'$.active_by_capability.table_to_xlsx_extractor')='builtin-table-v1'
                          AND json_extract(normalized_args_json,'$.backend_id') =
                            'asda_skill:table_to_xlsx_extractor:builtin-table-v1:' ||
                            json_extract(checkpoint_json,'$.candidates.builtin-table-v1.artifact_digest_sha256')
-                         AND json_extract(checkpoint_json,'$.candidates.builtin-table-v1.state')='active'))",
+                         AND json_extract(checkpoint_json,'$.candidates.builtin-table-v1.state')='active')
+                     OR EXISTS (SELECT 1 FROM asda_registry_state
+                       WHERE json_extract(normalized_args_json,'$.backend_id') =
+                           'asda_skill:expense_table_normalize_to_xlsx:synth-v1:' ||
+                           json_extract(checkpoint_json,'$.candidates.' || json_extract(checkpoint_json,'$.active_by_capability.expense_table_normalize_to_xlsx') || '.artifact_digest_sha256')
+                         AND json_extract(checkpoint_json,'$.candidates.' || json_extract(checkpoint_json,'$.active_by_capability.expense_table_normalize_to_xlsx') || '.state')='active'))",
                 params![approval_id, now_ms, lease_generation],
             )
             .map_err(|e| ContractError::Storage(e.to_string()))?;
@@ -1054,7 +1069,7 @@ impl DurableStore {
 
     pub fn completion_workbook_input(
         &self, task_id: &str, evidence: &VerifiedEffectEvidence,
-    ) -> Result<Option<(Vec<u8>, String)>, ContractError> {
+    ) -> Result<Option<(Vec<u8>, String, CompletionWorkbookKind)>, ContractError> {
         let row: Option<(String, Option<Vec<u8>>, String)> = self.conn.query_row(
             "SELECT json_extract(a.normalized_args_json,'$.backend_id'),g.input_payload,g.input_sha256
              FROM approvals a JOIN tasks t ON a.task_id=t.task_id JOIN goals g ON t.goal_id=g.goal_id
@@ -1063,15 +1078,23 @@ impl DurableStore {
             |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
         ).optional().map_err(world::storage)?;
         let Some((backend, payload, digest)) = row else { return Ok(None); };
-        let recipe = sha256_hex(cognitive_contracts::TABLE_SKILL_RECIPE.as_bytes());
-        if backend != format!("asda_skill:table_to_xlsx_extractor:builtin-table-v1:{recipe}") {
-            return Ok(None);
-        }
         let payload = payload.ok_or_else(|| ContractError::InvalidState("missing frozen workbook input".into()))?;
         if payload.len() > 65_560 || sha256_hex(&payload) != digest {
             return Err(ContractError::InvalidState("invalid frozen workbook input".into()));
         }
-        Ok(Some((payload,digest)))
+        let recipe = sha256_hex(cognitive_contracts::TABLE_SKILL_RECIPE.as_bytes());
+        if backend == format!("asda_skill:table_to_xlsx_extractor:builtin-table-v1:{recipe}") {
+            return Ok(Some((payload,digest,CompletionWorkbookKind::Builtin)));
+        }
+        if let Some(rest) = backend.strip_prefix("asda_skill:expense_table_normalize_to_xlsx:synth-v1:") {
+            let (_, program_digest) =
+                self.synthesized_program_json(cognitive_contracts::SYNTH_TABLE_CAPABILITY)?;
+            if rest != program_digest {
+                return Ok(None);
+            }
+            return Ok(Some((payload,digest,CompletionWorkbookKind::SynthesizedProgram { program_digest })));
+        }
+        Ok(None)
     }
 
     pub fn complete_task_with_workbook(
@@ -1214,10 +1237,13 @@ impl DurableStore {
                      AND json_extract(a.normalized_args_json,'$.backend_id')=?7
                      AND (SELECT global_pause FROM system_control WHERE singleton_id=1)=0
                      AND NOT EXISTS(SELECT 1 FROM revoked_workers WHERE worker_id=t.lease_worker_id)
-                     AND EXISTS(SELECT 1 FROM asda_registry_state
+                     AND (EXISTS(SELECT 1 FROM asda_registry_state
                       WHERE json_extract(checkpoint_json,'$.active_by_capability.table_to_xlsx_extractor')='builtin-table-v1'
                         AND json_extract(checkpoint_json,'$.candidates.builtin-table-v1.artifact_digest_sha256')=?8
-                        AND json_extract(checkpoint_json,'$.candidates.builtin-table-v1.state')='active'))",
+                        AND json_extract(checkpoint_json,'$.candidates.builtin-table-v1.state')='active')
+                      OR EXISTS(SELECT 1 FROM asda_registry_state
+                      WHERE json_extract(checkpoint_json,'$.candidates.' || json_extract(checkpoint_json,'$.active_by_capability.expense_table_normalize_to_xlsx') || '.artifact_digest_sha256')=?8
+                        AND json_extract(checkpoint_json,'$.candidates.' || json_extract(checkpoint_json,'$.active_by_capability.expense_table_normalize_to_xlsx') || '.state')='active')))",
                 params![task_id,lease_generation,now_ms,evidence.approval_id,evidence.action_digest_sha256,
                     evidence.effect_key,evidence.backend_id,output.recipe_sha256], |r| r.get(0),
             ).map_err(world::storage)?;

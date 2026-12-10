@@ -350,10 +350,30 @@ impl ControllerService {
         evidence: &VerifiedEffectEvidence,
         now_ms: i64,
     ) -> Result<GoalSummary, ContractError> {
-        let workbook = self.store.completion_workbook_input(task_id, evidence)?
-            .map(|(input, source_digest)| build_completion_workbook(&input, source_digest, task_id))
-            .transpose()?;
-        if workbook.is_none() && evidence.backend_id.contains(":builtin-table-v1:") {
+        let workbook = match self.store.completion_workbook_input(task_id, evidence)? {
+            Some((input, source_digest, cognitive_memory::CompletionWorkbookKind::Builtin)) => {
+                Some(build_completion_workbook(&input, source_digest, task_id)?)
+            }
+            Some((input, source_digest, cognitive_memory::CompletionWorkbookKind::SynthesizedProgram { program_digest })) => {
+                let (program_json, digest) = self.store.synthesized_program_json(
+                    cognitive_contracts::SYNTH_TABLE_CAPABILITY,
+                )?;
+                if digest != program_digest {
+                    return Err(ContractError::PolicyDenied { reason: "synthesized program digest changed between dispatch and publication".into() });
+                }
+                let program = cognitive_cognition::bounded_synthesis::program_from_digest_bound_json(
+                    &program_json, &digest,
+                )?;
+                Some(build_normalized_completion_workbook(
+                    &input, source_digest, task_id, &program, &program_digest,
+                )?)
+            }
+            None => None,
+        };
+        if workbook.is_none()
+            && (evidence.backend_id.contains(":builtin-table-v1:")
+                || evidence.backend_id.starts_with("asda_skill:expense_table_normalize_to_xlsx:"))
+        {
             return Err(ContractError::PolicyDenied { reason: "missing approved workbook input".into() });
         }
         let summary = self.store.complete_task_with_workbook(
@@ -491,6 +511,46 @@ impl ControllerService {
         }
         Ok(active)
     }
+}
+
+/// Build the completion workbook for a bounded-synthesized normalizer: the frozen
+/// task table is extracted, the digest-bound program is applied (abstention fails
+/// the completion honestly instead of publishing a partial table), and the
+/// normalized rows are encoded and independently verified exactly like the builtin.
+fn build_normalized_completion_workbook(
+    input: &[u8], source_digest: String, task_id: &str,
+    program: &cognitive_cognition::bounded_synthesis::Program, program_digest: &str,
+) -> Result<cognitive_memory::workbook::Workbook, ContractError> {
+    use cognitive_cognition::bounded_synthesis::apply_program;
+    use cognitive_tools::{asda_vertical_slice as table, public_research::verify_xlsx_independently_with_python};
+    let text = std::str::from_utf8(input)
+        .map_err(|_| ContractError::InvalidState("invalid workbook input encoding".into()))?;
+    let (_, body) = text.split_once('\n').filter(|(header, _)| header.trim_end_matches('\r') == "asda:table_to_xlsx")
+        .ok_or_else(|| ContractError::InvalidState("invalid frozen workbook request".into()))?;
+    let body: String = body
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("normalize:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let rows = table::extract_pipe_or_csv_table(&body)?;
+    let outcome = apply_program(program, &rows)?;
+    let normalized = outcome.table;
+    let provenance = format!("task:{task_id}|input:{source_digest}|program:{program_digest}");
+    let bytes = table::build_typed_xlsx_from_rows("ExtractedTable", &provenance, &normalized)?;
+    if bytes.len() > 524_288 {
+        return Err(ContractError::PolicyDenied { reason: "workbook publication exceeds 512 KiB".into() });
+    }
+    let verified = verify_xlsx_independently_with_python(&bytes, &[])?;
+    let header = format!("Provenance: {provenance}");
+    let expected = ["Sheet: ExtractedTable", header.as_str()].into_iter()
+        .chain(normalized.iter().flatten().map(|cell| cell.trim()).filter(|cell| !cell.is_empty()));
+    if verified.sheet_count != 1 || verified.recovered_cells.iter().map(String::as_str).ne(expected) {
+        return Err(ContractError::SandboxViolation("independent workbook values differ from the normalized table".into()));
+    }
+    Ok(cognitive_memory::workbook::Workbook::new(
+        &bytes, source_digest, program_digest.to_string(),
+        verified.recovered_cells.len(),
+    ))
 }
 
 fn build_completion_workbook(

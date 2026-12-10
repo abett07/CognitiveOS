@@ -135,6 +135,104 @@ impl DurableStore {
         Ok(())
     }
 
+    /// Loads the digest-bound synthesized program JSON for the active candidate of
+    /// `capability` from the durable ASDA registry checkpoint. Returns
+    /// `(program_json, artifact_digest_sha256)` and verifies the content hashes to
+    /// its bound digest. Fails closed when no active candidate exists, when it
+    /// carries no program content, or when the digest does not match.
+    pub fn synthesized_program_json(
+        &self, capability: &str,
+    ) -> Result<(String, String), ContractError> {
+        let registry = self.load_asda_registry()?;
+        let candidate = registry.active_skill(capability).ok_or_else(|| {
+            ContractError::NotFound(format!("active synthesized skill '{capability}'"))
+        })?;
+        let content = candidate.artifact_content_json.clone().ok_or_else(|| {
+            ContractError::PolicyDenied {
+                reason: format!("active synthesized skill '{capability}' carries no program content"),
+            }
+        })?;
+        let digest = candidate.artifact_digest_sha256.clone();
+        if cognitive_contracts::sha256_hex(content.as_bytes()) != digest {
+            return Err(ContractError::PolicyDenied {
+                reason: format!("synthesized program digest mismatch for '{capability}'"),
+            });
+        }
+        Ok((content, digest))
+    }
+
+    /// Owner-side approval of a bounded-synthesized candidate for a suspended table
+    /// gap. The candidate must already be independently Verified in the durable
+    /// registry with digest-bound program content, any authorized research evidence
+    /// must be delivered, and `expected_digest` must match the candidate exactly.
+    /// On success the candidate activates, the task re-queues, and the goal resumes.
+    pub fn approve_synthesized_acquisition(
+        &mut self, gap_id: &str, candidate_id: &str, expected_digest: &str, now_ms: i64,
+    ) -> Result<cognitive_contracts::GoalSummary, ContractError> {
+        use cognitive_cognition::bounded_synthesis::program_from_digest_bound_json;
+        use crate::world::storage;
+        self.ensure_storage_writable()?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(storage)?;
+        let (event_id, task_id, goal_id, generation): (String, String, String, i64) = tx.query_row(
+            "SELECT e.event_id,t.task_id,t.goal_id,t.lease_generation
+             FROM outbox_events e JOIN asda_capability_gaps g
+                  ON g.gap_id=json_extract(e.payload_json,'$.gap_id')
+             JOIN tasks t ON t.task_id=g.originating_task_id
+             WHERE g.gap_id=?1 AND e.origin_transition='acquisition_requested'
+               AND e.delivery_status='pending' AND t.status='blocked'
+               AND t.status_reason='acquisition_pending'",
+            [gap_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+        ).optional().map_err(storage)?.ok_or_else(|| ContractError::NotFound("pending acquisition".into()))?;
+        let paused: bool = tx.query_row("SELECT global_pause FROM system_control WHERE singleton_id=1", [], |r| r.get(0)).map_err(storage)?;
+        if paused {
+            return Err(ContractError::GlobalPauseActive { reason: "acquisition paused".into() });
+        }
+        let research_pending: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM outbox_events WHERE event_id=?1
+              AND origin_transition='acquisition_research' AND delivery_status<>'delivered')",
+            [format!("research:{gap_id}")], |row| row.get(0),
+        ).map_err(storage)?;
+        if research_pending {
+            return Err(ContractError::PolicyDenied { reason: "authorized research evidence is incomplete".into() });
+        }
+        let saved: Option<(i64, String)> = tx.query_row(
+            "SELECT revision,checkpoint_json FROM asda_registry_state WHERE id=1", [],
+            |r| Ok((r.get(0)?,r.get(1)?)),
+        ).optional().map_err(storage)?;
+        let (revision, mut registry) = match saved {
+            Some((rev, raw)) => (rev, SkillAcquisitionRegistry::from_checkpoint_json(&raw)?),
+            None => (0, SkillAcquisitionRegistry::default()),
+        };
+        let candidate = registry.get_candidate(candidate_id).ok_or_else(|| ContractError::NotFound(format!("synthesized candidate '{candidate_id}'")))?;
+        let content = candidate.artifact_content_json.clone().ok_or_else(|| ContractError::PolicyDenied { reason: format!("synthesized candidate '{candidate_id}' carries no program content") })?;
+        let program_digest = candidate.artifact_digest_sha256.clone();
+        if program_digest != expected_digest {
+            return Err(ContractError::PolicyDenied { reason: "synthesized program digest mismatch".into() });
+        }
+        // The exact bytes the worker and controller will execute, verified here.
+        let _program = program_from_digest_bound_json(&content, &program_digest)?;
+        registry.authorize_and_activate(candidate_id, expected_digest, false)?;
+        tx.execute(
+            "INSERT INTO asda_registry_state(id,revision,checkpoint_json,updated_at_ms) VALUES (1,?1,?2,?3)
+             ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,checkpoint_json=excluded.checkpoint_json,
+               updated_at_ms=excluded.updated_at_ms",
+            params![revision.checked_add(1).ok_or_else(|| ContractError::InvalidState("registry revision overflow".into()))?,
+                registry.to_checkpoint_json()?,now_ms],
+        ).map_err(storage)?;
+        tx.execute("UPDATE tasks SET status=?2,status_reason=?3,version=version+1,
+            next_eligible_at_ms=?4,updated_at_ms=?4 WHERE task_id=?1",
+            params![task_id,"queued","acquisition_approved",now_ms]).map_err(storage)?;
+        tx.execute("UPDATE goals SET status=?2,updated_at_ms=?3 WHERE goal_id=?1",
+            params![goal_id,"active",now_ms]).map_err(storage)?;
+        tx.execute("UPDATE outbox_events SET delivery_status=?2,delivered_at_ms=?3 WHERE event_id=?1",
+            params![event_id,"delivered",now_ms]).map_err(storage)?;
+        tx.execute("INSERT INTO task_history(task_id,from_status,to_status,lease_generation,reason,correlation_id,recorded_at_ms)
+            VALUES (?1,'blocked',?2,?3,?4,?5,?6)",
+            params![task_id,"queued",generation,"acquisition_approved",event_id,now_ms]).map_err(storage)?;
+        tx.commit().map_err(storage)?;
+        self.get_goal_summary(&goal_id)
+    }
+
     /// Persists a `CapabilityGapRecord` durably in SQLite with immutable identity on
     /// `(gap_id, originating_task_id, scope)`.
     ///
@@ -331,7 +429,7 @@ impl DurableStore {
                             arm64_compatible: true, x86_64_compatible: true, license: "Apache-2.0".into(),
                             declared_permissions: vec!["fs.sandbox.write".into()],
                             untrusted_scan: Default::default(), independent_eval_passed: false,
-                            artifact_digest_sha256: digest.clone(), state: SkillLifecycleState::Constructed,
+                            artifact_digest_sha256: digest.clone(), artifact_content_json: None, state: SkillLifecycleState::Constructed,
                             rejection_reason: None,
                         })?;
                         registry.record_independent_verification(TABLE_SKILL_VERSION, true, "bounded built-in workbook check")?;
