@@ -6,7 +6,7 @@ use cognitive_contracts::{
     ThreadHistoryMessage, ThreadMode, ThreadReplyCompletion, ThreadReplyContext,
     ThreadReplyMessage, TaskStatus,
 };
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::DurableStore;
@@ -683,19 +683,30 @@ impl DurableStore {
     /// the task to `completed` with the thread ref + reply digest as the
     /// result and the goal to `completed`, with a `task_history` row.
     ///
-    /// Completion reuses the same generation guard as the existing
-    /// completion path (`verify_active_lease`) and the same transition
-    /// shape (task + goal + history in one transaction); it deliberately
-    /// does NOT reuse `complete_task_with_workbook`, whose effects update
-    /// and "Classified note" episodic-memory write would record false
-    /// provenance for a chat reply (no artifact was classified here). The
-    /// reply itself is the durable effect and lives in
-    /// `conversation_messages`; no second memory record is written.
+    /// R3-01 (P0 reconciliation): this mirrors
+    /// `complete_task_with_workbook`'s idempotent completion semantics
+    /// instead of duplicating transition logic. The lease/status check,
+    /// the idempotency lookup, and all inserts are one `Immediate`
+    /// transaction: a task already completed with the identical reply
+    /// (same text + backend) returns the persisted receipt and writes
+    /// nothing; a different reply (or a different result category) on an
+    /// already-completed task is a conflicting completion and is rejected,
+    /// never merged; completing from a terminal non-completed status is
+    /// rejected. The pre-transaction `verify_active_lease` call is gone --
+    /// the check now happens inside the transaction, so a concurrent
+    /// completion cannot interleave. It deliberately does NOT reuse
+    /// `complete_task_with_workbook`, whose effects update and "Classified
+    /// note" episodic-memory write would record false provenance for a
+    /// chat reply (no artifact was classified here). The reply itself is
+    /// the durable effect and lives in `conversation_messages`; no second
+    /// memory record is written.
     ///
     /// Lost-ack safety: if a `thread_reply` link already exists for this
-    /// task (a prior completion committed but its acknowledgement was
-    /// lost), the existing reply is reused and no second assistant message
-    /// is appended.
+    /// task, the existing reply is reused and no second assistant message
+    /// is appended. (When the task is still leased, the pre-existing reply
+    /// wins even if the retry carries different text -- the persisted
+    /// reply is the durable effect. Once the task is `completed`, the
+    /// P0 rule above applies and a different reply is a conflict.)
     pub fn complete_thread_reply(
         &mut self,
         task_id: &str,
@@ -709,7 +720,6 @@ impl DurableStore {
                 "thread reply text must not be empty".into(),
             ));
         }
-        let prev_status = self.verify_active_lease(task_id, lease_generation, now_ms)?;
         let (link, goal_id) = self.thread_source_link(task_id)?;
         let thread_id = link.artifact_ref.clone();
         let scope = link.scope.clone();
@@ -720,7 +730,73 @@ impl DurableStore {
             self.next_id("msg", now_ms, &format!("{thread_id}:assistant:{task_id}"));
         let candidate_link_id = self.next_id("link", now_ms, &format!("{task_id}:reply"));
 
-        let tx = self.conn.transaction().map_err(storage)?;
+        // Immediate transaction: the status/lease check, the idempotency
+        // lookup, and all inserts below are one atomic unit. A concurrent
+        // second completion blocks on the write lock (busy_timeout = 5 s),
+        // then observes status='completed' and replays instead of
+        // inserting duplicates.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage)?;
+
+        // In-transaction lease + status read (R3-01): replaces the
+        // pre-transaction `verify_active_lease` call.
+        let row: (
+            String,
+            i64,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ) = tx
+            .query_row(
+                "SELECT status, lease_generation, lease_deadline_ms,
+                        result_category, result_artifact_ref, result_digest_sha256,
+                        backend_id
+                 FROM tasks WHERE task_id = ?1",
+                params![task_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(storage)?
+            .ok_or_else(|| ContractError::NotFound(format!("task '{task_id}'")))?;
+
+        let (
+            status,
+            stored_generation,
+            stored_deadline,
+            stored_category,
+            stored_ref,
+            stored_digest,
+            stored_backend,
+        ) = row;
+
+        if stored_generation != lease_generation {
+            return Err(ContractError::StaleLeaseGeneration {
+                got: lease_generation,
+            });
+        }
+        if let Some(deadline) = stored_deadline {
+            if now_ms > deadline {
+                return Err(ContractError::LeaseExpired {
+                    deadline_ms: deadline,
+                    now_ms,
+                });
+            }
+        }
+
         // Reuse an already-persisted reply instead of appending a second one.
         let existing: Option<String> = tx
             .query_row(
@@ -732,22 +808,59 @@ impl DurableStore {
             )
             .optional()
             .map_err(storage)?;
-        let (reply_message_id, reply_content) = match existing {
-            Some(message_id) => {
-                let content: String = tx
-                    .query_row(
-                        "SELECT content FROM conversation_messages WHERE message_id = ?1",
-                        [&message_id],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(storage)?
-                    .ok_or_else(|| {
-                        ContractError::NotFound(format!("reply message '{message_id}'"))
-                    })?;
-                (message_id, content)
+        let existing_content: Option<String> = match &existing {
+            Some(message_id) => Some(
+                tx.query_row(
+                    "SELECT content FROM conversation_messages WHERE message_id = ?1",
+                    [message_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(storage)?
+                .ok_or_else(|| {
+                    ContractError::NotFound(format!("reply message '{message_id}'"))
+                })?,
+            ),
+            None => None,
+        };
+
+        // Idempotent replay: a task already completed with the identical
+        // reply returns the persisted receipt and writes nothing. Any
+        // difference in the persisted result is a conflicting completion
+        // and is rejected, never merged or re-executed.
+        if status == "completed" {
+            let expected_digest = existing_content
+                .as_deref()
+                .map(|c| sha256_hex(c.as_bytes()));
+            let identical = stored_category.as_deref() == Some("thread_reply")
+                && existing.as_ref().map_or(false, |message_id| {
+                    stored_ref.as_deref()
+                        == Some(format!("thread:{thread_id}:{message_id}").as_str())
+                })
+                && existing_content.as_deref() == Some(completion.reply_text.as_str())
+                && stored_digest.as_deref() == expected_digest.as_deref()
+                && stored_backend.as_deref() == Some(completion.backend_id.as_str());
+            if identical {
+                drop(tx);
+                return self.get_goal_summary(&goal_id);
             }
-            None => {
+            return Err(ContractError::InvalidState(format!(
+                "conflicting completion for already-completed task '{task_id}'"
+            )));
+        }
+        if matches!(
+            status.as_str(),
+            "failed" | "blocked" | "cancelled" | "unknown_outcome"
+        ) {
+            return Err(ContractError::InvalidState(format!(
+                "cannot complete task '{task_id}' in terminal status '{status}'"
+            )));
+        }
+        let prev_status = status;
+
+        let (reply_message_id, reply_content) = match (existing, existing_content) {
+            (Some(message_id), Some(content)) => (message_id, content),
+            (None, None) => {
                 let message_id = candidate_message_id;
                 tx.execute(
                     "INSERT INTO conversation_messages (message_id, thread_id, role, content, model_id, created_at_ms)
@@ -775,6 +888,11 @@ impl DurableStore {
                 )
                 .map_err(storage)?;
                 (message_id, completion.reply_text.clone())
+            }
+            _ => {
+                return Err(ContractError::Storage(
+                    "thread_reply link without a reply message".into(),
+                ))
             }
         };
 
@@ -1709,6 +1827,106 @@ mod tests {
         assert!(
             matches!(err, ContractError::StaleLeaseGeneration { .. }),
             "{err}"
+        );
+        assert_eq!(store.get_thread_messages("thread-1").unwrap().len(), 1);
+    }
+
+    /// R3-01 (P0 reconciliation): an identical replay after completion
+    /// returns the persisted receipt and writes nothing; a replay with a
+    /// *different* reply is a conflicting completion and is rejected, with
+    /// the persisted first reply untouched.
+    #[test]
+    fn complete_thread_reply_rejects_conflicting_replay_after_completion() {
+        let (_tmp, mut store) = open_store();
+        store
+            .create_thread("thread-1", "personal", "Test thread", "model-x", 1_000)
+            .unwrap();
+        let out = store
+            .submit_thread_message_task("thread-1", "hello", "key-conflict", "ask", 2_000)
+            .unwrap();
+        let lease = store
+            .claim_next_task("worker-1", 30_000, 3_000)
+            .unwrap()
+            .expect("claim");
+        let completion = ThreadReplyCompletion {
+            reply_text: "first reply".to_string(),
+            backend_id: "test_fake:deterministic_fixture_v1".to_string(),
+            retrieval: vec![],
+        };
+        let summary = store
+            .complete_thread_reply(&out.task_id, lease.lease_generation, &completion, 4_000)
+            .unwrap();
+        assert_eq!(summary.task_status, TaskStatus::Completed);
+
+        // Identical replay returns the same receipt and writes nothing.
+        let replay = store
+            .complete_thread_reply(&out.task_id, lease.lease_generation, &completion, 4_100)
+            .unwrap();
+        assert_eq!(replay, summary);
+        assert_eq!(store.get_thread_messages("thread-1").unwrap().len(), 2);
+
+        // Conflicting replay: a different reply text is rejected.
+        let err = store
+            .complete_thread_reply(
+                &out.task_id,
+                lease.lease_generation,
+                &ThreadReplyCompletion {
+                    reply_text: "a different reply".to_string(),
+                    backend_id: "test_fake:deterministic_fixture_v1".to_string(),
+                    retrieval: vec![],
+                },
+                4_200,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, ContractError::InvalidState(_)),
+            "unexpected error: {err}"
+        );
+        let messages = store.get_thread_messages("thread-1").unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].content, "first reply");
+    }
+
+    /// R3-01: completing from a terminal non-completed status is rejected
+    /// and appends nothing.
+    #[test]
+    fn complete_thread_reply_rejects_completion_from_terminal_status() {
+        let (_tmp, mut store) = open_store();
+        store
+            .create_thread("thread-1", "personal", "Test thread", "model-x", 1_000)
+            .unwrap();
+        let out = store
+            .submit_thread_message_task("thread-1", "hello", "key-terminal", "ask", 2_000)
+            .unwrap();
+        let lease = store
+            .claim_next_task("worker-1", 30_000, 3_000)
+            .unwrap()
+            .expect("claim");
+        store
+            .transition_task_terminal_or_blocked(
+                &out.task_id,
+                lease.lease_generation,
+                TaskStatus::Failed,
+                "boom",
+                None,
+                3_500,
+            )
+            .unwrap();
+        let err = store
+            .complete_thread_reply(
+                &out.task_id,
+                lease.lease_generation,
+                &ThreadReplyCompletion {
+                    reply_text: "too late".to_string(),
+                    backend_id: "test_fake:deterministic_fixture_v1".to_string(),
+                    retrieval: vec![],
+                },
+                4_000,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, ContractError::InvalidState(_)),
+            "unexpected error: {err}"
         );
         assert_eq!(store.get_thread_messages("thread-1").unwrap().len(), 1);
     }

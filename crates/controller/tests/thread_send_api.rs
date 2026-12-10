@@ -7,6 +7,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
 use cognitive_api::{build_authenticated_router, ApiServerState};
+use cognitive_contracts::ops::{WorkerRegistration, ACTIVE_PROTOCOL_VERSION};
+use cognitive_contracts::ControllerHost;
 use cognitive_controller::ControllerService;
 use cognitive_policy::PolicyConfig;
 use serde_json::{json, Value};
@@ -27,6 +29,30 @@ fn test_router() -> (TempDir, Router, ApiServerState) {
     let state = ApiServerState::new(svc, TOKEN.to_string());
     let router = build_authenticated_router(state.clone());
     (tmp, router, state)
+}
+
+/// H-01: the gated lease claim refuses unregistered workers, so the
+/// journey test registers its worker first (mirrors `tests/common/mod.rs`
+/// in the workspace root; 24h TTL covers the logical clocks used here).
+fn register_test_worker(ctl: &mut ControllerService, worker_id: &str, now_ms: i64) {
+    ctl.register_worker_heartbeat(
+        &WorkerRegistration {
+            worker_id: worker_id.to_string(),
+            protocol_version: ACTIVE_PROTOCOL_VERSION,
+            capabilities: vec![
+                "classify_note".to_string(),
+                "inference.local_http".to_string(),
+                "inference.system2".to_string(),
+            ],
+            model_ready: true,
+            suspended_reason: None,
+            free_storage_bytes: 1024 * 1024 * 1024,
+            sampled_at_ms: now_ms,
+            heartbeat_ttl_ms: 86_400_000,
+        },
+        now_ms,
+    )
+    .unwrap_or_else(|e| panic!("register test worker '{worker_id}': {e}"));
 }
 
 async fn call(router: Router, req: Request<Body>) -> (StatusCode, Value) {
@@ -429,6 +455,7 @@ async fn thread_send_journey_worker_claims_and_persists_assistant_reply() {
     let backend =
         LabeledFixtureClassifierBackend::with_scripted_chat_responses(["Your dog is Biscuit."]);
     let sandbox = _tmp.path().join("worker-sandbox");
+    register_test_worker(&mut worker_ctl, "worker-e2e", 2_000);
     let worker = WorkerRuntime::new(WorkerConfig::new("worker-e2e", sandbox), &backend);
     let summary = worker
         .process_next_task(&mut worker_ctl, 3_000)
@@ -474,4 +501,165 @@ async fn thread_send_journey_worker_claims_and_persists_assistant_reply() {
         .as_deref()
         .unwrap()
         .starts_with("thread:thread-e2e:"));
+}
+
+/// Phase 1 slice C: the remote-worker thread-reply routes serve context,
+/// completion, and append over HTTP through the same store path (and the
+/// same R3-01 idempotent semantics) as the in-process worker. No live
+/// server: oneshot router calls. The claim goes through the gated H-01
+/// path (register first), and the completion uses controller time.
+#[tokio::test]
+async fn thread_reply_http_routes_serve_context_complete_and_append() {
+    let (_tmp, router, _state) = test_router();
+
+    // 1. Create the conversation.
+    let (status, _) = call(
+        router.clone(),
+        authed(
+            "POST",
+            "/v1/threads",
+            json!({"thread_id": "thread-remote", "scope": "personal", "title": "Remote", "model_id": "model-x", "now_ms": 1_000}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 2. Send a message (ask mode) -> queued thread_message task.
+    let (status, sent) = call(
+        router.clone(),
+        authed(
+            "POST",
+            "/v1/threads/thread-remote/send",
+            json!({"content": "hello?", "idempotency_key": "remote-key-1", "mode": "ask", "now_ms": 2_000}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "thread send: {sent}");
+    let task_id = sent["task_id"].as_str().expect("task_id").to_string();
+
+    // 3. Register the worker, then claim through the gated H-01 path.
+    let (status, _) = call(
+        router.clone(),
+        authed(
+            "POST",
+            "/v1/workers/register",
+            json!({"registration": {"worker_id": "worker-remote", "protocol_version": 1, "capabilities": ["classify_note", "inference.local_http", "inference.system2"], "model_ready": true, "suspended_reason": null, "free_storage_bytes": 1073741824, "sampled_at_ms": 2_500, "heartbeat_ttl_ms": 86400000}, "now_ms": 2_500}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "worker register");
+    let (status, claimed) = call(
+        router.clone(),
+        authed(
+            "POST",
+            "/v1/leases/claim",
+            json!({"worker_id": "worker-remote", "lease_duration_ms": 30_000, "now_ms": 3_000}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "lease claim: {claimed}");
+    assert_eq!(claimed["task_id"], task_id);
+    let generation = claimed["lease_generation"].as_i64().expect("generation");
+
+    // 4. GET context serves the thread history (owner message present).
+    let (status, ctx) = call(
+        router.clone(),
+        Request::builder()
+            .method("GET")
+            .uri(format!("/v1/tasks/{task_id}/thread-reply-context"))
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reply context: {ctx}");
+    assert_eq!(ctx["thread_id"], "thread-remote");
+    assert_eq!(ctx["task_id"], task_id);
+    let history = ctx["history"].as_array().expect("history");
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0]["role"], "owner");
+    assert_eq!(history[0]["content"], "hello?");
+
+    // 5. POST complete-thread-reply persists the reply + completes the task.
+    let completion =
+        json!({"reply_text": "Hello back.", "backend_id": "test_fake:remote", "retrieval": []});
+    let (status, done) = call(
+        router.clone(),
+        authed(
+            "POST",
+            &format!("/v1/tasks/{task_id}/complete-thread-reply"),
+            json!({"lease_generation": generation, "completion": completion}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "complete thread reply: {done}");
+    assert_eq!(done["task_status"], "completed");
+    assert_eq!(done["category"], "thread_reply");
+
+    // 6. The assistant reply is persisted in the thread.
+    let (status, messages) = call(
+        router.clone(),
+        Request::builder()
+            .method("GET")
+            .uri("/v1/threads/thread-remote/messages")
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "list messages: {messages}");
+    assert_eq!(messages.as_array().unwrap().len(), 2);
+    assert_eq!(messages[1]["role"], "assistant");
+    assert_eq!(messages[1]["content"], "Hello back.");
+
+    // 7. Identical replay returns the same receipt (200); a conflicting
+    // replay is rejected (422) and the persisted reply is untouched.
+    let (status, replay) = call(
+        router.clone(),
+        authed(
+            "POST",
+            &format!("/v1/tasks/{task_id}/complete-thread-reply"),
+            json!({"lease_generation": generation, "completion": completion}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "identical replay: {replay}");
+    assert_eq!(replay["task_status"], "completed");
+    let (status, _) = call(
+        router.clone(),
+        authed(
+            "POST",
+            &format!("/v1/tasks/{task_id}/complete-thread-reply"),
+            json!({"lease_generation": generation, "completion": {"reply_text": "a different reply", "backend_id": "test_fake:remote", "retrieval": []}}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "conflicting replay");
+
+    // 8. POST append-thread-reply adds an outcome note without changing
+    // task state.
+    let (status, appended) = call(
+        router.clone(),
+        authed(
+            "POST",
+            &format!("/v1/tasks/{task_id}/append-thread-reply"),
+            json!({"content": "Ran the contract.", "backend_id": "goap_plan:abc"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "append thread reply: {appended}");
+    assert_eq!(appended["role"], "assistant");
+    assert_eq!(appended["content"], "Ran the contract.");
+    let (status, messages) = call(
+        router.clone(),
+        Request::builder()
+            .method("GET")
+            .uri("/v1/threads/thread-remote/messages")
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "list messages after append: {messages}");
+    assert_eq!(messages.as_array().unwrap().len(), 3);
 }

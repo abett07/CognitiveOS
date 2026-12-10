@@ -32,7 +32,8 @@ use cognitive_contracts::ops::{
 };
 use cognitive_contracts::{
     sha256_hex, ContractError, ControllerEndpoint, ControllerHost, GoalSummary, IssuedApproval,
-    LeasedTask, ProposedAction, SubmitGoalRequest, TaskCancelOutcome, VerifiedEffectEvidence,
+    LeasedTask, ProposedAction, SubmitGoalRequest, TaskCancelOutcome, ThreadReplyCompletion,
+    ThreadReplyContext, ThreadReplyMessage, VerifiedEffectEvidence,
 };
 use cognitive_dashboard::{
     render_dashboard_html, render_mobile_companion_html, DashboardModel,
@@ -953,6 +954,18 @@ pub fn build_authenticated_router(state: ApiServerState) -> Router {
         .route("/v1/approvals/revalidate", post(handle_revalidate))
         .route("/v1/tasks/complete", post(handle_complete))
         .route("/v1/tasks/{id}/cancel", post(handle_cancel_task))
+        .route(
+            "/v1/tasks/{id}/thread-reply-context",
+            get(handle_get_thread_reply_context),
+        )
+        .route(
+            "/v1/tasks/{id}/complete-thread-reply",
+            post(handle_complete_thread_reply),
+        )
+        .route(
+            "/v1/tasks/{id}/append-thread-reply",
+            post(handle_append_thread_reply),
+        )
         .route("/v1/tasks/fail", post(handle_fail))
         .route("/v1/tasks/acquisition", post(handle_acquisition))
         .route("/v1/tasks/ambiguous", post(handle_ambiguous))
@@ -1613,11 +1626,82 @@ async fn handle_cancel_task(
     AxumPath(task_id): AxumPath<String>,
     Json(body): Json<CancelTaskWire>,
 ) -> Result<Json<TaskCancelOutcome>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.cancel_task(
         &task_id,
         body.reason.as_deref().unwrap_or("cancelled_by_owner"),
         clock_or_system_ms(body.now_ms),
+    )
+    .map(Json)
+    .map_err(map_error_response)
+}
+
+/// `POST /v1/tasks/{id}/complete-thread-reply` body (Phase 1 slice C):
+/// the worker-supplied clock is NOT accepted -- lease expiry uses
+/// controller time (SEC-P2-01), mirroring `handle_complete`.
+#[derive(Debug, Serialize, Deserialize)]
+struct CompleteThreadReplyWire {
+    lease_generation: i64,
+    completion: ThreadReplyCompletion,
+}
+
+/// `POST /v1/tasks/{id}/append-thread-reply` body (Phase 1 slice C).
+#[derive(Debug, Serialize, Deserialize)]
+struct AppendThreadReplyWire {
+    content: String,
+    backend_id: String,
+}
+
+/// `GET /v1/tasks/{id}/thread-reply-context` (Phase 1 slice C): serves the
+/// thread history + retrieval context a remote worker needs to answer a
+/// `thread_message` task. Time is controller time; the worker sends none.
+/// The claim that admitted this worker went through the same gated claim
+/// path (H-01) as the in-process worker; this route only serves context.
+async fn handle_get_thread_reply_context(
+    State(state): State<ApiServerState>,
+    AxumPath(task_id): AxumPath<String>,
+) -> Result<Json<ThreadReplyContext>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.get_thread_reply_context(&task_id, clock_or_system_ms(None))
+        .map(Json)
+        .map_err(map_error_response)
+}
+
+/// `POST /v1/tasks/{id}/complete-thread-reply` (Phase 1 slice C): remote
+/// completion for `thread_message` tasks through the same store path -- and
+/// the same R3-01 idempotent completion semantics -- as the in-process
+/// worker. The worker-supplied clock is ignored (SEC-P2-01).
+async fn handle_complete_thread_reply(
+    State(state): State<ApiServerState>,
+    AxumPath(task_id): AxumPath<String>,
+    Json(body): Json<CompleteThreadReplyWire>,
+) -> Result<Json<GoalSummary>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.complete_thread_reply(
+        &task_id,
+        body.lease_generation,
+        &body.completion,
+        clock_or_system_ms(None),
+    )
+    .map(Json)
+    .map_err(map_error_response)
+}
+
+/// `POST /v1/tasks/{id}/append-thread-reply` (Phase 1 slice C): remote
+/// outcome-note append for `thread_message` tasks (e.g. after an
+/// executable contract ran and completed through its own path). Appends
+/// without changing task state; the worker-supplied clock is ignored.
+async fn handle_append_thread_reply(
+    State(state): State<ApiServerState>,
+    AxumPath(task_id): AxumPath<String>,
+    Json(body): Json<AppendThreadReplyWire>,
+) -> Result<Json<ThreadReplyMessage>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.append_thread_reply_message(
+        &task_id,
+        &body.content,
+        &body.backend_id,
+        clock_or_system_ms(None),
     )
     .map(Json)
     .map_err(map_error_response)
@@ -2113,6 +2197,46 @@ impl ControllerEndpoint for RemoteControllerClient {
                 effect_key: effect_key.to_string(),
                 reason: reason.to_string(),
                 now_ms,
+            },
+        )
+    }
+
+    fn get_thread_reply_context(
+        &mut self,
+        task_id: &str,
+        _now_ms: i64,
+    ) -> Result<ThreadReplyContext, ContractError> {
+        self.get_json(&format!("/v1/tasks/{task_id}/thread-reply-context"))
+    }
+
+    fn complete_thread_reply(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        completion: &ThreadReplyCompletion,
+        _now_ms: i64,
+    ) -> Result<GoalSummary, ContractError> {
+        self.post_json(
+            &format!("/v1/tasks/{task_id}/complete-thread-reply"),
+            &CompleteThreadReplyWire {
+                lease_generation,
+                completion: completion.clone(),
+            },
+        )
+    }
+
+    fn append_thread_reply_message(
+        &mut self,
+        task_id: &str,
+        content: &str,
+        backend_id: &str,
+        _now_ms: i64,
+    ) -> Result<ThreadReplyMessage, ContractError> {
+        self.post_json(
+            &format!("/v1/tasks/{task_id}/append-thread-reply"),
+            &AppendThreadReplyWire {
+                content: content.to_string(),
+                backend_id: backend_id.to_string(),
             },
         )
     }

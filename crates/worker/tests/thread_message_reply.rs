@@ -7,7 +7,8 @@
 
 use std::path::PathBuf;
 
-use cognitive_contracts::TaskStatus;
+use cognitive_contracts::ops::{WorkerRegistration, ACTIVE_PROTOCOL_VERSION};
+use cognitive_contracts::{ControllerHost, TaskStatus};
 use cognitive_controller::ControllerService;
 use cognitive_inference::{LabeledFixtureClassifierBackend, NoLlmInferenceBackend};
 use cognitive_memory::MemoryEntryInput;
@@ -32,6 +33,48 @@ fn open_controller() -> (TempDir, ControllerService) {
 /// `authorize_action` validates the artifact target path against its own
 /// policy sandbox, so a different worker root fails with SandboxViolation.
 /// This mirrors production, where both are the same configured root.
+/// H-01: the gated lease claim refuses unregistered workers, so tests
+/// register their worker first (mirrors `tests/common/mod.rs` in the
+/// workspace root; 24h TTL covers the logical clocks used here). The
+/// registration mirrors the production CLI/worker-binary shape: a No-LLM
+/// backend reports `model_ready == false` with the `inference.no_llm`
+/// capability (M-12); any other backend registers healthy with
+/// `inference.system2` (the default task requirement).
+fn register_worker_for_backend(
+    controller: &mut ControllerService,
+    worker_id: &str,
+    backend: &dyn cognitive_inference::InferenceBackend,
+    now_ms: i64,
+) {
+    let is_no_llm = backend.backend_id() == "no_llm_mode";
+    let mut capabilities = vec!["classify_note".to_string()];
+    if is_no_llm {
+        capabilities.push("inference.no_llm".to_string());
+    } else {
+        capabilities.push("inference.local_http".to_string());
+        capabilities.push("inference.system2".to_string());
+    }
+    controller
+        .register_worker_heartbeat(
+            &WorkerRegistration {
+                worker_id: worker_id.to_string(),
+                protocol_version: ACTIVE_PROTOCOL_VERSION,
+                capabilities,
+                model_ready: !is_no_llm,
+                suspended_reason: if is_no_llm {
+                    Some("no_llm_mode_active".to_string())
+                } else {
+                    None
+                },
+                free_storage_bytes: 1024 * 1024 * 1024,
+                sampled_at_ms: now_ms,
+                heartbeat_ttl_ms: 86_400_000,
+            },
+            now_ms,
+        )
+        .unwrap_or_else(|e| panic!("register test worker '{worker_id}': {e}"));
+}
+
 fn sandbox_root(tmp: &TempDir) -> PathBuf {
     tmp.path().join("sandbox")
 }
@@ -88,6 +131,7 @@ fn worker_claims_thread_message_and_persists_research_reply_with_provenance() {
     let backend = LabeledFixtureClassifierBackend::with_scripted_chat_responses([
         "Your dog is called Biscuit.",
     ]);
+    register_worker_for_backend(&mut controller, "worker-1", &backend, 3_000);
     let worker = WorkerRuntime::new(
         WorkerConfig::new("worker-1", sandbox_root(&tmp)),
         &backend,
@@ -154,6 +198,7 @@ fn worker_ask_reply_without_retrieval_has_no_sources_footer() {
         )
         .unwrap();
     let backend = LabeledFixtureClassifierBackend::with_scripted_chat_responses(["Paris."]);
+    register_worker_for_backend(&mut controller, "worker-1", &backend, 3_000);
     let worker = WorkerRuntime::new(
         WorkerConfig::new("worker-1", sandbox_root(&tmp)),
         &backend,
@@ -190,6 +235,7 @@ fn worker_no_llm_fails_thread_message_with_recorded_reason_and_no_reply() {
         .submit_thread_message_task("thread-1", "hello?", "key-nollm", "ask", 3_000)
         .unwrap();
     let backend = NoLlmInferenceBackend;
+    register_worker_for_backend(&mut controller, "worker-1", &backend, 3_000);
     let worker = WorkerRuntime::new(
         WorkerConfig::new("worker-1", sandbox_root(&tmp)),
         &backend,
@@ -225,6 +271,7 @@ fn worker_rejects_automate_and_learn_modes_with_honest_reason() {
             .submit_thread_message_task("thread-1", "do a thing", "key-mode", mode, 3_000)
             .unwrap();
         let backend = LabeledFixtureClassifierBackend::new_deterministic();
+        register_worker_for_backend(&mut controller, "worker-1", &backend, 3_000);
         let worker = WorkerRuntime::new(
             WorkerConfig::new("worker-1", sandbox_root(&tmp)),
             &backend,
@@ -271,6 +318,7 @@ fn worker_auto_with_goap_contract_runs_contract_and_leaves_outcome_note() {
         )
         .unwrap();
     let backend = LabeledFixtureClassifierBackend::new_deterministic();
+    register_worker_for_backend(&mut controller, "worker-1", &backend, 3_000);
     let worker = WorkerRuntime::new(
         WorkerConfig::new("worker-1", sandbox_root(&tmp)),
         &backend,
@@ -316,6 +364,7 @@ fn worker_auto_with_goap_contract_in_unauthorized_scope_blocks_honestly() {
         )
         .unwrap();
     let backend = LabeledFixtureClassifierBackend::new_deterministic();
+    register_worker_for_backend(&mut controller, "worker-1", &backend, 3_000);
     let worker = WorkerRuntime::new(
         WorkerConfig::new("worker-1", sandbox_root(&tmp)),
         &backend,
@@ -351,6 +400,7 @@ fn worker_auto_without_contract_match_answers_like_ask() {
         .submit_thread_message_task("thread-1", "just chat", "key-auto", "auto", 3_000)
         .unwrap();
     let backend = LabeledFixtureClassifierBackend::with_scripted_chat_responses(["Hello back."]);
+    register_worker_for_backend(&mut controller, "worker-1", &backend, 3_000);
     let worker = WorkerRuntime::new(
         WorkerConfig::new("worker-1", sandbox_root(&tmp)),
         &backend,

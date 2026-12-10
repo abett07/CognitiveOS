@@ -188,3 +188,191 @@ fn authenticated_http_rpc_rejects_unauthenticated_and_executes_remote_worker_sli
         Some(verified_digest.as_str())
     );
 }
+
+/// Phase 1 slice C: a remote worker serves a `thread_message` task end to
+/// end over authenticated HTTP -- register + gated claim, thread-reply
+/// context fetch, fixture chat reply, thread-reply completion -- and the
+/// assistant reply is durably persisted in the thread.
+#[test]
+fn authenticated_http_rpc_executes_remote_thread_message_worker() {
+    use cognitive_os::memory::MemoryEntryInput;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let controller_db = tmp.path().join("pi-controller/controller.db");
+    // Simulate disjoint controller and worker filesystem roots (two-node topology).
+    let worker_sandbox = tmp.path().join("workstation-worker/artifacts");
+    std::fs::create_dir_all(&worker_sandbox).unwrap();
+
+    let mut ctl = ControllerService::open(
+        &controller_db,
+        PolicyConfig::strict_local_slice(worker_sandbox.clone(), true),
+    )
+    .unwrap();
+    // Seed one owner fact so the reply path has retrieval to cite.
+    ctl.store_mut()
+        .insert_memory(
+            &MemoryEntryInput {
+                record_id: "mem-dog-1".to_string(),
+                memory_class: "semantic".to_string(),
+                scope: "personal".to_string(),
+                sensitivity: "personal".to_string(),
+                source_kind: "owner_confirmed".to_string(),
+                source_ref: "owner-note".to_string(),
+                statement: "The owner's dog is named Biscuit.".to_string(),
+                confidence_bp: 10000,
+                valid_from_ms: 1_000,
+                expires_at_ms: None,
+            },
+            1_500,
+        )
+        .unwrap();
+    drop(ctl);
+
+    // Start real Tokio + Axum authenticated HTTP server on ephemeral loopback port
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let ctl = ControllerService::open(
+        &controller_db,
+        PolicyConfig::strict_local_slice(worker_sandbox.clone(), true),
+    )
+    .unwrap();
+    let (addr, shutdown_tx) = rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router =
+            build_authenticated_router(ApiServerState::new(ctl, TEST_TOKEN.to_string()));
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async {
+                    let _ = rx.await;
+                })
+                .await
+                .unwrap();
+        });
+        (addr, tx)
+    });
+
+    let base_url = format!("http://{addr}");
+
+    // Run blocking HTTP client & worker on a separate OS thread so reqwest::blocking does not
+    // nest inside the Tokio runtime context.
+    let worker_sandbox_clone = worker_sandbox.clone();
+    let base_url_clone = base_url.clone();
+    let (goal_id, task_id) = thread::spawn(move || {
+        let raw_client = reqwest::blocking::Client::new();
+        let bearer = |req: reqwest::blocking::RequestBuilder| {
+            req.bearer_auth(TEST_TOKEN)
+        };
+
+        // 1. Create the conversation over HTTP.
+        let created = bearer(raw_client.post(format!("{base_url_clone}/v1/threads")))
+            .json(&serde_json::json!({
+                "thread_id": "thread-remote-e2e",
+                "scope": "personal",
+                "title": "Remote E2E",
+                "model_id": "model-x",
+                "now_ms": 1_000,
+            }))
+            .send()
+            .unwrap();
+        assert!(created.status().is_success(), "create thread: {}", created.status());
+
+        // 2. Send via JSON, research mode.
+        let sent = bearer(
+            raw_client.post(format!(
+                "{base_url_clone}/v1/threads/thread-remote-e2e/send"
+            )),
+        )
+        .json(&serde_json::json!({
+            "content": "What is my dog called?",
+            "idempotency_key": "remote-e2e-key-1",
+            "mode": "research",
+            "now_ms": 2_000,
+        }))
+        .send()
+        .unwrap();
+        assert!(sent.status().is_success(), "thread send: {}", sent.status());
+        let sent: serde_json::Value = sent.json().unwrap();
+        assert_eq!(sent["task_status"], "queued");
+        assert_eq!(sent["mode"], "research");
+        let goal_id = sent["goal_id"].as_str().unwrap().to_string();
+        let task_id = sent["task_id"].as_str().unwrap().to_string();
+
+        // 3. Remote worker registers over HTTP before claiming (H-01).
+        let mut client =
+            RemoteControllerClient::new(&base_url_clone, TEST_TOKEN, Duration::from_secs(5))
+                .unwrap();
+        client
+            .register_worker(
+                WorkerRegistration {
+                    worker_id: "workstation-http-thread-worker".into(),
+                    protocol_version: ACTIVE_PROTOCOL_VERSION,
+                    capabilities: vec![
+                        "classify_note".into(),
+                        "inference.local_http".into(),
+                        "inference.system2".into(),
+                    ],
+                    model_ready: true,
+                    suspended_reason: None,
+                    free_storage_bytes: 1024 * 1024 * 1024,
+                    sampled_at_ms: 100_000,
+                    heartbeat_ttl_ms: 86_400_000,
+                },
+                100_000,
+            )
+            .unwrap();
+
+        // 4. Remote worker claims the thread_message task over HTTP, fetches
+        // context, generates the reply, and completes over HTTP.
+        let backend = LabeledFixtureClassifierBackend::with_scripted_chat_responses([
+            "Your dog is Biscuit.",
+        ]);
+        let worker = WorkerRuntime::new(
+            WorkerConfig::new("workstation-http-thread-worker", worker_sandbox_clone),
+            &backend,
+        );
+        let done = worker
+            .process_next_task(&mut client, 100_100)
+            .unwrap()
+            .unwrap();
+        assert_eq!(done.task_id, task_id);
+        assert_eq!(done.task_status, TaskStatus::Completed);
+        assert_eq!(done.goal_status, "completed");
+        assert_eq!(done.category.as_deref(), Some("thread_reply"));
+        (goal_id, task_id)
+    })
+    .join()
+    .unwrap();
+
+    // Shut down HTTP controller and reopen SQLite DB directly to confirm durable persistence
+    let _ = shutdown_tx.send(());
+    drop(rt);
+
+    let reopened = ControllerService::open(
+        &controller_db,
+        PolicyConfig::strict_local_slice(worker_sandbox, true),
+    )
+    .unwrap();
+    let summary = reopened.query_goal(&goal_id).unwrap();
+    assert_eq!(summary.task_status, TaskStatus::Completed);
+    assert!(summary
+        .result_artifact_ref
+        .as_deref()
+        .unwrap()
+        .starts_with("thread:thread-remote-e2e:"));
+    let messages = reopened
+        .store()
+        .get_thread_messages("thread-remote-e2e")
+        .unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].role, "owner");
+    assert_eq!(messages[1].role, "assistant");
+    assert!(messages[1].content.starts_with("Your dog is Biscuit."));
+    assert!(messages[1].content.contains("[local memory] mem-dog-1"));
+    let _ = task_id;
+}

@@ -1989,7 +1989,7 @@ async fn handle_v1_thread_send(
             let n = THREAD_SEND_AUTO_KEY_COUNTER.fetch_add(1, Ordering::Relaxed);
             format!("auto-{id}-{nanos}-{n}")
         });
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let outcome = ctl
         .submit_thread_message_task(&id, &body.content, &idempotency_key, mode.as_str(), now_ms)
         .map_err(map_error_response)?;
