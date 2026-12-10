@@ -35,11 +35,12 @@ const CORE: [(&str, &str, &str); 5] = [
     ("/dashboard/workspace", "Assistant", "assistant"),
     ("/dashboard?view=inbox", "Inbox", "inbox"),
     ("/dashboard?view=today", "Today", "today"),
-    ("/dashboard?view=review", "Review", "review"),
+    ("/dashboard/tasks", "Tasks", "review"),
     ("/dashboard/memory", "Memory", "memory"),
 ];
-const WORKSPACE: [(&str, &str, &str); 6] = [
+const WORKSPACE: [(&str, &str, &str); 7] = [
     ("/dashboard/search", "Search", "search"),
+    ("/dashboard?view=review", "Needs review", "review"),
     ("/dashboard/projects", "Projects", "folder"),
     ("/dashboard/workflows", "Routines", "folder"),
     ("/dashboard/workspace?view=artifacts", "Artifacts", "folder"),
@@ -98,7 +99,7 @@ pub(crate) fn page_head(title: &str, active: &str, heading: &str, announcement: 
         <main id=\"main-content\" class=\"page-content\" tabindex=\"-1\"><div class=\"page-title\">\
         <span class=\"eyebrow\">Workspace</span><h1>{}</h1></div>", sign_out(), html_escape(heading));
     if let Some(msg) = announcement {
-        let _ = write!(html, "<p class=\"notice\" role=\"status\" aria-live=\"polite\">{}</p>", html_escape(msg));
+        let _ = write!(html, "<p class=\"notice\" role=\"status\" aria-live=\"polite\" tabindex=\"-1\" autofocus>{}</p>", html_escape(msg));
     }
     html
 }

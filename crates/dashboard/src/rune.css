@@ -128,3 +128,10 @@ pre.mono,.artifact-preview{padding:.65rem;background:var(--surface);border:1px s
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
 
 .artifact-details{width:100%;min-width:0}
+
+.assistant-intro{max-width:38rem;padding:clamp(.55rem,2vw,1.35rem) 0 .2rem}
+.assistant-intro h2{font-size:clamp(1.35rem,2.6vw,1.9rem);margin:.38rem 0 .7rem}
+.assistant-start .composer{margin-top:.35rem;max-width:47rem}
+.secondary-setup{margin-top:.7rem;max-width:32rem}
+.secondary-setup .create-thread{padding:.45rem .55rem}
+.assistant-pane:has(.assistant-start){min-height:29rem}

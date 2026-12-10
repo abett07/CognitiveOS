@@ -73,9 +73,21 @@ pub fn render_workspace_html(
     threads: &[ConversationThreadView],
     selected_thread_id: Option<&str>,
     messages: &[ConversationMessageView],
+    artifacts: &[WorkspaceArtifactView],
+    announcement: Option<&str>,
+    chat_inference: Option<&str>,
+) -> String {
+    render_workspace_html_with_start(threads, selected_thread_id, messages, artifacts, announcement, chat_inference, "")
+}
+
+pub fn render_workspace_html_with_start(
+    threads: &[ConversationThreadView],
+    selected_thread_id: Option<&str>,
+    messages: &[ConversationMessageView],
     _artifacts: &[WorkspaceArtifactView],
     announcement: Option<&str>,
     chat_inference: Option<&str>,
+    start_token: &str,
 ) -> String {
     let path = "/dashboard/workspace";
     let mut html = page_head("Assistant · CognitiveOS", path, "Assistant", announcement);
@@ -129,19 +141,41 @@ pub fn render_workspace_html(
              <p class=\"meta\"><a href=\"/dashboard?view=inbox\">Capture in Inbox</a> without a model.</p></section>"
         ));
     } else {
-        html.push_str("<section aria-labelledby=\"threads-heading\"><div class=\"empty\"><span class=\"eyebrow\">Conversations</span>\
-         <h2 id=\"threads-heading\">What would you like to work on?</h2>\
-         <p>Start a conversation to ask a question. To save something without a model, add it to Inbox.</p>\
-         <a class=\"button-link\" href=\"/dashboard?view=inbox\">Open Inbox</a></div>");
+        let note = if chat_inference.is_some() {
+            "Ask a question. A new conversation will start when you send."
+        } else {
+            "No model is configured right now. You can still keep a private note or capture it in Inbox."
+        };
+        html.push_str(&format!(
+            "<section class=\"assistant-start\" aria-labelledby=\"threads-heading\">\
+             <div class=\"assistant-intro\"><span class=\"eyebrow\">New conversation</span>\
+             <h2 id=\"threads-heading\">What would you like to work on?</h2>\
+             <p id=\"assistant-start-help\" class=\"muted\">{note}</p></div>"
+        ));
+        if !start_token.is_empty() {
+            html.push_str(&format!(
+                "<form class=\"composer\" method=\"post\" action=\"/dashboard/assistant/start\" aria-label=\"Start with a message\">\
+                <input type=\"hidden\" name=\"request_token\" value=\"{}\">\
+                <label for=\"assistant-start\">{}</label>\
+                <textarea id=\"assistant-start\" name=\"content\" maxlength=\"12000\" aria-describedby=\"assistant-start-help\" placeholder=\"Write a message…\" required></textarea>\
+                <div class=\"composer-footer\"><a href=\"/dashboard?view=inbox\">Open Inbox</a>\
+                <button type=\"submit\" class=\"primary\">{}</button></div></form>",
+                html_escape(start_token),
+                if chat_inference.is_some() { "Message" } else { "Private note" },
+                if chat_inference.is_some() { "Send" } else { "Save note" },
+            ));
+        }
+        html.push_str("<details class=\"secondary-setup\"><summary>Name a conversation first</summary>");
         create_thread_form(&mut html);
-        html.push_str("</section>");
+        html.push_str("</details></section>");
     }
     html.push_str("</div><aside class=\"thread-side\" aria-label=\"Conversation history\"><h2>Conversations</h2>");
+    html.push_str("<p><a class=\"button-link\" href=\"/dashboard/assistant/new\">New conversation</a></p>");
     if threads.is_empty() {
         html.push_str("<p class=\"muted\">Your conversation history will appear here.</p>");
     } else {
         if selected.is_some() {
-            html.push_str("<details><summary>New conversation</summary>");
+            html.push_str("<details><summary>Name a conversation first</summary>");
             create_thread_form(&mut html);
             html.push_str("</details>");
         }

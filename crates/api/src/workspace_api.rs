@@ -17,7 +17,7 @@ use cognitive_contracts::ContractError;
 use cognitive_dashboard::{
     render_artifacts_html, render_connectors_html, render_evolution_html, render_intelligence_html, render_memory_html,
     render_models_html, render_observatory_html, render_projects_html, render_search_html,
-    render_workflow_graph_html, render_workflows_html, render_workspace_html, EvalRecordSummary,
+    render_tasks_html, render_workflow_graph_html, render_workflows_html, render_workspace_html_with_start, EvalRecordSummary,
     ModelLabEntry, SoakSampleSummary,
 };
 use cognitive_engineering::self_rewrite::FaultCluster;
@@ -170,6 +170,7 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
         &self,
         scope: Option<&str>,
     ) -> Result<Vec<WorkspaceArtifactView>, ContractError>;
+    fn recent_dashboard_goals(&self) -> Result<Vec<cognitive_contracts::GoalSummary>, ContractError>;
     fn read_downloadable_workbook(
         &self, artifact_id: &str, scope: &str, revision: i64, digest: &str,
     ) -> Result<Vec<u8>, ContractError>;
@@ -424,6 +425,10 @@ pub(crate) fn extended_dashboard_routes() -> Router<ApiServerState> {
         .route("/dashboard/memory/record", post(handle_dash_memory_record))
         .route("/dashboard/memory/forget", post(handle_dash_memory_forget))
         .route("/dashboard/workspace", get(handle_dash_workspace))
+        .route("/dashboard/assistant/new", get(handle_dash_assistant_new))
+        .route("/dashboard/assistant/start", post(handle_dash_assistant_start))
+        .route("/dashboard/tasks", get(handle_dash_tasks))
+        .route("/dashboard/tasks/workbook", post(handle_dash_queue_workbook))
         .route("/dashboard/threads", post(handle_dash_create_thread))
         .route("/dashboard/threads/new", post(handle_dash_new_conversation))
         .route("/dashboard/threads/message", post(handle_dash_thread_message))
@@ -978,6 +983,69 @@ async fn handle_dash_search(
     Ok(Html(render_search_html(query_str, &scope_str, &hits, None)))
 }
 
+#[derive(Deserialize, Default)]
+struct DashboardTasksQuery {
+    goal: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueueWorkbookForm {
+    request_token: String,
+    table: String,
+}
+
+fn browser_request_token() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    cognitive_contracts::sha256_hex(format!("{}:{}:{sequence}", std::process::id(), clock_or_system_ms(None)).as_bytes())[..32].into()
+}
+
+async fn handle_dash_tasks(
+    State(state): State<ApiServerState>,
+    Query(q): Query<DashboardTasksQuery>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    let goals = ctl.recent_dashboard_goals().map_err(map_error_response)?;
+    let selected = if let Some(id) = q.goal {
+        let goal = ctl.query_goal(&id).map_err(map_error_response)?;
+        if !matches!(goal.scope.as_str(), "personal" | "notes.local") {
+            return Err(map_error_response(ContractError::NotFound("task in the dashboard scopes".into())));
+        }
+        Some(goal)
+    } else {
+        None
+    };
+    Ok(Html(render_tasks_html(&goals, selected.as_ref(), &browser_request_token(), None)))
+}
+
+async fn handle_dash_queue_workbook(
+    State(state): State<ApiServerState>,
+    Form(form): Form<QueueWorkbookForm>,
+) -> Result<Response, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let table = form.table.trim();
+    if table.is_empty() || table.len() > 32_768 || form.request_token.len() != 32
+        || !form.request_token.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        let goals = ctl.recent_dashboard_goals().map_err(map_error_response)?;
+        let page = render_tasks_html(&goals, None, &browser_request_token(),
+            Some("Enter a CSV or Markdown table up to 32 KB, then submit again."));
+        return Ok((StatusCode::UNPROCESSABLE_ENTITY, Html(page)).into_response());
+    }
+    let goal = ctl.submit_goal_request(&cognitive_contracts::SubmitGoalRequest {
+        request_id: format!("rune-workbook-{}", form.request_token),
+        owner: "owner".into(),
+        scope: "notes.local".into(),
+        goal_kind: "classify_note".into(),
+        input_ref: "browser:rune-table".into(),
+        input_bytes: format!("asda:table_to_xlsx\n{table}\n").into_bytes(),
+        priority: 50,
+    }, clock_or_system_ms(None)).map_err(map_error_response)?;
+    Ok(axum::response::Redirect::to(&format!("/dashboard/tasks?goal={}", goal.goal_id)).into_response())
+}
+
 fn render_workspace_for(
     ctl: &dyn ExtendedWorkspaceHost,
     scope: Option<&str>,
@@ -994,13 +1062,14 @@ fn render_workspace_for(
         Some(tid) => ctl.get_thread_messages(tid).map_err(map_error_response)?,
         None => Vec::new(),
     };
-    Ok(Html(render_workspace_html(
+    Ok(Html(render_workspace_html_with_start(
         &threads,
         chosen_id,
         &messages,
         &[],
         announcement,
         chat_label.as_deref(),
+        &browser_request_token(),
     )))
 }
 
@@ -1025,6 +1094,55 @@ async fn handle_dash_workspace(
         None,
         chat_label_for(&state),
     )
+}
+
+async fn handle_dash_assistant_new(
+    State(state): State<ApiServerState>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    let threads = ctl.list_threads(None, false).map_err(map_error_response)?;
+    Ok(Html(render_workspace_html_with_start(&threads, None, &[], &[], None,
+        chat_label_for(&state).as_deref(), &browser_request_token())))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssistantStartForm {
+    content: String,
+    request_token: String,
+}
+
+async fn handle_dash_assistant_start(
+    State(state): State<ApiServerState>,
+    Form(form): Form<AssistantStartForm>,
+) -> Result<Response, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let content = form.content.trim();
+    if content.is_empty() || content.len() > 12_000 || form.request_token.len() != 32
+        || !form.request_token.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        let ctl = state.controller.lock().expect("controller mutex");
+        let threads = ctl.list_threads(None, false).map_err(map_error_response)?;
+        return Ok((StatusCode::UNPROCESSABLE_ENTITY, Html(render_workspace_html_with_start(
+            &threads, None, &[], &[], Some("Enter a message of up to 12 KB."),
+            chat_label_for(&state).as_deref(), &browser_request_token(),
+        ))).into_response());
+    }
+    let id = format!("assistant-{}", form.request_token);
+    {
+        let mut ctl = state.controller.lock().expect("controller mutex");
+        let threads = ctl.list_threads(Some("personal"), true).map_err(map_error_response)?;
+        if threads.iter().any(|thread| thread.thread_id == id) {
+            return Ok(axum::response::Redirect::to(&format!("/dashboard/workspace?thread_id={id}")).into_response());
+        }
+        let title: String = content.lines().next().unwrap_or_default().chars().take(72).collect();
+        let model = state.chat_inference_config().map(|cfg| cfg.model_id);
+        ctl.create_thread(&id, "personal", &title, model.as_deref().unwrap_or("unconfigured"), clock_or_system_ms(None))
+            .map_err(map_error_response)?;
+    }
+    // Reuse the same existing owner-message and real local-inference path.
+    handle_dash_thread_send(State(state), Form(DashThreadSendForm {
+        thread_id: id, content: content.to_owned(), now_ms: None,
+    })).await.map(IntoResponse::into_response)
 }
 
 #[derive(Deserialize)]

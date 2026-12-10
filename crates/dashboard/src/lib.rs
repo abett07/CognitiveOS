@@ -4,12 +4,14 @@
 //! Escapes all user/model/external text strictly to prevent XSS.
 
 mod shell;
+mod tasks;
+pub use tasks::render_tasks_html;
 pub mod views;
 pub use shell::render_sign_in_html;
 pub use views::{
     render_artifacts_html, render_connectors_html, render_evolution_html, render_intelligence_html, render_memory_html,
     render_models_html, render_observatory_html, render_projects_html, render_search_html,
-    render_workflows_html, render_workspace_html, EvalRecordSummary, ModelLabEntry,
+    render_workflows_html, render_workspace_html, render_workspace_html_with_start, EvalRecordSummary, ModelLabEntry,
     SoakSampleSummary,
 };
 

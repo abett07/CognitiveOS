@@ -169,11 +169,12 @@ async fn main() -> Result<()> {
             })
         );
         let state = ApiServerState::new(svc, token);
+        let no_chat_inference = std::env::var("COGOS_NO_LLM").is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
         let state = match &args.chat_inference_endpoint {
-            Some(endpoint) => state
+            Some(endpoint) if !no_chat_inference => state
                 .with_chat_inference(endpoint.clone(), args.chat_model_id.clone())
                 .context("invalid chat inference endpoint")?,
-            None => state,
+            _ => state,
         };
         let router = build_authenticated_router(state.clone());
         let serve = async { axum::serve(listener, router).await };
