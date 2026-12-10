@@ -140,6 +140,14 @@ enum Subcommands {
         #[arg(long)]
         reason: String,
     },
+    /// Cancel a task (RQ-29, Phase 1 slice A). Eligible non-terminal tasks move
+    /// to `cancelled` with a persisted record; terminal tasks are a safe no-op.
+    TaskCancel {
+        #[arg(long)]
+        task_id: String,
+        #[arg(long, default_value = "cancelled_by_owner")]
+        reason: String,
+    },
     /// Submit a note classification goal (§8.1).
     SubmitNote {
         #[arg(long)]
@@ -913,6 +921,15 @@ fn main() -> Result<()> {
             )?;
             let view = ctl.store().get_goal_plan(&goal_id)?;
             println!("{}", serde_json::to_string_pretty(&view)?);
+            return Ok(());
+        }
+        Subcommands::TaskCancel { task_id, reason } => {
+            let mut ctl = ControllerService::open(
+                &cli.database,
+                PolicyConfig::strict_local_slice(cli.sandbox_root, cli.allow_labeled_test_fake),
+            )?;
+            let outcome = ctl.cancel_task(&task_id, &reason, now_ms)?;
+            println!("{}", serde_json::to_string_pretty(&outcome)?);
             return Ok(());
         }
         Subcommands::WorkerRevoke { worker_id, reason } => {

@@ -4,6 +4,8 @@
 //! period review, and deduplicated webhook ingress).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::extract::{Form, Path as AxumPath, Query, State};
@@ -13,7 +15,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use cognitive_cognition::{WorkflowDefinition, WorkflowDryRunReport};
 use cognitive_contracts::ops::CaptureInboxRequest;
-use cognitive_contracts::ContractError;
+use cognitive_contracts::{ContractError, TaskStatus};
 use cognitive_dashboard::{
     render_connectors_html, render_evolution_html, render_intelligence_html, render_memory_html,
     render_models_html, render_observatory_html, render_projects_html, render_search_html,
@@ -136,6 +138,18 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
         &self,
         thread_id: &str,
     ) -> Result<Option<ThreadBranchView>, ContractError>;
+
+    /// Submits a thread owner message as a durable cognitive goal/task (Phase 1
+    /// slice A). Persists the message and creates the queued task in one
+    /// transaction; replays the original outcome for a seen idempotency key.
+    /// Never generates or fakes an assistant reply.
+    fn submit_thread_message_task(
+        &mut self,
+        thread_id: &str,
+        content: &str,
+        idempotency_key: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::workspace_ui::ThreadMessageTaskOutcome, ContractError>;
 
     /// Owner memory inspection/correction/deletion for the browser Memory page
     /// (DOT-QA-006, `UI-10`). These delegate to the same store operations the
@@ -485,6 +499,7 @@ pub(crate) fn extended_v1_routes() -> Router<ApiServerState> {
             "/v1/threads/{id}/branch",
             get(handle_v1_get_thread_branch).post(handle_v1_branch_thread),
         )
+        .route("/v1/threads/{id}/send", post(handle_v1_thread_send))
         .route(
             "/v1/artifacts",
             get(handle_v1_list_artifacts).post(handle_v1_save_artifact),
@@ -1900,6 +1915,83 @@ async fn handle_v1_append_thread_message(
     )
     .map(Json)
     .map_err(map_error_response)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ThreadSendWire {
+    pub content: String,
+    pub idempotency_key: Option<String>,
+    pub now_ms: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ThreadSendResponse {
+    pub message: ConversationMessageView,
+    pub goal_id: String,
+    pub task_id: String,
+    pub task_status: TaskStatus,
+    pub replayed: bool,
+    pub idempotency_key: String,
+    pub note: String,
+}
+
+/// Monotonic suffix so auto-generated idempotency keys are unique even for
+/// two sends inside the same nanosecond.
+static THREAD_SEND_AUTO_KEY_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// `POST /v1/threads/{id}/send` (Phase 1 slice A): persists the owner message
+/// and submits it as a durable cognitive goal/task via the executive bridge.
+/// Returns the task id + state; the task stays `queued` until a worker claims
+/// it, and this endpoint never returns a fabricated assistant reply. A
+/// client-supplied idempotency key (`Idempotency-Key` header wins over the
+/// `idempotency_key` body field) makes re-POSTs return the original persisted
+/// message + task without duplicating either.
+async fn handle_v1_thread_send(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+    Json(body): Json<ThreadSendWire>,
+) -> Result<Json<ThreadSendResponse>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(body.now_ms);
+    let idempotency_key = headers
+        .get("Idempotency-Key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| body.idempotency_key.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let n = THREAD_SEND_AUTO_KEY_COUNTER.fetch_add(1, Ordering::Relaxed);
+            format!("auto-{id}-{nanos}-{n}")
+        });
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let outcome = ctl
+        .submit_thread_message_task(&id, &body.content, &idempotency_key, now_ms)
+        .map_err(map_error_response)?;
+    let note = match outcome.task_status {
+        TaskStatus::Queued => {
+            "queued: no worker has claimed this task yet; no assistant reply has been generated"
+                .to_string()
+        }
+        other => format!(
+            "task is {}; no assistant reply is returned by this endpoint",
+            other.as_str()
+        ),
+    };
+    Ok(Json(ThreadSendResponse {
+        message: outcome.message,
+        goal_id: outcome.goal_id,
+        task_id: outcome.task_id,
+        task_status: outcome.task_status,
+        replayed: outcome.replayed,
+        idempotency_key,
+        note,
+    }))
 }
 
 async fn handle_v1_branch_thread(

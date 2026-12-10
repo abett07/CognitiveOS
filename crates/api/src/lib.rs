@@ -32,7 +32,7 @@ use cognitive_contracts::ops::{
 };
 use cognitive_contracts::{
     sha256_hex, ContractError, ControllerEndpoint, ControllerHost, GoalSummary, IssuedApproval,
-    LeasedTask, ProposedAction, SubmitGoalRequest, VerifiedEffectEvidence,
+    LeasedTask, ProposedAction, SubmitGoalRequest, TaskCancelOutcome, VerifiedEffectEvidence,
 };
 use cognitive_dashboard::{
     render_dashboard_html, render_mobile_companion_html, DashboardModel,
@@ -952,6 +952,7 @@ pub fn build_authenticated_router(state: ApiServerState) -> Router {
         .route("/v1/approvals/authorize", post(handle_authorize))
         .route("/v1/approvals/revalidate", post(handle_revalidate))
         .route("/v1/tasks/complete", post(handle_complete))
+        .route("/v1/tasks/{id}/cancel", post(handle_cancel_task))
         .route("/v1/tasks/fail", post(handle_fail))
         .route("/v1/tasks/acquisition", post(handle_acquisition))
         .route("/v1/tasks/ambiguous", post(handle_ambiguous))
@@ -1592,6 +1593,31 @@ async fn handle_complete(
         // H-03 / SEC-P2-11: the lease-expiry check uses controller time; the
         // worker-supplied clock is ignored.
         clock_or_system_ms(None),
+    )
+    .map(Json)
+    .map_err(map_error_response)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CancelTaskWire {
+    reason: Option<String>,
+    now_ms: Option<i64>,
+}
+
+/// `POST /v1/tasks/{id}/cancel` (Phase 1 slice A, RQ-29): owner-initiated task
+/// cancellation. Eligible non-terminal tasks move to `cancelled` with a
+/// persisted history row; cancelling an already-terminal task is a safe
+/// no-op (`already_terminal: true`, still 200); unknown tasks are 404.
+async fn handle_cancel_task(
+    State(state): State<ApiServerState>,
+    AxumPath(task_id): AxumPath<String>,
+    Json(body): Json<CancelTaskWire>,
+) -> Result<Json<TaskCancelOutcome>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    ctl.cancel_task(
+        &task_id,
+        body.reason.as_deref().unwrap_or("cancelled_by_owner"),
+        clock_or_system_ms(body.now_ms),
     )
     .map(Json)
     .map_err(map_error_response)
