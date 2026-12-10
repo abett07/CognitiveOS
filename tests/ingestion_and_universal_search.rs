@@ -114,3 +114,97 @@ fn universal_search_filters_scopes_before_ranking_across_memories_goals_and_inbo
     assert!(hits.iter().any(|h| h.entity_kind == "inbox"));
     assert!(!hits.iter().any(|h| h.snippet.contains("Confidential milestone interview")));
 }
+
+#[test]
+fn universal_search_finds_artifacts_and_thread_titles_in_exact_scope_only() {
+    // DOT-QA-009: artifacts (title + content) and thread titles are discoverable in
+    // universal search within their exact authorized scopes, and excluded elsewhere.
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let db_path = temp.path().join("search-009.db");
+    let mut store = DurableStore::open(&db_path).unwrap();
+    store
+        .save_workspace_artifact(
+            "art-009",
+            "personal",
+            "QuartzMarigoldCD8 notes",
+            "markdown",
+            "Body mentions QuartzMarigoldCD8 twice",
+            1_000,
+        )
+        .unwrap();
+    store
+        .save_workspace_artifact(
+            "art-other",
+            "work",
+            "QuartzMarigoldCD8 work copy",
+            "markdown",
+            "QuartzMarigoldCD8",
+            1_001,
+        )
+        .unwrap();
+    store
+        .create_thread(
+            "thr-009",
+            "personal",
+            "QuartzMarigoldCD8 planning thread",
+            "bonsai-2.5-27b",
+            1_002,
+        )
+        .unwrap();
+    store
+        .create_thread(
+            "thr-other",
+            "work",
+            "QuartzMarigoldCD8 work thread",
+            "bonsai-2.5-27b",
+            1_003,
+        )
+        .unwrap();
+
+    // Personal scope finds the personal artifact + thread, with exact scope attached.
+    let hits = store
+        .universal_search(&["personal"], "QuartzMarigoldCD8", 10)
+        .unwrap();
+    assert!(hits.iter().any(|h| h.entity_kind == "artifact"
+        && h.entity_id == "art-009"
+        && h.scope == "personal"
+        && h.snippet.contains("QuartzMarigoldCD8")));
+    assert!(hits.iter().any(|h| h.entity_kind == "thread"
+        && h.entity_id == "thr-009"
+        && h.scope == "personal"));
+    assert!(!hits
+        .iter()
+        .any(|h| h.entity_id == "art-other" || h.entity_id == "thr-other"));
+
+    // Unrelated scopes exclude both.
+    assert!(store
+        .universal_search(&["career"], "QuartzMarigoldCD8", 10)
+        .unwrap()
+        .is_empty());
+
+    // Correction: re-saving the artifact without the marker removes it from search.
+    store
+        .save_workspace_artifact("art-009", "personal", "Renamed notes", "markdown", "No marker here", 1_010)
+        .unwrap();
+    let hits = store
+        .universal_search(&["personal"], "QuartzMarigoldCD8", 10)
+        .unwrap();
+    assert!(!hits.iter().any(|h| h.entity_id == "art-009"));
+    assert!(hits.iter().any(|h| h.entity_id == "thr-009"));
+
+    // Deletion: deleting the thread removes it from search.
+    store.delete_thread("thr-009").unwrap();
+    assert!(store
+        .universal_search(&["personal"], "QuartzMarigoldCD8", 10)
+        .unwrap()
+        .is_empty());
+
+    // Restart: reopening the store keeps the work-scope records searchable.
+    drop(store);
+    let store = DurableStore::open(&db_path).unwrap();
+    let hits = store
+        .universal_search(&["work"], "QuartzMarigoldCD8", 10)
+        .unwrap();
+    assert!(hits.iter().any(|h| h.entity_id == "art-other"));
+    assert!(hits.iter().any(|h| h.entity_id == "thr-other"));
+}

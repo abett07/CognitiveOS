@@ -277,9 +277,16 @@ enum ObsidianCommand {
         scope: Option<String>,
     },
     /// Scan a local Obsidian vault for owner-edited Markdown notes and emit reviewable import proposals.
+    /// With --db, compares each note against current SQLite truth (base/current/external
+    /// revision comparison): unchanged exports yield zero proposals, concurrent edits are
+    /// flagged as conflicts, deleted records are never resurrected, cross-scope notes are rejected.
     Import {
         #[arg(long)]
         vault: PathBuf,
+        #[arg(long)]
+        db: Option<PathBuf>,
+        #[arg(long)]
+        scope: Option<String>,
     },
 }
 
@@ -399,6 +406,101 @@ enum AcquisitionCommand {
     Approve { gap_id: String, digest: String },
     Cancel { gap_id: String },
     RevokeTableSkill,
+    ResearchDigest { gap_id: String, contract: PathBuf },
+    AuthorizeResearch { gap_id: String, contract: PathBuf, digest: String },
+    RunResearch { gap_id: String },
+    ResearchStatus { gap_id: String },
+    DownloadWorkbook {
+        artifact_id: String,
+        #[arg(long, default_value = "notes.local")]
+        scope: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
+}
+
+fn read_research_grant(path: &std::path::Path) -> Result<cognitive_memory::acquisition_research::ResearchGrant> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?.take(8193).read_to_end(&mut bytes)?;
+    if bytes.len() > 8192 {
+        return Err(anyhow!("research contract exceeds 8 KiB"));
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+/// Builds the current-SQLite baseline for `cogctl obsidian import --db` (DOT-QA-011),
+/// mirroring the record set the Export arm writes: world-model observations, goals
+/// (revision = attempt_count), evolution candidates/promotions, the generated
+/// model-capability note, and the vault-status fallback note.
+fn build_obsidian_import_baseline(
+    store: &cognitive_memory::DurableStore,
+    scope: Option<&str>,
+) -> Result<std::collections::BTreeMap<String, cognitive_tools::obsidian_bridge::ObsidianImportBaseline>> {
+    use cognitive_tools::obsidian_bridge::ObsidianImportBaseline;
+    let mut base = std::collections::BTreeMap::new();
+    let mut insert = |id: String, sc: String, rev: u64| {
+        base.insert(id.clone(), ObsidianImportBaseline { record_id: id, scope: sc, revision: rev });
+    };
+    for obs in store.list_world_observations(scope, None, 200).unwrap_or_default() {
+        insert(obs.obs_id, obs.scope, 1);
+    }
+    let mut goal_scopes = std::collections::BTreeSet::new();
+    if let Some(sc) = scope {
+        goal_scopes.insert(sc.to_string());
+    } else {
+        for sc in ["personal", "notes.local", "inbox.personal", "research", "career", "work"] {
+            goal_scopes.insert(sc.to_string());
+        }
+        if let Ok(compartments) = store.list_compartments() {
+            for c in compartments {
+                goal_scopes.insert(c.scope);
+            }
+        }
+    }
+    let mut seen_goals = std::collections::BTreeSet::new();
+    for g_scope in goal_scopes {
+        if let Ok(review) = store.generate_period_review(&g_scope) {
+            for gid in review.completed_goal_ids.iter().chain(review.open_goal_ids.iter()) {
+                if !seen_goals.insert(gid.clone()) {
+                    continue;
+                }
+                if let Ok(summary) = store.get_goal_summary(gid) {
+                    insert(summary.goal_id, summary.scope, summary.attempt_count.max(1) as u64);
+                }
+            }
+        }
+    }
+    let mut candidate_scopes = std::collections::BTreeMap::new();
+    if let Ok(candidates) = store.list_evolution_candidates(scope) {
+        for cand in candidates {
+            candidate_scopes.insert(cand.candidate_id.clone(), cand.scope.clone());
+            insert(cand.candidate_id, cand.scope, cand.version.max(1) as u64);
+        }
+    }
+    if let Ok(promotions) = store.list_evolution_promotions() {
+        for promo in promotions {
+            let matched = candidate_scopes.get(&promo.candidate_id).cloned();
+            if let Some(sc) = scope {
+                if matched.as_deref() != Some(sc) {
+                    continue;
+                }
+            }
+            let promo_scope = matched.or_else(|| scope.map(str::to_string)).unwrap_or_else(|| "personal".into());
+            insert(promo.promotion_id, promo_scope, 1);
+        }
+    }
+    insert(
+        "model-capability-profiles".to_string(),
+        scope.map(str::to_string).unwrap_or_else(|| "personal".into()),
+        1,
+    );
+    insert(
+        "vault-status".to_string(),
+        scope.map(str::to_string).unwrap_or_else(|| "personal".into()),
+        1,
+    );
+    Ok(base)
 }
 
 fn verify_builtin_table_recipe() -> Result<serde_json::Value> {
@@ -438,6 +540,61 @@ fn main() -> Result<()> {
             }
             let mut store = cognitive_memory::DurableStore::open(&cli.database)?;
             let result = match command {
+                AcquisitionCommand::DownloadWorkbook { artifact_id, scope, out } => {
+                    use std::io::Write;
+                    let workbook = store.workspace_workbook(&artifact_id, &scope)?;
+                    let parent = out.parent().filter(|path| !path.as_os_str().is_empty())
+                        .unwrap_or_else(|| std::path::Path::new("."));
+                    let mut staging = tempfile::NamedTempFile::new_in(parent)?;
+                    staging.write_all(&workbook.bytes()?)?;
+                    staging.as_file().sync_all()?;
+                    staging.persist_noclobber(&out)?;
+                    std::fs::File::open(parent)?.sync_all()?;
+                    serde_json::json!({"artifact_id":artifact_id,"scope":scope,
+                        "mime_type":workbook.mime_type,"byte_len":workbook.byte_len,
+                        "sha256":workbook.sha256,"source_sha256":workbook.source_sha256,
+                        "skill_version":workbook.skill_version,"verifier":workbook.verifier,
+                        "verified_cells":workbook.verified_cells,"path":out})
+                }
+                AcquisitionCommand::ResearchDigest { gap_id, contract } => {
+                    let bound = store.bind_acquisition_research(&gap_id, read_research_grant(&contract)?)?;
+                    serde_json::json!({"digest":bound.digest()?,"contract":bound})
+                }
+                AcquisitionCommand::AuthorizeResearch { gap_id, contract, digest } => {
+                    let bound = store.bind_acquisition_research(&gap_id, read_research_grant(&contract)?)?;
+                    serde_json::to_value(store.authorize_acquisition_research(bound, &digest, now_ms)?)?
+                }
+                AcquisitionCommand::ResearchStatus { gap_id } => {
+                    serde_json::to_value(store.acquisition_research(&gap_id)?)?
+                }
+                AcquisitionCommand::RunResearch { gap_id } => {
+                    use cognitive_memory::acquisition_research::ResearchEvidence;
+                    let current = store.acquisition_research(&gap_id)?;
+                    if current.evidence.is_some() {
+                        println!("{}", serde_json::to_string_pretty(&current)?);
+                        return Ok(());
+                    }
+                    let (run, timeout) = store.claim_acquisition_research(&gap_id, now_ms)?;
+                    let grant = &run.contract.grant;
+                    let hosts = [grant.destination.clone()].into_iter().collect();
+                    let fetched = cognitive_tools::public_research::fetch_public_https_pinned(
+                        &grant.url, &hosts, grant.max_response_bytes, timeout,
+                    );
+                    let retrieved_at_ms = now_unix_ms();
+                    let evidence = fetched.as_ref().ok()
+                        .filter(|doc| sha256_hex(doc.body.as_bytes()) == doc.body_sha256
+                            && doc.body.contains(&grant.expected_passage))
+                        .map(|doc| ResearchEvidence {
+                            url: doc.url.clone(), revision_sha256: doc.body_sha256.clone(),
+                            byte_len: doc.bytes_read, retrieved_at_ms,
+                            supporting_passage: grant.expected_passage.clone(),
+                        });
+                    let settled = store.finish_acquisition_research(&gap_id, run.attempts, evidence, retrieved_at_ms)?;
+                    if let Err(error) = fetched {
+                        return Err(error.into());
+                    }
+                    serde_json::to_value(settled)?
+                }
                 AcquisitionCommand::List => serde_json::to_value(store.list_capability_gaps_durable(Some("notes.local"))?)?,
                 AcquisitionCommand::Prepare { gap_id } => {
                     let verification = verify_builtin_table_recipe()?;
@@ -1257,11 +1414,11 @@ fn main() -> Result<()> {
                                             ),
                                             scope: summary.scope.clone(),
                                             revision: summary.attempt_count.max(1) as u64,
-                                            created_at_ms: now_ms,
-                                            verified_at_ms: summary
-                                                .result_digest_sha256
-                                                .as_ref()
-                                                .map(|_| now_ms),
+                                            // Canonical: durable SQLite timestamps only. Stamping
+                                            // the export wall-clock here made every re-export
+                                            // rewrite the note and look like an owner edit.
+                                            created_at_ms: summary.created_at_ms,
+                                            verified_at_ms: None,
                                             evidence_state: "observed_fact".into(),
                                             validation_status: summary.goal_status.clone(),
                                             origin: "sqlite.goals".into(),
@@ -1467,8 +1624,8 @@ fn main() -> Result<()> {
                             title: "CognitiveOS SQLite-Authoritative Vault Status".into(),
                             scope: fallback_scope,
                             revision: 1,
-                            created_at_ms: now_ms,
-                            verified_at_ms: Some(now_ms),
+                            created_at_ms: 0,
+                            verified_at_ms: None,
                             evidence_state: "observed_fact".into(),
                             validation_status: "verified".into(),
                             origin: "sqlite.vault_bridge".into(),
@@ -1503,14 +1660,32 @@ fn main() -> Result<()> {
                         }))?
                     );
                 }
-                ObsidianCommand::Import { vault } => {
+                ObsidianCommand::Import { vault, db, scope } => {
+                    // Baseline-aware scan when --db is given: current SQLite truth per record.
+                    let (baseline, allowed_scopes) = match &db {
+                        Some(db_path) => {
+                            let store = cognitive_memory::DurableStore::open(db_path)?;
+                            let base = build_obsidian_import_baseline(&store, scope.as_deref())?;
+                            let allowed = scope.clone().map(|sc| {
+                                let mut set = std::collections::BTreeSet::new();
+                                set.insert(sc);
+                                set
+                            });
+                            (Some(base), allowed)
+                        }
+                        None => (None, None),
+                    };
                     let mut proposals = Vec::new();
+                    let mut rejected = Vec::new();
                     for folder in cognitive_tools::obsidian_bridge::DEFAULT_VAULT_DIRS {
-                        let mut folder_proposals =
-                            cognitive_tools::obsidian_bridge::scan_obsidian_import_proposals(
-                                &vault, folder,
+                        let mut folder_report =
+                            cognitive_tools::obsidian_bridge::scan_obsidian_import_proposals_with_baseline(
+                                &vault,
+                                folder,
+                                baseline.as_ref(),
+                                allowed_scopes.as_ref(),
                             )?;
-                        for prop in &mut folder_proposals {
+                        for prop in &mut folder_report.proposals {
                             if !prop.untrusted_instruction_detected {
                                 if let Ok(raw) = std::fs::read_to_string(&prop.file_path) {
                                     let lower = raw.to_ascii_lowercase();
@@ -1525,12 +1700,14 @@ fn main() -> Result<()> {
                                 }
                             }
                         }
-                        proposals.extend(folder_proposals);
+                        proposals.extend(folder_report.proposals);
+                        rejected.extend(folder_report.rejected);
                     }
                     let untrusted_instruction_count = proposals
                         .iter()
                         .filter(|p| p.untrusted_instruction_detected)
                         .count();
+                    let conflict_count = proposals.iter().filter(|p| p.conflict_with_sqlite).count();
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&serde_json::json!({
@@ -1538,7 +1715,11 @@ fn main() -> Result<()> {
                             "sqlite_authoritative": true,
                             "auto_applied": false,
                             "untrusted_instruction_count": untrusted_instruction_count,
+                            "conflict_count": conflict_count,
+                            "proposal_count": proposals.len(),
+                            "rejected_count": rejected.len(),
                             "proposals": proposals,
+                            "rejected": rejected,
                         }))?
                     );
                 }

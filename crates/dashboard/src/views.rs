@@ -18,6 +18,8 @@ use cognitive_memory::research_and_projects::{
     CitedResearchReport, PeriodReviewSummary, ProjectBoardView, ResearchSourceSummary,
 };
 use cognitive_memory::sync_assistant::NotificationView;
+use cognitive_memory::world::WorldAnswer;
+use cognitive_memory::RetrievedMemory;
 use cognitive_memory::workspace_ui::{
     ConversationMessageView, ConversationThreadView, WorkspaceArtifactView,
 };
@@ -69,6 +71,7 @@ pub(crate) fn render_nav(active_path: &str) -> String {
         ("/dashboard/evolution", "Evolution"),
         ("/dashboard/mobile", "Mobile"),
         ("/dashboard/search", "Search"),
+        ("/dashboard/memory", "Memory"),
         ("/dashboard/workspace", "Threads & Artifacts"),
         ("/dashboard/connectors", "Connectors & Compartments"),
         ("/dashboard/workflows", "Workflows & Graphs"),
@@ -131,7 +134,7 @@ pub fn render_search_html(
         "Universal Scoped Search",
         announcement,
     );
-    html.push_str("<section aria-labelledby=\"search-heading\">\n<h2 id=\"search-heading\">Search Memory, Goals &amp; Inbox</h2>\n");
+    html.push_str("<section aria-labelledby=\"search-heading\">\n<h2 id=\"search-heading\">Search Memory, Goals, Inbox, Artifacts &amp; Threads</h2>\n");
     html.push_str(&format!(
         "<form class=\"stack\" method=\"get\" action=\"/dashboard/search\" aria-label=\"Universal search form\">\
          <input type=\"text\" name=\"q\" value=\"{q}\" placeholder=\"Search keyword...\" aria-label=\"Search query\" required>\
@@ -166,6 +169,10 @@ pub fn render_workspace_html(
     messages: &[ConversationMessageView],
     artifacts: &[WorkspaceArtifactView],
     announcement: Option<&str>,
+    // Label of the explicitly configured isolated chat inference backend
+    // (e.g. `llama_http:ternary-bonsai-2-4b-ptq1_0`), or `None` when inference
+    // is disabled and no model reply can be generated (DOT-QA-005).
+    chat_inference: Option<&str>,
 ) -> String {
     let mut html = page_head(
         "CognitiveOS v3 — Threads & Artifacts",
@@ -214,20 +221,50 @@ pub fn render_workspace_html(
              <button type=\"submit\">Append Message</button></form>\n",
             tid = html_escape(tid),
         ));
-        html.push_str("<table aria-label=\"Thread messages\"><thead><tr><th>Role</th><th>Content</th><th>Model</th></tr></thead><tbody>\n");
+        // DOT-QA-005: a real Send action. It appends the owner message and asks the
+        // explicitly configured isolated inference backend for a reply; when no
+        // backend is configured it saves the message and says so honestly instead
+        // of fabricating a reply.
+        html.push_str(&format!(
+            "<form class=\"stack\" method=\"post\" action=\"/dashboard/threads/send\" aria-label=\"Send message and generate model reply\">\
+             <input type=\"hidden\" name=\"thread_id\" value=\"{tid}\">\
+             <input type=\"text\" name=\"content\" placeholder=\"Message the model...\" aria-label=\"Message to send to the model\" required>\
+             <button type=\"submit\">Send &amp; Generate Reply</button></form>\n",
+            tid = html_escape(tid),
+        ));
+        match chat_inference {
+            Some(label) => html.push_str(&format!(
+                "<p class=\"muted\">Model replies come from isolated loopback inference ({}) and are stored with that model as provenance.</p>\n",
+                html_escape(label)
+            )),
+            None => html.push_str(
+                "<p class=\"pill-warn\">Model reply unavailable: no isolated inference endpoint is configured for this controller. Send saves your message only; no reply is fabricated.</p>\n",
+            ),
+        }
+        html.push_str("<table aria-label=\"Thread messages\"><thead><tr><th>Role</th><th>Content</th><th>Model</th><th>Action</th></tr></thead><tbody>\n");
         if messages.is_empty() {
-            html.push_str("<tr><td colspan=\"3\">No messages in thread.</td></tr>\n");
+            html.push_str("<tr><td colspan=\"4\">No messages in thread.</td></tr>\n");
         } else {
             for m in messages {
+                let branch_form = format!(
+                    "<form class=\"inline\" method=\"post\" action=\"/dashboard/threads/branch\" aria-label=\"Branch thread from this message\">\
+                     <input type=\"hidden\" name=\"thread_id\" value=\"{tid}\">\
+                     <input type=\"hidden\" name=\"message_id\" value=\"{mid}\">\
+                     <button type=\"submit\">Branch</button></form>",
+                    tid = html_escape(tid),
+                    mid = html_escape(&m.message_id),
+                );
                 html.push_str(&format!(
-                    "<tr><td>{r}</td><td>{c}</td><td>{mo}</td></tr>\n",
+                    "<tr><td>{r}</td><td>{c}</td><td>{mo}</td><td>{act}</td></tr>\n",
                     r = html_escape(&m.role),
                     c = html_escape(&m.content),
                     mo = html_escape(m.model_id.as_deref().unwrap_or("-")),
+                    act = branch_form,
                 ));
             }
         }
         html.push_str("</tbody></table>\n");
+        html.push_str("<p class=\"muted\">Assistant messages with a model ID are model-generated replies (provenance: that model). Rows with “-” were appended manually.</p>\n");
     }
     html.push_str("</section>\n");
 
@@ -1023,15 +1060,30 @@ pub fn render_evolution_html(
     html.push_str("</tbody></table>\n</section>\n");
 
     html.push_str("<section aria-labelledby=\"evo-dreams\">\n<h2 id=\"evo-dreams\">Dream Journal</h2>\n");
-    html.push_str(
+    // DOT-QA-004: while experiments (or the whole system) are paused, dream actions
+    // are disabled in place with the policy reason, so a click can never navigate
+    // away to a raw JSON denial — and no dream run starts while paused.
+    let dreams_disabled = status.evolution_paused || status.global_pause_active;
+    let disabled_attr = if dreams_disabled {
+        " disabled aria-disabled=\"true\""
+    } else {
+        ""
+    };
+    if status.global_pause_active {
+        html.push_str("<p class=\"pill-err\">Dream runs disabled: global pause is active. No dream runs while paused.</p>\n");
+    } else if status.evolution_paused {
+        html.push_str("<p class=\"pill-warn\">Dream runs disabled: experiments are paused. Enable opt-in experiments to run dreams. No dream runs while paused.</p>\n");
+    }
+    html.push_str(&format!(
         "<form class=\"stack\" method=\"post\" action=\"/dashboard/evolution/dreams/consolidate\" aria-label=\"Run consolidation dream\">\
          <input type=\"text\" name=\"scope\" value=\"personal\" aria-label=\"Consolidation scope\" required>\
-         <button type=\"submit\">Run Consolidation (DRM-03)</button></form>\n\
+         <button type=\"submit\"{dis}>Run Consolidation (DRM-03)</button></form>\n\
          <form class=\"stack\" method=\"post\" action=\"/dashboard/evolution/dreams/compact\" aria-label=\"Run forgetting compaction dream\">\
          <input type=\"text\" name=\"scope\" value=\"personal\" aria-label=\"Compaction scope\" required>\
          <input type=\"number\" name=\"max_age_ms\" value=\"604800000\" aria-label=\"Max age ms\" required>\
-         <button type=\"submit\">Run Compaction (DRM-11)</button></form>\n",
-    );
+         <button type=\"submit\"{dis}>Run Compaction (DRM-11)</button></form>\n",
+        dis = disabled_attr,
+    ));
     html.push_str("<table aria-label=\"Dream runs\"><thead><tr><th>Run ID</th><th>Kind</th><th>Scope</th><th>Status</th><th>Tokens</th><th>Summary</th></tr></thead><tbody>\n");
     if dreams.is_empty() {
         html.push_str("<tr><td colspan=\"6\">No dream cycles executed yet.</td></tr>\n");
@@ -1253,6 +1305,140 @@ pub fn render_evolution_html(
     html.push_str("</div>\n");
     html.push_str("<p class=\"muted\">Autonomous capability-gap detection checks active skills, builtin tools, classical models, GOAP actions, and symbolic predicates before allowing bounded allowlisted HTTP/API research. Missing permissions are classified as <code>authorization</code> gaps and denied from research; quarantined candidates never execute automatically and require independent verification plus exact SHA-256 digest authorization before activation.</p>\n");
     html.push_str("</section>\n");
+
+    html.push_str(page_tail());
+    html
+}
+/// Owner-facing memory inspection, correction and deletion (`UI-10`, DOT-QA-006).
+/// Shows every source record behind a lookup with provenance, flags conflicting
+/// statements instead of silently picking one, and offers a reviewable correction
+/// (new fact superseding a chosen source) and deletion (tombstone-tracked).
+pub fn render_memory_html(
+    scope: &str,
+    subject: &str,
+    relation: &str,
+    answer: Option<&WorldAnswer>,
+    search_query: &str,
+    search_scope: &str,
+    search_results: &[RetrievedMemory],
+    announcement: Option<&str>,
+) -> String {
+    let mut html = page_head(
+        "CognitiveOS v3 — Memory Inspection & Correction",
+        "/dashboard/memory",
+        "Memory Inspection & Correction",
+        announcement,
+    );
+
+    html.push_str("<section aria-labelledby=\"memory-lookup\">\n<h2 id=\"memory-lookup\">Inspect a Fact (with Provenance)</h2>\n");
+    html.push_str(&format!(
+        "<form class=\"stack\" method=\"get\" action=\"/dashboard/memory\" aria-label=\"Look up a memory fact\">\
+         <input type=\"text\" name=\"scope\" value=\"{sc}\" aria-label=\"Scope\" required>\
+         <input type=\"text\" name=\"subject\" value=\"{su}\" placeholder=\"subject\" aria-label=\"Subject\" required>\
+         <input type=\"text\" name=\"relation\" value=\"{re}\" placeholder=\"relation\" aria-label=\"Relation\" required>\
+         <button type=\"submit\">Look Up</button></form>\n",
+        sc = html_escape(scope),
+        su = html_escape(subject),
+        re = html_escape(relation),
+    ));
+    if let Some(ans) = answer {
+        if ans.claims.len() > 1 {
+            html.push_str(&format!(
+                "<p class=\"pill-warn\" role=\"alert\">Conflicting sources: {} distinct statements for {} / {} in scope {}. Consolidation abstains — no single answer. Correct one source below to resolve it.</p>\n",
+                ans.claims.len(),
+                html_escape(subject),
+                html_escape(relation),
+                html_escape(scope),
+            ));
+        } else if let Some(resolved) = &ans.answer {
+            html.push_str(&format!(
+                "<p><span class=\"pill-ok\">Agreed answer</span> {}</p>\n",
+                html_escape(resolved)
+            ));
+        } else if ans.claims.is_empty() {
+            html.push_str("<p class=\"muted\">No current source records for this subject / relation in this scope.</p>\n");
+        }
+        if ans.truncated {
+            html.push_str("<p class=\"pill-warn\">Source list truncated at 64 records.</p>\n");
+        }
+        html.push_str("<table aria-label=\"Source records\"><thead><tr><th>Statement</th><th>Record ID</th><th>Source Ref</th><th>Source Kind</th><th>Correct This Source</th></tr></thead><tbody>\n");
+        if ans.claims.is_empty() {
+            html.push_str("<tr><td colspan=\"5\">No source records.</td></tr>\n");
+        } else {
+            for (statement, evidences) in &ans.claims {
+                for ev in evidences {
+                    html.push_str(&format!(
+                        "<tr><td>{st}</td><td><code>{rid}</code></td><td>{sr}</td><td>{sk}</td>\
+                         <td><form class=\"inline\" method=\"post\" action=\"/dashboard/memory/record\" aria-label=\"Correct source {rid}\">\
+                         <input type=\"hidden\" name=\"scope\" value=\"{sc}\">\
+                         <input type=\"hidden\" name=\"subject\" value=\"{su}\">\
+                         <input type=\"hidden\" name=\"relation\" value=\"{re}\">\
+                         <input type=\"hidden\" name=\"replaces\" value=\"{rid}\">\
+                         <input type=\"text\" name=\"statement\" placeholder=\"Corrected statement...\" aria-label=\"Corrected statement for {rid}\" required>\
+                         <input type=\"text\" name=\"source_ref\" placeholder=\"Correction source ref\" aria-label=\"Correction source reference for {rid}\" required>\
+                         <button type=\"submit\">Correct</button></form></td></tr>\n",
+                        st = html_escape(statement),
+                        rid = html_escape(&ev.record_id),
+                        sr = html_escape(&ev.source_ref),
+                        sk = html_escape(&ev.source_kind),
+                        sc = html_escape(scope),
+                        su = html_escape(subject),
+                        re = html_escape(relation),
+                    ));
+                }
+            }
+        }
+        html.push_str("</tbody></table>\n");
+    }
+    html.push_str("</section>\n");
+
+    html.push_str("<section aria-labelledby=\"memory-record\">\n<h2 id=\"memory-record\">Record a New Fact</h2>\n");
+    html.push_str(
+        "<form class=\"stack\" method=\"post\" action=\"/dashboard/memory/record\" aria-label=\"Record a new owner fact\">\
+         <input type=\"text\" name=\"scope\" value=\"personal\" aria-label=\"Scope\" required>\
+         <input type=\"text\" name=\"subject\" placeholder=\"subject\" aria-label=\"Subject\" required>\
+         <input type=\"text\" name=\"relation\" placeholder=\"relation\" aria-label=\"Relation\" required>\
+         <input type=\"text\" name=\"statement\" placeholder=\"Statement...\" aria-label=\"Statement\" required>\
+         <input type=\"text\" name=\"source_ref\" placeholder=\"Source ref\" aria-label=\"Source reference\" required>\
+         <button type=\"submit\">Record Fact</button></form>\n",
+    );
+    html.push_str("<p class=\"muted\">Corrections keep the subject, relation and scope of the superseded source and preserve audit history; the old record is superseded, not silently rewritten.</p>\n</section>\n");
+
+    html.push_str("<section aria-labelledby=\"memory-forget\">\n<h2 id=\"memory-forget\">Delete a Fact (Tombstone-Tracked)</h2>\n");
+    html.push_str(
+        "<form class=\"stack\" method=\"post\" action=\"/dashboard/memory/forget\" aria-label=\"Forget a memory record\">\
+         <input type=\"text\" name=\"record_id\" placeholder=\"fact-<id>\" aria-label=\"Record ID to forget\" required>\
+         <button type=\"submit\">Forget Record</button></form>\n",
+    );
+    html.push_str("<p class=\"muted\">Deletion removes the record, its search entries and tracked derivatives, and records a tombstone so restored backups purge it before retrieval. Historical limitations are not hidden: the tombstone itself remains inspectable.</p>\n</section>\n");
+
+    html.push_str("<section aria-labelledby=\"memory-search\">\n<h2 id=\"memory-search\">Search Memory Records</h2>\n");
+    html.push_str(&format!(
+        "<form class=\"stack\" method=\"get\" action=\"/dashboard/memory\" aria-label=\"Search memory records\">\
+         <input type=\"text\" name=\"q\" value=\"{q}\" placeholder=\"Search keyword...\" aria-label=\"Memory search query\">\
+         <input type=\"text\" name=\"search_scope\" value=\"{ss}\" aria-label=\"Search scope (comma-separated)\">\
+         <button type=\"submit\">Search</button></form>\n",
+        q = html_escape(search_query),
+        ss = html_escape(search_scope),
+    ));
+    html.push_str("<table aria-label=\"Memory search results\"><thead><tr><th>Record ID</th><th>Statement</th><th>Source Kind</th><th>Source Ref</th><th>Sensitivity</th></tr></thead><tbody>\n");
+    if search_query.trim().is_empty() {
+        html.push_str("<tr><td colspan=\"5\">Enter a keyword to search memory records.</td></tr>\n");
+    } else if search_results.is_empty() {
+        html.push_str("<tr><td colspan=\"5\">No matching memory records found.</td></tr>\n");
+    } else {
+        for hit in search_results {
+            html.push_str(&format!(
+                "<tr><td><code>{id}</code></td><td>{st}</td><td>{sk}</td><td>{sr}</td><td>{se}</td></tr>\n",
+                id = html_escape(&hit.record_id),
+                st = html_escape(&hit.statement),
+                sk = html_escape(&hit.source_kind),
+                sr = html_escape(&hit.source_ref),
+                se = html_escape(&hit.sensitivity),
+            ));
+        }
+    }
+    html.push_str("</tbody></table>\n</section>\n");
 
     html.push_str(page_tail());
     html

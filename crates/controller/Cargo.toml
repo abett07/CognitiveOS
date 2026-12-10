@@ -20,6 +20,7 @@ cognitive-api.workspace = true
 cognitive-contracts.workspace = true
 cognitive-memory.workspace = true
 cognitive-policy.workspace = true
+cognitive-tools.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true

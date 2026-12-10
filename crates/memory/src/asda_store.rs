@@ -338,6 +338,14 @@ impl DurableStore {
                     }
                 }
                 TableAcquisitionDecision::Approve(expected) => {
+                    let research_pending: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM outbox_events WHERE event_id=?1
+                          AND origin_transition='acquisition_research' AND delivery_status<>'delivered')",
+                        [format!("research:{gap_id}")], |row| row.get(0),
+                    ).map_err(storage)?;
+                    if research_pending {
+                        return Err(ContractError::PolicyDenied { reason: "authorized research evidence is incomplete".into() });
+                    }
                     if expected != digest {
                         return Err(ContractError::PolicyDenied { reason: "recipe digest mismatch".into() });
                     }

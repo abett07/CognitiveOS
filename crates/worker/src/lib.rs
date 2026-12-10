@@ -765,7 +765,7 @@ impl<'a> WorkerRuntime<'a> {
             WriteClassificationArtifactTool::canonical_target_path(&canonical_root, &lease.task_id);
 
         let effective_backend_id = if let Some(ref ap) = self.active_prompt {
-            if classified.backend_id.contains("prompt:") {
+            if classified.backend_id.contains("prompt:") || classified.backend_id.starts_with("asda_skill:") {
                 classified.backend_id
             } else {
                 format!("{}|{}", classified.backend_id, ap.trace_tag())

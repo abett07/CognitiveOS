@@ -139,11 +139,22 @@ pub fn validate_bind_security(
 pub trait FullControllerHost: ControllerHost + CareerHost + ExtendedWorkspaceHost {}
 impl<T: ControllerHost + CareerHost + ExtendedWorkspaceHost> FullControllerHost for T {}
 
+/// Explicitly configured isolated chat inference for browser thread replies
+/// (DOT-QA-005). `None` means inference is disabled: Send saves the owner
+/// message and reports honestly that no model reply is available. The endpoint
+/// must be loopback-only (validated by `LocalHttpLlamaBackend::new_loopback`).
+#[derive(Debug, Clone)]
+pub struct ChatInferenceConfig {
+    pub endpoint: String,
+    pub model_id: String,
+}
+
 #[derive(Clone)]
 pub struct ApiServerState {
     pub controller: Arc<Mutex<Box<dyn FullControllerHost>>>,
     expected_token: Arc<std::sync::RwLock<Vec<u8>>>,
     sessions: Arc<Mutex<OwnerSessionStore>>,
+    chat_inference: Option<ChatInferenceConfig>,
 }
 
 impl ApiServerState {
@@ -152,7 +163,27 @@ impl ApiServerState {
             controller: Arc::new(Mutex::new(Box::new(controller))),
             expected_token: Arc::new(std::sync::RwLock::new(bearer_token.into_bytes())),
             sessions: Arc::new(Mutex::new(OwnerSessionStore::default())),
+            chat_inference: None,
         }
+    }
+
+    /// Binds an explicit loopback-only chat inference endpoint for browser thread
+    /// replies. Returns an error (and leaves inference disabled) for any
+    /// non-loopback endpoint. Validates the URL only; the blocking client is
+    /// built per Send request inside `spawn_blocking`, never here (building a
+    /// `reqwest::blocking` client inside the async runtime panics on drop).
+    pub fn with_chat_inference(
+        mut self,
+        endpoint: String,
+        model_id: String,
+    ) -> Result<Self, ContractError> {
+        cognitive_inference::validate_loopback_http_url(&endpoint)?;
+        self.chat_inference = Some(ChatInferenceConfig { endpoint, model_id });
+        Ok(self)
+    }
+
+    pub fn chat_inference_config(&self) -> Option<ChatInferenceConfig> {
+        self.chat_inference.clone()
     }
 
     /// Atomically rotates the active bearer credential (`SEC-03`) and revokes all active
@@ -709,6 +740,23 @@ struct DashboardInboxForm {
     tz: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct DashboardConfirmForm {
+    inbox_id: String,
+    title: String,
+    due_local_date: Option<String>,
+    tz: Option<String>,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashboardCompleteForm {
+    commitment_id: String,
+    outcome_note: Option<String>,
+    tz: Option<String>,
+    now_ms: Option<i64>,
+}
+
 fn clock_or_system_ms(opt: Option<i64>) -> i64 {
     opt.unwrap_or_else(|| {
         SystemTime::now()
@@ -726,6 +774,8 @@ pub fn build_authenticated_router(state: ApiServerState) -> Router {
         .route("/dashboard/career/mock/decide", post(handle_dashboard_mock_decide))
         .route("/dashboard/career/followup", post(handle_dashboard_followup))
         .route("/dashboard/inbox/capture", post(handle_dashboard_inbox_capture))
+        .route("/dashboard/inbox/confirm", post(handle_dashboard_inbox_confirm))
+        .route("/dashboard/commitments/complete", post(handle_dashboard_commitment_complete))
         .merge(workspace_api::extended_dashboard_routes())
         .route_layer(middleware::from_fn(dashboard_security_middleware));
 
@@ -997,6 +1047,80 @@ async fn handle_dashboard_inbox_capture(
         .map_err(map_error_response)?;
     let msg = format!("Captured Inbox item {}", item.inbox_id);
     let focus_id = format!("inbox-row-{}", item.inbox_id);
+    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, Some(&msg), Some(&focus_id))
+}
+
+/// DOT-QA-003: browser confirmation of an open Inbox capture. The confirm
+/// request id is derived deterministically from the inbox id, so repeated
+/// clicks are idempotent server-side (one linked record, one commitment).
+/// Failures render the dashboard in place with an inline message instead of
+/// discarding navigation to raw JSON.
+async fn handle_dashboard_inbox_confirm(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashboardConfirmForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let tz = form.tz.as_deref().unwrap_or("America/Chicago");
+    let req = ConfirmCommitmentRequest {
+        confirm_request_id: format!("dash-confirm-{}", form.inbox_id),
+        inbox_id: form.inbox_id.clone(),
+        title: form.title.clone(),
+        due_local_date: form
+            .due_local_date
+            .clone()
+            .filter(|d| !d.trim().is_empty()),
+        due_at_ms: None,
+        is_all_day: true,
+        timezone: tz.to_string(),
+    };
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let (msg, focus_id) = match ctl.confirm_inbox_commitment(&req, now_ms) {
+        Ok(rec) => (
+            format!(
+                "Confirmed commitment {} ({}), due {}",
+                rec.commitment_id,
+                rec.title,
+                rec.due_local_date.as_deref().unwrap_or("-")
+            ),
+            format!("inbox-row-{}", form.inbox_id),
+        ),
+        Err(err) => (
+            format!("Could not confirm inbox item {}: {err}", form.inbox_id),
+            format!("inbox-row-{}", form.inbox_id),
+        ),
+    };
+    render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, Some(&msg), Some(&focus_id))
+}
+
+/// DOT-QA-003: browser completion of a due commitment from Today. Completing
+/// removes the row from Today while the outcome record stays inspectable.
+async fn handle_dashboard_commitment_complete(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashboardCompleteForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let tz = form.tz.as_deref().unwrap_or("America/Chicago");
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let (msg, focus_id) = match ctl.complete_commitment(
+        &form.commitment_id,
+        form.outcome_note.as_deref().unwrap_or(""),
+        now_ms,
+    ) {
+        Ok(rec) => (
+            format!(
+                "Completed commitment {} ({})",
+                rec.commitment_id, rec.title
+            ),
+            "heading-today".to_string(),
+        ),
+        Err(err) => (
+            format!(
+                "Could not complete commitment {}: {err}",
+                form.commitment_id
+            ),
+            "heading-today".to_string(),
+        ),
+    };
     render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, Some(&msg), Some(&focus_id))
 }
 

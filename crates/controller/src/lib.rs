@@ -344,9 +344,15 @@ impl ControllerService {
         evidence: &VerifiedEffectEvidence,
         now_ms: i64,
     ) -> Result<GoalSummary, ContractError> {
-        let summary = self
-            .store
-            .complete_task_verified(task_id, lease_generation, evidence, now_ms)?;
+        let workbook = self.store.completion_workbook_input(task_id, evidence)?
+            .map(|(input, source_digest)| build_completion_workbook(&input, source_digest, task_id))
+            .transpose()?;
+        if workbook.is_none() && evidence.backend_id.contains(":builtin-table-v1:") {
+            return Err(ContractError::PolicyDenied { reason: "missing approved workbook input".into() });
+        }
+        let summary = self.store.complete_task_with_workbook(
+            task_id, lease_generation, evidence, workbook.as_ref(), now_ms,
+        )?;
         self.auto_capture_task_episode(
             &summary,
             task_id,
@@ -479,6 +485,33 @@ impl ControllerService {
         }
         Ok(active)
     }
+}
+
+fn build_completion_workbook(
+    input: &[u8], source_digest: String, task_id: &str,
+) -> Result<cognitive_memory::workbook::Workbook, ContractError> {
+    use cognitive_tools::{asda_vertical_slice as table, public_research::verify_xlsx_independently_with_python};
+    let text = std::str::from_utf8(input)
+        .map_err(|_| ContractError::InvalidState("invalid workbook input encoding".into()))?;
+    let (_, body) = text.split_once('\n').filter(|(header, _)| header.trim_end_matches('\r') == "asda:table_to_xlsx")
+        .ok_or_else(|| ContractError::InvalidState("invalid frozen workbook request".into()))?;
+    let rows = table::extract_pipe_or_csv_table(body)?;
+    let provenance = format!("task:{task_id}|input:{source_digest}");
+    let bytes = table::build_typed_xlsx_from_rows("ExtractedTable", &provenance, &rows)?;
+    if bytes.len() > 524_288 {
+        return Err(ContractError::PolicyDenied { reason: "workbook publication exceeds 512 KiB".into() });
+    }
+    let verified = verify_xlsx_independently_with_python(&bytes, &[])?;
+    let header = format!("Provenance: {provenance}");
+    let expected = ["Sheet: ExtractedTable", header.as_str()].into_iter()
+        .chain(rows.iter().flatten().map(|cell| cell.trim()).filter(|cell| !cell.is_empty()));
+    if verified.sheet_count != 1 || verified.recovered_cells.iter().map(String::as_str).ne(expected) {
+        return Err(ContractError::SandboxViolation("independent workbook values differ from the frozen table".into()));
+    }
+    Ok(cognitive_memory::workbook::Workbook::new(
+        &bytes, source_digest, cognitive_contracts::sha256_hex(cognitive_contracts::TABLE_SKILL_RECIPE.as_bytes()),
+        verified.recovered_cells.len(),
+    ))
 }
 
 impl ControllerEndpoint for ControllerService {
@@ -934,6 +967,69 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
         thread_id: &str,
     ) -> Result<Vec<cognitive_memory::workspace_ui::ConversationMessageView>, ContractError> {
         self.store.get_thread_messages(thread_id)
+    }
+
+    fn branch_thread(
+        &mut self,
+        parent_thread_id: &str,
+        message_id: &str,
+        new_thread_id: &str,
+        title: Option<&str>,
+        now_ms: i64,
+    ) -> Result<
+        (
+            cognitive_memory::workspace_ui::ConversationThreadView,
+            cognitive_memory::workspace_ui::ThreadBranchView,
+        ),
+        ContractError,
+    > {
+        self.store
+            .branch_thread(parent_thread_id, message_id, new_thread_id, title, now_ms)
+    }
+
+    fn get_thread_branch(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<cognitive_memory::workspace_ui::ThreadBranchView>, ContractError> {
+        self.store.get_thread_branch(thread_id)
+    }
+
+    fn lookup_world_fact(
+        &self,
+        scope: &str,
+        subject: &str,
+        relation: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::world::WorldAnswer, ContractError> {
+        self.store.world_answer(scope, subject, relation, now_ms)
+    }
+
+    fn search_memory_scoped(
+        &self,
+        query: &str,
+        allowed_scopes: &[&str],
+        now_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<cognitive_memory::RetrievedMemory>, ContractError> {
+        self.store
+            .search_memory_scoped(query, allowed_scopes, false, now_ms, limit)
+    }
+
+    fn record_owner_fact(
+        &mut self,
+        fact: &cognitive_memory::world::FactInput,
+        replaces: Option<&str>,
+        now_ms: i64,
+    ) -> Result<String, ContractError> {
+        self.store.record_owner_fact(fact, replaces, now_ms)
+    }
+
+    fn forget_owner_fact(
+        &mut self,
+        record_id: &str,
+        now_ms: i64,
+    ) -> Result<Vec<String>, ContractError> {
+        self.store.forget_owner_fact(record_id, now_ms)
     }
 
     fn list_workspace_artifacts(

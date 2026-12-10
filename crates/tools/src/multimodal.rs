@@ -355,9 +355,15 @@ pub fn parse_bounded_document_file(
     }
 }
 
-/// Pure-Rust bounded PDF text-stream extractor (`DEF-004`).
-/// Validates `%PDF-` magic header and extracts literal text operators `(...) Tj` / `[...] TJ`
-/// grouped by `BT ... ET` blocks into `page N` provenance sections.
+/// Pure-Rust bounded PDF text-stream extractor (`DEF-004`, `MM-06`).
+/// Page provenance follows the physical page tree (`/Catalog` -> `/Pages` -> `/Kids`,
+/// in order, including nested page-tree nodes and `/Contents` arrays), so one
+/// `page N` section is emitted per physical page even when a page holds several
+/// `BT ... ET` text objects or several content streams (DOT-QA-007). Content
+/// streams are decoded when uncompressed or `FlateDecode`-compressed (DOT-QA-008)
+/// with a pure-Rust bounded inflate; other filters fail closed instead of silently
+/// dropping text. PDFs without a resolvable page tree fall back to the legacy
+/// `BT ... ET` scan so stream-only documents keep working.
 pub fn parse_bounded_pdf_bytes(
     bytes: &[u8],
     max_bytes: usize,
@@ -373,12 +379,38 @@ pub fn parse_bounded_pdf_bytes(
             "invalid PDF magic header (expected %PDF-)".into(),
         ));
     }
+    if find_subslice(bytes, b"/Encrypt").is_some() {
+        return Err(ContractError::InvalidState(
+            "encrypted PDF is unsupported (no extractable text without decryption)".into(),
+        ));
+    }
 
+    let objects = parse_pdf_objects(bytes)?;
+    if let Some(pages) = pdf_page_tree_order(bytes, &objects) {
+        let mut sections = Vec::new();
+        let mut total_decompressed = 0usize;
+        for (idx, page) in pages.iter().enumerate() {
+            let text = extract_pdf_page_text(page, &objects, max_bytes, &mut total_decompressed)?;
+            if !text.trim().is_empty() {
+                sections.push(DocumentSection {
+                    page_or_section: format!("page {}", idx + 1),
+                    text,
+                });
+            }
+        }
+        if sections.is_empty() {
+            return Err(ContractError::InvalidState(
+                "no extractable PDF text streams found (encrypted or image-only PDFs require OCR)"
+                    .into(),
+            ));
+        }
+        return Ok(sections);
+    }
+
+    // Legacy fallback: no resolvable page tree; scan BT ... ET blocks in file order.
     let raw = String::from_utf8_lossy(bytes);
     let mut sections = Vec::new();
     let mut page_num = 0usize;
-
-    // Extract text inside each BT ... ET block; fall back to scanning entire PDF if no BT blocks.
     let mut cursor = 0usize;
     while let Some(bt_rel) = raw[cursor..].find("BT") {
         let bt_start = cursor + bt_rel + 2;
@@ -406,6 +438,700 @@ pub fn parse_bounded_pdf_bytes(
     Ok(sections)
 }
 
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|w| w == needle)
+}
+
+/// One indirect PDF object: dictionary bytes plus decoded-able raw stream bytes.
+struct PdfObject {
+    number: u32,
+    dict: Vec<u8>,
+    stream: Option<Vec<u8>>,
+}
+
+const MAX_PDF_OBJECTS: usize = 4096;
+const MAX_PDF_PAGES: usize = 1024;
+
+/// Scans `N G obj ... endobj` records. Stream bytes are sliced with `/Length` when
+/// it parses and fits, otherwise up to `endstream`, so binary (Flate) streams are
+/// never corrupted by lossy UTF-8 conversion.
+fn parse_pdf_objects(bytes: &[u8]) -> Result<Vec<PdfObject>, ContractError> {
+    let mut objects = Vec::new();
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let Some(start) = find_object_header(bytes, pos) else {
+            break;
+        };
+        let (number, header_end) = start;
+        if objects.len() >= MAX_PDF_OBJECTS {
+            return Err(ContractError::InvalidState(format!(
+                "pdf object limit exceeded (> {MAX_PDF_OBJECTS} objects)"
+            )));
+        }
+        let Some(end_rel) = find_subslice(&bytes[header_end..], b"endobj") else {
+            break;
+        };
+        let body_end = header_end + end_rel;
+        let body = &bytes[header_end..body_end];
+        let dict_end = find_subslice(body, b"stream")
+            .unwrap_or(body.len())
+            .min(body.len());
+        let dict = body[..dict_end].to_vec();
+        let stream = match find_subslice(body, b"stream") {
+            Some(s_off) => {
+                let mut data_start = s_off + b"stream".len();
+                if body[data_start..].starts_with(b"\r\n") {
+                    data_start += 2;
+                } else if body[data_start..].starts_with(b"\n") || body[data_start..].starts_with(b"\r") {
+                    data_start += 1;
+                }
+                let data_end = match pdf_dict_length(&dict) {
+                    Some(len) if data_start.saturating_add(len) <= body.len() => {
+                        data_start + len
+                    }
+                    _ => find_subslice(&body[data_start..], b"endstream")
+                        .map(|e| data_start + e)
+                        .unwrap_or(body.len()),
+                };
+                // Trim a single trailing EOL before endstream when /Length was absent.
+                let mut end = data_end;
+                if end > data_start && body[end - 1] == b'\n' {
+                    end -= 1;
+                    if end > data_start && body[end - 1] == b'\r' {
+                        end -= 1;
+                    }
+                }
+                Some(body[data_start..end].to_vec())
+            }
+            None => None,
+        };
+        objects.push(PdfObject { number, dict, stream });
+        pos = body_end + b"endobj".len();
+    }
+    Ok(objects)
+}
+
+fn find_object_header(bytes: &[u8], from: usize) -> Option<(u32, usize)> {
+    let mut i = from;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let num_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            let num: u32 = std::str::from_utf8(&bytes[num_start..i]).ok()?.parse().ok()?;
+            let mut j = i;
+            while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+                j += 1;
+            }
+            let gen_start = j;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if gen_start == j {
+                continue;
+            }
+            while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+                j += 1;
+            }
+            if bytes[j..].starts_with(b"obj")
+                && (j + 3 >= bytes.len() || matches!(bytes[j + 3], b' ' | b'\t' | b'\r' | b'\n'))
+            {
+                return Some((num, j + 3));
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn pdf_dict_length(dict: &[u8]) -> Option<usize> {
+    let off = find_subslice(dict, b"/Length")?;
+    let mut i = off + b"/Length".len();
+    while i < dict.len() && (dict[i] == b' ' || dict[i] == b'\t') {
+        i += 1;
+    }
+    // Indirect length (`/Length 12 0 R`) is not resolved here; caller falls back to endstream.
+    if i < dict.len() && dict[i].is_ascii_digit() {
+        let start = i;
+        while i < dict.len() && dict[i].is_ascii_digit() {
+            i += 1;
+        }
+        // Only accept a direct integer (next non-space byte must not start a reference).
+        let mut j = i;
+        while j < dict.len() && (dict[j] == b' ' || dict[j] == b'\t') {
+            j += 1;
+        }
+        if j < dict.len() && dict[j].is_ascii_digit() {
+            return None;
+        }
+        std::str::from_utf8(&dict[start..i]).ok()?.parse().ok()
+    } else {
+        None
+    }
+}
+
+fn pdf_object_by_number<'a>(objects: &'a [PdfObject], number: u32) -> Option<&'a PdfObject> {
+    objects.iter().find(|o| o.number == number)
+}
+
+/// True when a dictionary carries `/Type /<name>` (exact name: `/Page` must not
+/// match `/Pages`).
+fn dict_has_type(dict: &[u8], name: &str) -> bool {
+    let needle = format!("/Type /{name}");
+    let mut from = 0usize;
+    while let Some(off) = find_subslice(&dict[from..], needle.as_bytes()) {
+        let after = from + off + needle.len();
+        if after >= dict.len() || !dict[after].is_ascii_alphanumeric() {
+            return true;
+        }
+        from = after;
+    }
+    false
+}
+
+/// Parses an indirect reference `N G R` at `pos` (after optional whitespace).
+fn parse_pdf_ref(bytes: &[u8], mut pos: usize) -> Option<(u32, usize)> {
+    while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    let start = pos;
+    while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+        pos += 1;
+    }
+    if start == pos {
+        return None;
+    }
+    let number: u32 = std::str::from_utf8(&bytes[start..pos]).ok()?.parse().ok()?;
+    while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    let gen_start = pos;
+    while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+        pos += 1;
+    }
+    if gen_start == pos {
+        return None;
+    }
+    while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    if pos < bytes.len() && bytes[pos] == b'R' {
+        Some((number, pos + 1))
+    } else {
+        None
+    }
+}
+
+/// Resolves `/Catalog` -> `/Pages` and flattens `/Kids` in document order.
+/// Returns `None` when no usable page tree exists (caller falls back to the legacy scan).
+fn pdf_page_tree_order(doc: &[u8], objects: &[PdfObject]) -> Option<Vec<u32>> {
+    let root = parse_pdf_ref(doc, find_subslice(doc, b"/Root")? + b"/Root".len())
+        .map(|(n, _)| n)
+        .or_else(|| {
+            objects.iter().find(|o| dict_has_type(&o.dict, "Catalog")).map(|o| o.number)
+        })?;
+    let catalog = pdf_object_by_number(objects, root)?;
+    let pages_num = parse_pdf_ref(&catalog.dict, find_subslice(&catalog.dict, b"/Pages")? + b"/Pages".len())
+        .map(|(n, _)| n)?;
+    let mut pages = Vec::new();
+    let mut visited = std::collections::BTreeSet::new();
+    flatten_pdf_page_node(objects, pages_num, &mut pages, &mut visited, 0)?;
+    if pages.is_empty() {
+        None
+    } else {
+        Some(pages)
+    }
+}
+
+fn flatten_pdf_page_node(
+    objects: &[PdfObject],
+    node_num: u32,
+    pages: &mut Vec<u32>,
+    visited: &mut std::collections::BTreeSet<u32>,
+    depth: usize,
+) -> Option<()> {
+    if depth > 32 || pages.len() >= MAX_PDF_PAGES || !visited.insert(node_num) {
+        return None;
+    }
+    let node = pdf_object_by_number(objects, node_num)?;
+    let dict = &node.dict;
+    if dict_has_type(dict, "Page") {
+        pages.push(node_num);
+        return Some(());
+    }
+    let kids_off = find_subslice(dict, b"/Kids")? + b"/Kids".len();
+    let mut i = kids_off;
+    while i < dict.len() && dict[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i >= dict.len() || dict[i] != b'[' {
+        return None;
+    }
+    i += 1;
+    let mut any = false;
+    while i < dict.len() && dict[i] != b']' {
+        match parse_pdf_ref(dict, i) {
+            Some((kid, next)) => {
+                flatten_pdf_page_node(objects, kid, pages, visited, depth + 1)?;
+                any = true;
+                i = next;
+            }
+            None => {
+                i += 1;
+            }
+        }
+    }
+    if any { Some(()) } else { None }
+}
+
+/// Extracts the text of one physical page: resolves `/Contents` (single ref or
+/// array, in order), decodes each stream, and joins literal/hex strings.
+fn extract_pdf_page_text(
+    page_num: &u32,
+    objects: &[PdfObject],
+    max_bytes: usize,
+    total_decompressed: &mut usize,
+) -> Result<String, ContractError> {
+    let page = pdf_object_by_number(objects, *page_num)
+        .ok_or_else(|| ContractError::InvalidState(format!("pdf page object {page_num} missing")))?;
+    let contents_off = match find_subslice(&page.dict, b"/Contents") {
+        Some(off) => off + b"/Contents".len(),
+        None => return Ok(String::new()),
+    };
+    let mut refs = Vec::new();
+    let mut i = contents_off;
+    while i < page.dict.len() && page.dict[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i < page.dict.len() && page.dict[i] == b'[' {
+        i += 1;
+        while i < page.dict.len() && page.dict[i] != b']' {
+            match parse_pdf_ref(&page.dict, i) {
+                Some((n, next)) => {
+                    refs.push(n);
+                    i = next;
+                }
+                None => i += 1,
+            }
+        }
+    } else if let Some((n, _)) = parse_pdf_ref(&page.dict, i) {
+        refs.push(n);
+    }
+    let mut parts = Vec::new();
+    for r in refs {
+        let obj = pdf_object_by_number(objects, r)
+            .ok_or_else(|| ContractError::InvalidState(format!("pdf content stream {r} missing")))?;
+        let Some(raw_stream) = &obj.stream else {
+            continue;
+        };
+        let decoded = decode_pdf_stream(&obj.dict, raw_stream, max_bytes, total_decompressed)?;
+        let text = String::from_utf8_lossy(&decoded);
+        let extracted = extract_pdf_literal_strings(&text);
+        if !extracted.trim().is_empty() {
+            parts.push(extracted);
+        }
+    }
+    Ok(parts.join(" "))
+}
+
+/// Decodes one content stream: raw bytes, or `FlateDecode` (single filter, no
+/// `DecodeParms`). Any other filter fails closed instead of silently dropping text.
+fn decode_pdf_stream(
+    dict: &[u8],
+    raw: &[u8],
+    max_bytes: usize,
+    total_decompressed: &mut usize,
+) -> Result<Vec<u8>, ContractError> {
+    let Some(filter_off) = find_subslice(dict, b"/Filter") else {
+        return Ok(raw.to_vec());
+    };
+    let mut i = filter_off + b"/Filter".len();
+    while i < dict.len() && dict[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    let mut filters = Vec::new();
+    if i < dict.len() && dict[i] == b'[' {
+        i += 1;
+        while i < dict.len() && dict[i] != b']' {
+            if dict[i] == b'/' {
+                let start = i + 1;
+                let mut j = start;
+                while j < dict.len()
+                    && (dict[j].is_ascii_alphanumeric() || dict[j] == b'_')
+                {
+                    j += 1;
+                }
+                filters.push(dict[start..j].to_vec());
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+    } else if i < dict.len() && dict[i] == b'/' {
+        let start = i + 1;
+        let mut j = start;
+        while j < dict.len() && (dict[j].is_ascii_alphanumeric() || dict[j] == b'_') {
+            j += 1;
+        }
+        filters.push(dict[start..j].to_vec());
+    }
+    if find_subslice(dict, b"/DecodeParms").is_some() {
+        return Err(ContractError::InvalidState(
+            "unsupported PDF stream DecodeParms (predictor parameters not implemented)".into(),
+        ));
+    }
+    match filters.as_slice() {
+        [] => Ok(raw.to_vec()),
+        [f] if f == b"FlateDecode" => {
+            let out = inflate_zlib_bounded(raw, max_bytes)?;
+            *total_decompressed = total_decompressed.saturating_add(out.len());
+            if *total_decompressed > max_bytes.saturating_mul(4) {
+                return Err(ContractError::PolicyDenied {
+                    reason: format!(
+                        "pdf decompressed total exceeds {} bytes",
+                        max_bytes.saturating_mul(4)
+                    ),
+                });
+            }
+            Ok(out)
+        }
+        [f] => Err(ContractError::InvalidState(format!(
+            "unsupported PDF stream filter '{}' (only FlateDecode is supported)",
+            String::from_utf8_lossy(f)
+        ))),
+        _ => Err(ContractError::InvalidState(
+            "unsupported PDF stream filter chain (only a single FlateDecode is supported)".into(),
+        )),
+    }
+}
+
+/// Bounded zlib (RFC 1950) inflate in pure Rust: 2-byte header, raw DEFLATE
+/// (RFC 1951) body, Adler-32 trailer ignored. Output is capped at `4 * max_bytes`
+/// so a zip-bomb-style stream cannot exhaust memory.
+fn inflate_zlib_bounded(data: &[u8], max_bytes: usize) -> Result<Vec<u8>, ContractError> {
+    let max_out = max_bytes.saturating_mul(4).max(1);
+    let deflate = if data.len() >= 2 && data[0] & 0x0f == 8 {
+        // zlib header: CMF/FLG; reject a bad header checksum instead of guessing.
+        if (u16::from(data[0]) * 256 + u16::from(data[1])) % 31 != 0 {
+            return Err(ContractError::InvalidState(
+                "invalid zlib header checksum in Flate stream".into(),
+            ));
+        }
+        if data[1] & 0x20 != 0 {
+            return Err(ContractError::InvalidState(
+                "preset-dictionary Flate stream is unsupported".into(),
+            ));
+        }
+        &data[2..]
+    } else {
+        data
+    };
+    inflate_deflate_bounded(deflate, max_out)
+}
+
+struct BitReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+    bit_buf: u32,
+    bit_cnt: u32,
+}
+
+impl<'a> BitReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0, bit_buf: 0, bit_cnt: 0 }
+    }
+
+    fn bits(&mut self, count: u32) -> Result<u32, ContractError> {
+        let mut value = 0u32;
+        for i in 0..count {
+            if self.bit_cnt == 0 {
+                let byte = *self.data.get(self.pos).ok_or_else(|| {
+                    ContractError::InvalidState("truncated Flate stream".into())
+                })?;
+                self.pos += 1;
+                self.bit_buf = u32::from(byte);
+                self.bit_cnt = 8;
+            }
+            let bit = self.bit_buf & 1;
+            self.bit_buf >>= 1;
+            self.bit_cnt -= 1;
+            value |= bit << i;
+        }
+        Ok(value)
+    }
+
+    fn align_byte(&mut self) {
+        self.bit_buf = 0;
+        self.bit_cnt = 0;
+    }
+}
+
+/// Canonical Huffman decoder built from code lengths (RFC 1951 §3.2.2).
+/// `symbols` holds all symbols ordered by (code length, symbol value); `counts`
+/// counts codes per length.
+struct Huffman {
+    symbols: Vec<u16>,
+    counts: [u32; 16],
+}
+
+impl Huffman {
+    fn new(lengths: &[u8]) -> Result<Self, ContractError> {
+        let mut counts = [0u32; 16];
+        for &len in lengths {
+            if len > 15 {
+                return Err(ContractError::InvalidState(
+                    "invalid Huffman code length in Flate stream".into(),
+                ));
+            }
+            counts[len as usize] += 1;
+        }
+        counts[0] = 0;
+        let mut ordered: Vec<(u8, u16)> = lengths
+            .iter()
+            .enumerate()
+            .filter(|(_, &l)| l > 0)
+            .map(|(s, &l)| (l, s as u16))
+            .collect();
+        ordered.sort();
+        let symbols: Vec<u16> = ordered.into_iter().map(|(_, s)| s).collect();
+        Ok(Self { symbols, counts })
+    }
+
+    fn decode(&self, reader: &mut BitReader<'_>) -> Result<usize, ContractError> {
+        let mut code: i64 = 0;
+        let mut first: i64 = 0;
+        let mut index: i64 = 0;
+        for len in 1..16 {
+            let bit = reader.bits(1)? as i64;
+            code |= bit;
+            let count = self.counts[len] as i64;
+            if code - first < count {
+                let ordinal = (index + (code - first)) as usize;
+                return self
+                    .symbols
+                    .get(ordinal)
+                    .map(|s| *s as usize)
+                    .ok_or_else(|| {
+                        ContractError::InvalidState(
+                            "invalid Huffman code in Flate stream".into(),
+                        )
+                    });
+            }
+            index += count;
+            first = (first + count) << 1;
+            code <<= 1;
+        }
+        Err(ContractError::InvalidState(
+            "invalid Huffman code in Flate stream".into(),
+        ))
+    }
+}
+
+const LENGTH_BASE: [u16; 29] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258,
+];
+const LENGTH_EXTRA: [u32; 29] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+];
+const DIST_BASE: [u16; 30] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
+    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+];
+const DIST_EXTRA: [u32; 30] = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
+    13,
+];
+
+fn inflate_deflate_bounded(data: &[u8], max_out: usize) -> Result<Vec<u8>, ContractError> {
+    let mut reader = BitReader::new(data);
+    let mut out: Vec<u8> = Vec::new();
+    loop {
+        let bfinal = reader.bits(1)?;
+        let btype = reader.bits(2)?;
+        match btype {
+            0 => {
+                reader.align_byte();
+                if reader.pos + 4 > data.len() {
+                    return Err(ContractError::InvalidState(
+                        "truncated stored Flate block".into(),
+                    ));
+                }
+                let len = u16::from_le_bytes([data[reader.pos], data[reader.pos + 1]]) as usize;
+                let nlen = u16::from_le_bytes([data[reader.pos + 2], data[reader.pos + 3]]) as usize;
+                if len != (!nlen & 0xffff) {
+                    return Err(ContractError::InvalidState(
+                        "stored Flate block length check failed".into(),
+                    ));
+                }
+                reader.pos += 4;
+                if reader.pos + len > data.len() || out.len() + len > max_out {
+                    return Err(ContractError::InvalidState(
+                        "stored Flate block exceeds bounds".into(),
+                    ));
+                }
+                out.extend_from_slice(&data[reader.pos..reader.pos + len]);
+                reader.pos += len;
+            }
+            1 => {
+                let mut lit_lengths = [0u8; 288];
+                for (i, l) in lit_lengths.iter_mut().enumerate() {
+                    *l = match i {
+                        0..=143 => 8,
+                        144..=255 => 9,
+                        256..=279 => 7,
+                        _ => 8,
+                    };
+                }
+                let lit = Huffman::new(&lit_lengths)?;
+                let dist_lengths = [5u8; 30];
+                let dist = Huffman::new(&dist_lengths)?;
+                inflate_block(&mut reader, &mut out, &lit, &dist, max_out)?;
+            }
+            2 => {
+                let hlit = reader.bits(5)? as usize + 257;
+                let hdist = reader.bits(5)? as usize + 1;
+                let hclen = reader.bits(4)? as usize + 4;
+                const ORDER: [usize; 19] = [
+                    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+                ];
+                let mut cl_lengths = [0u8; 19];
+                for k in 0..hclen {
+                    cl_lengths[ORDER[k]] = reader.bits(3)? as u8;
+                }
+                let cl = Huffman::new(&cl_lengths)?;
+                let total = hlit + hdist;
+                let mut lengths = vec![0u8; total];
+                let mut idx = 0usize;
+                while idx < total {
+                    let sym = cl.decode(&mut reader)?;
+                    match sym {
+                        0..=15 => {
+                            lengths[idx] = sym as u8;
+                            idx += 1;
+                        }
+                        16 => {
+                            if idx == 0 {
+                                return Err(ContractError::InvalidState(
+                                    "Flate repeat with no previous length".into(),
+                                ));
+                            }
+                            let prev = lengths[idx - 1];
+                            let repeat = reader.bits(2)? as usize + 3;
+                            if idx + repeat > total {
+                                return Err(ContractError::InvalidState(
+                                    "Flate length repeat overflows table".into(),
+                                ));
+                            }
+                            for _ in 0..repeat {
+                                lengths[idx] = prev;
+                                idx += 1;
+                            }
+                        }
+                        17 => {
+                            let repeat = reader.bits(3)? as usize + 3;
+                            if idx + repeat > total {
+                                return Err(ContractError::InvalidState(
+                                    "Flate zero repeat overflows table".into(),
+                                ));
+                            }
+                            idx += repeat;
+                        }
+                        18 => {
+                            let repeat = reader.bits(7)? as usize + 11;
+                            if idx + repeat > total {
+                                return Err(ContractError::InvalidState(
+                                    "Flate zero repeat overflows table".into(),
+                                ));
+                            }
+                            idx += repeat;
+                        }
+                        _ => {
+                            return Err(ContractError::InvalidState(
+                                "invalid Flate code-length symbol".into(),
+                            ));
+                        }
+                    }
+                }
+                let lit = Huffman::new(&lengths[..hlit])?;
+                let dist = Huffman::new(&lengths[hlit..])?;
+                inflate_block(&mut reader, &mut out, &lit, &dist, max_out)?;
+            }
+            _ => {
+                return Err(ContractError::InvalidState(
+                    "invalid Flate block type".into(),
+                ));
+            }
+        }
+        if bfinal == 1 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn inflate_block(
+    reader: &mut BitReader<'_>,
+    out: &mut Vec<u8>,
+    lit: &Huffman,
+    dist: &Huffman,
+    max_out: usize,
+) -> Result<(), ContractError> {
+    loop {
+        let sym = lit.decode(reader)?;
+        if sym == 256 {
+            return Ok(());
+        }
+        if sym < 256 {
+            if out.len() + 1 > max_out {
+                return Err(ContractError::PolicyDenied {
+                    reason: "pdf decompressed output exceeds bounded limit".into(),
+                });
+            }
+            out.push(sym as u8);
+        } else if sym <= 285 {
+            let li = sym - 257;
+            let length = LENGTH_BASE[li] as usize
+                + reader.bits(LENGTH_EXTRA[li])? as usize;
+            let dsym = dist.decode(reader)?;
+            if dsym >= 30 {
+                return Err(ContractError::InvalidState(
+                    "invalid Flate distance symbol".into(),
+                ));
+            }
+            let distance = DIST_BASE[dsym] as usize
+                + reader.bits(DIST_EXTRA[dsym])? as usize;
+            if distance == 0 || distance > out.len() {
+                return Err(ContractError::InvalidState(
+                    "invalid Flate back-reference distance".into(),
+                ));
+            }
+            if out.len() + length > max_out {
+                return Err(ContractError::PolicyDenied {
+                    reason: "pdf decompressed output exceeds bounded limit".into(),
+                });
+            }
+            let start = out.len() - distance;
+            for k in 0..length {
+                let b = out[start + k];
+                out.push(b);
+            }
+        } else {
+            return Err(ContractError::InvalidState(
+                "invalid Flate literal/length symbol".into(),
+            ));
+        }
+    }
+}
+
 fn extract_pdf_literal_strings(block: &str) -> String {
     let mut out = Vec::new();
     let chars: Vec<char> = block.chars().collect();
@@ -423,6 +1149,22 @@ fn extract_pdf_literal_strings(block: &str) -> String {
                             'n' => s.push('\n'),
                             'r' => s.push('\r'),
                             't' => s.push('\t'),
+                            '0'..='7' => {
+                                // Octal escape: up to 3 octal digits.
+                                let mut val: u32 = chars[i].to_digit(8).unwrap_or(0);
+                                let mut digits = 1;
+                                while digits < 3
+                                    && i + 1 < chars.len()
+                                    && chars[i + 1].is_digit(8)
+                                {
+                                    i += 1;
+                                    val = val * 8 + chars[i].to_digit(8).unwrap_or(0);
+                                    digits += 1;
+                                }
+                                if let Some(c) = char::from_u32(val) {
+                                    s.push(c);
+                                }
+                            }
                             c => s.push(c),
                         }
                     }
@@ -443,6 +1185,49 @@ fn extract_pdf_literal_strings(block: &str) -> String {
             let trimmed = s.trim();
             if !trimmed.is_empty() {
                 out.push(trimmed.to_string());
+            }
+        } else if chars[i] == '<' && i + 1 < chars.len() && chars[i + 1] != '<' {
+            // Hex string <48656C6C6F>: even hex digits (whitespace ignored).
+            let mut hex = String::new();
+            let mut j = i + 1;
+            let mut valid = true;
+            let mut closed = false;
+            while j < chars.len() {
+                match chars[j] {
+                    '>' => {
+                        closed = true;
+                        break;
+                    }
+                    c if c.is_ascii_hexdigit() || c.is_whitespace() => {
+                        if !c.is_whitespace() {
+                            hex.push(c);
+                        }
+                    }
+                    _ => {
+                        valid = false;
+                        break;
+                    }
+                }
+                j += 1;
+            }
+            if valid && closed && !hex.is_empty() && hex.len() % 2 == 0 {
+                let bytes: Vec<u8> = hex
+                    .as_bytes()
+                    .chunks(2)
+                    .map(|pair| {
+                        let hi = (pair[0] as char).to_digit(16).unwrap_or(0) as u8;
+                        let lo = (pair[1] as char).to_digit(16).unwrap_or(0) as u8;
+                        (hi << 4) | lo
+                    })
+                    .collect();
+                let decoded = String::from_utf8_lossy(&bytes);
+                let trimmed = decoded.trim();
+                if !trimmed.is_empty() {
+                    out.push(trimmed.to_string());
+                }
+                i = j + 1;
+            } else {
+                i += 1;
             }
         } else {
             i += 1;

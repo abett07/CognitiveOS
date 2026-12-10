@@ -227,7 +227,10 @@ impl DurableStore {
         Ok(out)
     }
 
-    /// Unified scope-first search across `memory_records`, `goals`, and `inbox_items` (`UI-03`).
+    /// Unified scope-first search across `memory_records`, `goals`, `inbox_items`,
+    /// `workspace_artifacts` (title + content) and `conversation_threads` (title) (`UI-03`).
+    /// Every branch filters `scope IN (allowed_scopes)` before any ranking/ordering, so
+    /// protected artifact and conversation content is never surfaced outside its scope.
     pub fn universal_search(
         &self,
         allowed_scopes: &[&str],
@@ -285,6 +288,18 @@ impl DurableStore {
                 FROM inbox_items
                 WHERE scope IN ({placeholders})
                   AND LOWER(raw_text) LIKE ?{needle_idx}
+                UNION ALL
+                SELECT 'artifact' AS entity_kind, artifact_id AS entity_id, scope,
+                       title || ' — ' || substr(content, 1, 160) AS snippet
+                FROM workspace_artifacts
+                WHERE scope IN ({placeholders})
+                  AND (LOWER(title) LIKE ?{needle_idx} OR LOWER(content) LIKE ?{needle_idx})
+                UNION ALL
+                SELECT 'thread' AS entity_kind, thread_id AS entity_id, scope, title AS snippet
+                FROM conversation_threads
+                WHERE scope IN ({placeholders})
+                  AND archived = 0
+                  AND LOWER(title) LIKE ?{needle_idx}
              )
              ORDER BY entity_kind ASC, entity_id ASC
              LIMIT ?{limit_idx}"

@@ -140,6 +140,10 @@ pub struct GoalSummary {
     pub backend_id: Option<String>,
     pub lease_generation: i64,
     pub attempt_count: i64,
+    /// Durable `goals.created_at_ms` (DOT-QA-011): lets exporters render canonical,
+    /// byte-stable frontmatter instead of stamping the export wall-clock time.
+    #[serde(default)]
+    pub created_at_ms: i64,
 }
 
 /// Active lease handed to an authenticated worker (§8.2).

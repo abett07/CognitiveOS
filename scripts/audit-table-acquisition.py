@@ -108,7 +108,8 @@ def run(directory):
             completed = remote_worker(base)
             assert completed["goal_id"] == goal["goal_id"] and completed["task_status"] == "completed"
             assert completed["backend_id"].endswith(digest)
-            artifact = Path(completed["result_artifact_ref"])
+            artifact = directory / (completed["task_id"] + ".xlsx")
+            cli("acquisition", "download-workbook", completed["result_artifact_ref"], "--out", artifact)
             assert hashlib.sha256(artifact.read_bytes()).hexdigest() == completed["result_digest_sha256"]
         assert len(cli("acquisition", "list")) == 1
         cli("acquisition", "revoke-table-skill")

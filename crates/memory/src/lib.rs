@@ -1,5 +1,7 @@
 //! Single-writer SQLite WAL durable state, lease/approval/effect store, and §9 memory engine.
 
+pub mod acquisition_research;
+pub mod workbook;
 pub mod asda_store;
 pub mod automation;
 pub mod budgets;
@@ -1043,6 +1045,35 @@ impl DurableStore {
         evidence: &VerifiedEffectEvidence,
         now_ms: i64,
     ) -> Result<GoalSummary, ContractError> {
+        self.complete_task_with_workbook(task_id, lease_generation, evidence, None, now_ms)
+    }
+
+    pub fn completion_workbook_input(
+        &self, task_id: &str, evidence: &VerifiedEffectEvidence,
+    ) -> Result<Option<(Vec<u8>, String)>, ContractError> {
+        let row: Option<(String, Option<Vec<u8>>, String)> = self.conn.query_row(
+            "SELECT json_extract(a.normalized_args_json,'$.backend_id'),g.input_payload,g.input_sha256
+             FROM approvals a JOIN tasks t ON a.task_id=t.task_id JOIN goals g ON t.goal_id=g.goal_id
+             WHERE t.task_id=?1 AND a.approval_id=?2 AND a.action_digest_sha256=?3 AND a.consumed_effects=1",
+            params![task_id,evidence.approval_id,evidence.action_digest_sha256],
+            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
+        ).optional().map_err(world::storage)?;
+        let Some((backend, payload, digest)) = row else { return Ok(None); };
+        let recipe = sha256_hex(cognitive_contracts::TABLE_SKILL_RECIPE.as_bytes());
+        if backend != format!("asda_skill:table_to_xlsx_extractor:builtin-table-v1:{recipe}") {
+            return Ok(None);
+        }
+        let payload = payload.ok_or_else(|| ContractError::InvalidState("missing frozen workbook input".into()))?;
+        if payload.len() > 65_560 || sha256_hex(&payload) != digest {
+            return Err(ContractError::InvalidState("invalid frozen workbook input".into()));
+        }
+        Ok(Some((payload,digest)))
+    }
+
+    pub fn complete_task_with_workbook(
+        &mut self, task_id: &str, lease_generation: i64, evidence: &VerifiedEffectEvidence,
+        workbook: Option<&workbook::Workbook>, now_ms: i64,
+    ) -> Result<GoalSummary, ContractError> {
         let prev_status = self.verify_active_lease(task_id, lease_generation, now_ms)?;
         let goal_id: String = self
             .conn
@@ -1069,6 +1100,40 @@ impl DurableStore {
             .conn
             .transaction()
             .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        let workbook_id = format!("{}{task_id}", workbook::WORKBOOK_PREFIX);
+        let (result_ref, result_digest) = if let Some(output) = workbook {
+            let active: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM tasks t JOIN approvals a ON a.task_id=t.task_id
+                   JOIN effects e ON e.approval_id=a.approval_id AND e.task_id=t.task_id
+                   WHERE t.task_id=?1 AND t.scope='notes.local' AND t.status='executing'
+                     AND t.lease_generation=?2 AND t.lease_deadline_ms>=?3 AND a.approval_id=?4
+                     AND a.action_digest_sha256=?5 AND a.consumed_effects=1 AND a.revoked_at_ms IS NULL
+                     AND e.effect_key=?6
+                     AND json_extract(a.normalized_args_json,'$.backend_id')=?7
+                     AND (SELECT global_pause FROM system_control WHERE singleton_id=1)=0
+                     AND NOT EXISTS(SELECT 1 FROM revoked_workers WHERE worker_id=t.lease_worker_id)
+                     AND EXISTS(SELECT 1 FROM asda_registry_state
+                      WHERE json_extract(checkpoint_json,'$.active_by_capability.table_to_xlsx_extractor')='builtin-table-v1'
+                        AND json_extract(checkpoint_json,'$.candidates.builtin-table-v1.artifact_digest_sha256')=?8
+                        AND json_extract(checkpoint_json,'$.candidates.builtin-table-v1.state')='active'))",
+                params![task_id,lease_generation,now_ms,evidence.approval_id,evidence.action_digest_sha256,
+                    evidence.effect_key,evidence.backend_id,output.recipe_sha256], |r| r.get(0),
+            ).map_err(world::storage)?;
+            if !active {
+                return Err(ContractError::PolicyDenied { reason: "workbook publication no longer authorized".into() });
+            }
+            tx.execute(
+                "INSERT INTO workspace_artifacts(artifact_id,scope,title,format,content,content_sha256,status,updated_at_ms)
+                 VALUES (?1,'notes.local','ExtractedTable.xlsx',?2,?3,?4,'verified',?5)",
+                params![workbook_id,output.mime_type,
+                    serde_json::to_string(output).map_err(|e| ContractError::Serialization(e.to_string()))?,
+                    output.sha256,now_ms],
+            ).map_err(world::storage)?;
+            (workbook_id.as_str(),output.sha256.as_str())
+        } else {
+            (evidence.artifact_path.as_str(),evidence.artifact_sha256.as_str())
+        };
 
         tx.execute(
             "UPDATE effects
@@ -1106,8 +1171,8 @@ impl DurableStore {
             params![
                 reason,
                 evidence.category.as_str(),
-                evidence.artifact_path,
-                evidence.artifact_sha256,
+                result_ref,
+                result_digest,
                 evidence.backend_id,
                 now_ms,
                 task_id,
@@ -1251,7 +1316,7 @@ impl DurableStore {
                 "SELECT g.goal_id, t.task_id, g.request_id, g.scope, g.input_ref, g.input_sha256,
                         g.status, t.status, t.status_reason, t.result_category,
                         t.result_artifact_ref, t.result_digest_sha256, t.backend_id,
-                        t.lease_generation, t.attempt_count
+                        t.lease_generation, t.attempt_count, g.created_at_ms
                  FROM goals g
                  JOIN tasks t ON t.goal_id = g.goal_id
                  WHERE g.goal_id = ?1",
@@ -1274,6 +1339,7 @@ impl DurableStore {
                         r.get::<_, Option<String>>(12)?,
                         r.get::<_, i64>(13)?,
                         r.get::<_, i64>(14)?,
+                        r.get::<_, i64>(15)?,
                     ))
                 },
             )
@@ -1297,6 +1363,7 @@ impl DurableStore {
                     backend_id: row.12,
                     lease_generation: row.13,
                     attempt_count: row.14,
+                    created_at_ms: row.15,
                 })
             })
     }

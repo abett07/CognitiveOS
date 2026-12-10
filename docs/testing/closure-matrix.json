@@ -7,15 +7,15 @@
     "total_rows": 197,
     "required_rows": 170,
     "optional_rows": 27,
-    "runtime_integrated_rows": 132,
+    "runtime_integrated_rows": 133,
     "production_enabled_rows": 92,
     "live_external_verified_rows": 0,
     "pass_rows": 107,
-    "partial_rows": 47,
+    "partial_rows": 48,
     "open_rows": 3,
     "blocked_rows": 1,
     "optional_disabled_rows": 10,
-    "not_implemented_rows": 29,
+    "not_implemented_rows": 28,
     "section21_rows": 136,
     "extended_rows": 61
   },
@@ -23,15 +23,15 @@
     "total_rows": 136,
     "required_rows": 119,
     "optional_rows": 17,
-    "runtime_integrated_rows": 81,
+    "runtime_integrated_rows": 82,
     "production_enabled_rows": 75,
     "live_external_verified_rows": 0,
     "pass_rows": 58,
-    "partial_rows": 37,
+    "partial_rows": 38,
     "open_rows": 2,
     "blocked_rows": 1,
     "optional_disabled_rows": 9,
-    "not_implemented_rows": 29
+    "not_implemented_rows": 28
   },
   "extended_denominators": {
     "total_rows": 61,
@@ -2038,8 +2038,10 @@
       "live_external_verified": false,
       "evidence_path": "tests/increment_b_assistant_and_workspace.rs",
       "verdict": "PASS",
-      "defect_refs": [],
-      "remaining_work": "None.",
+      "defect_refs": [
+        "DOT-QA-005"
+      ],
+      "remaining_work": "Browser Send action with real model reply implemented; Dot retest pending (DOT-QA-005).",
       "acceptance_owner": "owner"
     },
     {
@@ -2049,17 +2051,32 @@
       "original_wording": "Branch from a selected message without mutating other histories or automatically rerunning external effects.",
       "priority": "P2",
       "applicability": "required",
-      "implementation_locations": [],
-      "production_entry_points": [],
-      "runtime_callers": [],
-      "config_state": "opt_in_disabled",
-      "runtime_integrated": false,
+      "implementation_locations": [
+        "crates/memory/src/workspace_ui.rs",
+        "crates/controller/src/lib.rs",
+        "crates/api/src/workspace_api.rs",
+        "crates/dashboard/src/views.rs"
+      ],
+      "production_entry_points": [
+        "POST /v1/threads/{id}/branch",
+        "GET /v1/threads/{id}/branch",
+        "POST /dashboard/threads/branch"
+      ],
+      "runtime_callers": [
+        "DurableStore::branch_thread",
+        "DurableStore::get_thread_branch",
+        "ControllerService"
+      ],
+      "config_state": "enabled",
+      "runtime_integrated": true,
       "production_enabled": false,
       "live_external_verified": false,
-      "evidence_path": "",
-      "verdict": "NOT_IMPLEMENTED",
-      "defect_refs": [],
-      "remaining_work": "Implement conversation branching and message editing without mutating prior branch histories.",
+      "evidence_path": "tests/dot_qa_010_thread_branching.rs",
+      "verdict": "PARTIAL",
+      "defect_refs": [
+        "DOT-QA-010"
+      ],
+      "remaining_work": "Dot independent browser retest pending; branch ancestry implemented, original preserved, no replay of completed consequential actions. Message editing still open.",
       "acceptance_owner": "owner"
     },
     {
@@ -2089,8 +2106,10 @@
       "live_external_verified": false,
       "evidence_path": "tests/ingestion_and_universal_search.rs",
       "verdict": "PASS",
-      "defect_refs": [],
-      "remaining_work": "None.",
+      "defect_refs": [
+        "DOT-QA-009"
+      ],
+      "remaining_work": "Universal search now includes artifacts and thread titles in exact scope; Dot retest pending (DOT-QA-009).",
       "acceptance_owner": "owner"
     },
     {
@@ -2272,9 +2291,10 @@
       "evidence_path": "tests/review_queue_and_dashboard.rs",
       "verdict": "PASS",
       "defect_refs": [
-        "DEF-008"
+        "DEF-008",
+        "DOT-QA-006"
       ],
-      "remaining_work": "None.",
+      "remaining_work": "Browser memory inspection/correction/deletion implemented; Dot retest pending (DOT-QA-006).",
       "acceptance_owner": "owner"
     },
     {
@@ -2467,9 +2487,11 @@
       "evidence_path": "tests/def004_multimodal_docs.rs",
       "verdict": "PASS",
       "defect_refs": [
-        "DEF-004"
+        "DEF-004",
+        "DOT-QA-007",
+        "DOT-QA-008"
       ],
-      "remaining_work": "Pure-Rust .md/.txt/.csv/.pdf/.docx/.xlsx QA verified; .pptx remains P2 backlog under DEF-004.",
+      "remaining_work": "PDF physical-page citation and Flate extraction repaired; Dot retest pending (DOT-QA-007/-008). .pptx remains P2 backlog under DEF-004.",
       "acceptance_owner": "owner"
     },
     {
@@ -4743,8 +4765,10 @@
       "live_external_verified": false,
       "evidence_path": "tests/ma7_obsidian_cli_and_ui.rs",
       "verdict": "PASS",
-      "defect_refs": [],
-      "remaining_work": "Optional operator-triggered CLI workflow.",
+      "defect_refs": [
+        "DOT-QA-011"
+      ],
+      "remaining_work": "Obsidian canonical serialization + revision comparison implemented; Dot retest pending (DOT-QA-011).",
       "acceptance_owner": "owner"
     },
     {

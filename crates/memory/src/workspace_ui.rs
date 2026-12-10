@@ -27,6 +27,17 @@ pub struct ConversationMessageView {
     pub created_at_ms: i64,
 }
 
+/// Durable record of a conversation branch's origin (`UI-02`, DOT-QA-010).
+/// `branch_thread_id` is the new thread created by branching; the parent thread and the
+/// message branched from are never modified or truncated by the branch operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadBranchView {
+    pub branch_thread_id: String,
+    pub parent_thread_id: String,
+    pub branched_from_message_id: String,
+    pub created_at_ms: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceArtifactView {
     pub artifact_id: String,
@@ -160,6 +171,133 @@ impl DurableStore {
         })
     }
 
+    fn ensure_thread_branch_table(&self) -> Result<(), ContractError> {
+        // Lazily created so pre-existing databases gain the table without a
+        // migration edit to the shared store bootstrap.
+        self.conn
+            .execute(
+                "CREATE TABLE IF NOT EXISTS thread_branches (
+                    branch_thread_id TEXT PRIMARY KEY
+                        REFERENCES conversation_threads(thread_id) ON DELETE CASCADE,
+                    parent_thread_id TEXT NOT NULL
+                        REFERENCES conversation_threads(thread_id) ON DELETE CASCADE,
+                    branched_from_message_id TEXT NOT NULL
+                        REFERENCES conversation_messages(message_id),
+                    created_at_ms INTEGER NOT NULL
+                 )",
+                [],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    /// Returns the recorded branch origin for `thread_id`, if it is a branch (`UI-02`).
+    pub fn get_thread_branch(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<ThreadBranchView>, ContractError> {
+        self.ensure_thread_branch_table()?;
+        self.conn
+            .query_row(
+                "SELECT branch_thread_id, parent_thread_id, branched_from_message_id, created_at_ms
+                 FROM thread_branches WHERE branch_thread_id = ?1",
+                [thread_id],
+                |r| {
+                    Ok(ThreadBranchView {
+                        branch_thread_id: r.get(0)?,
+                        parent_thread_id: r.get(1)?,
+                        branched_from_message_id: r.get(2)?,
+                        created_at_ms: r.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(storage)
+    }
+
+    /// Branches `parent_thread_id` from `message_id` into a new thread (`UI-02`, DOT-QA-010).
+    ///
+    /// The branch copies the parent history *through* the selected message (inclusive) with
+    /// new stable message identities, in the parent's exact scope, and records its origin in
+    /// `thread_branches`. The original thread and its messages are never modified, truncated,
+    /// or replayed: branching writes only the new thread, its copied messages, and the origin
+    /// row — no tasks, effects, approvals, or outbox events are created.
+    pub fn branch_thread(
+        &mut self,
+        parent_thread_id: &str,
+        message_id: &str,
+        new_thread_id: &str,
+        title: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(ConversationThreadView, ThreadBranchView), ContractError> {
+        if new_thread_id.trim().is_empty() {
+            return Err(ContractError::InvalidState(
+                "branch thread_id must be non-empty".into(),
+            ));
+        }
+        self.ensure_storage_writable()?;
+        self.ensure_thread_branch_table()?;
+        let parent = self.get_thread(parent_thread_id)?;
+        let messages = self.get_thread_messages(parent_thread_id)?;
+        let pos = messages
+            .iter()
+            .position(|m| m.message_id == message_id)
+            .ok_or_else(|| {
+                ContractError::NotFound(format!(
+                    "message {message_id} not found in thread {parent_thread_id}"
+                ))
+            })?;
+        let branch_title = title
+            .filter(|t| !t.trim().is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("Branch of {}", parent.title));
+        self.conn
+            .execute(
+                "INSERT INTO conversation_threads
+                 (thread_id, scope, title, model_id, archived, created_at_ms, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, 0, ?5, ?5)",
+                params![new_thread_id, parent.scope, branch_title, parent.model_id, now_ms],
+            )
+            .map_err(storage)?;
+        for m in &messages[..=pos] {
+            let copied_id = self.next_id(
+                "msg",
+                now_ms,
+                &format!("{new_thread_id}:branch-from:{}", m.message_id),
+            );
+            self.conn
+                .execute(
+                    "INSERT INTO conversation_messages
+                     (message_id, thread_id, role, content, model_id, created_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        copied_id,
+                        new_thread_id,
+                        m.role,
+                        m.content,
+                        m.model_id,
+                        m.created_at_ms
+                    ],
+                )
+                .map_err(storage)?;
+        }
+        self.conn
+            .execute(
+                "INSERT INTO thread_branches
+                 (branch_thread_id, parent_thread_id, branched_from_message_id, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![new_thread_id, parent_thread_id, message_id, now_ms],
+            )
+            .map_err(storage)?;
+        let branch = ThreadBranchView {
+            branch_thread_id: new_thread_id.to_string(),
+            parent_thread_id: parent_thread_id.to_string(),
+            branched_from_message_id: message_id.to_string(),
+            created_at_ms: now_ms,
+        };
+        Ok((self.get_thread(new_thread_id)?, branch))
+    }
+
     pub fn get_thread(&self, thread_id: &str) -> Result<ConversationThreadView, ContractError> {
         self.conn
             .query_row(
@@ -273,6 +411,9 @@ impl DurableStore {
         content: &str,
         now_ms: i64,
     ) -> Result<WorkspaceArtifactView, ContractError> {
+        if artifact_id.starts_with(crate::workbook::WORKBOOK_PREFIX) {
+            return Err(ContractError::PolicyDenied { reason: "verified workbook is immutable".into() });
+        }
         self.ensure_storage_writable()?;
         let sha = sha256_hex(content.as_bytes());
         self.conn
@@ -467,7 +608,9 @@ impl DurableStore {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT artifact_id, scope, title, format, content, content_sha256, status, version
+                "SELECT artifact_id, scope, title, format,
+                   CASE WHEN substr(artifact_id,1,10)='xlsx-task-' THEN '' ELSE content END,
+                   content_sha256, status, version
                  FROM workspace_artifacts
                  WHERE (?1 IS NULL OR scope = ?1)
                  ORDER BY updated_at_ms DESC, artifact_id ASC",

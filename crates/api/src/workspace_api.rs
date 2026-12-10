@@ -15,12 +15,13 @@ use cognitive_cognition::{WorkflowDefinition, WorkflowDryRunReport};
 use cognitive_contracts::ops::CaptureInboxRequest;
 use cognitive_contracts::ContractError;
 use cognitive_dashboard::{
-    render_connectors_html, render_evolution_html, render_intelligence_html, render_models_html,
-    render_observatory_html, render_projects_html, render_search_html, render_workflow_graph_html,
-    render_workflows_html, render_workspace_html, EvalRecordSummary, ModelLabEntry,
-    SoakSampleSummary,
+    render_connectors_html, render_evolution_html, render_intelligence_html, render_memory_html,
+    render_models_html, render_observatory_html, render_projects_html, render_search_html,
+    render_workflow_graph_html, render_workflows_html, render_workspace_html, EvalRecordSummary,
+    ModelLabEntry, SoakSampleSummary,
 };
 use cognitive_engineering::self_rewrite::FaultCluster;
+use cognitive_inference::InferenceBackend;
 use cognitive_memory::automation::{WorkflowRunView, WorkflowVersionView};
 use cognitive_memory::compartments::{CompartmentKind, CompartmentView, ConnectorView};
 use cognitive_memory::evolution::{
@@ -33,13 +34,15 @@ use cognitive_memory::evolution_e3::{
 };
 use cognitive_memory::ingestion::UniversalSearchHit;
 use cognitive_memory::intelligence_d::DecisionJournalEntry;
+use cognitive_memory::world::{FactInput, WorldAnswer};
+use cognitive_memory::RetrievedMemory;
 use cognitive_memory::research_and_projects::{
     CitedResearchReport, PeriodReviewSummary, ProjectBoardView, ResearchIngestResult,
     ResearchSourceSummary,
 };
 use cognitive_memory::sync_assistant::NotificationView;
 use cognitive_memory::workspace_ui::{
-    ConversationMessageView, ConversationThreadView, WorkspaceArtifactView,
+    ConversationMessageView, ConversationThreadView, ThreadBranchView, WorkspaceArtifactView,
 };
 use serde::{Deserialize, Serialize};
 
@@ -119,6 +122,49 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
         &self,
         thread_id: &str,
     ) -> Result<Vec<ConversationMessageView>, ContractError>;
+    /// Branches a thread from one of its messages (DOT-QA-010). Returns the new branch
+    /// thread plus its recorded origin; the parent thread is never modified.
+    fn branch_thread(
+        &mut self,
+        parent_thread_id: &str,
+        message_id: &str,
+        new_thread_id: &str,
+        title: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(ConversationThreadView, ThreadBranchView), ContractError>;
+    fn get_thread_branch(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<ThreadBranchView>, ContractError>;
+
+    /// Owner memory inspection/correction/deletion for the browser Memory page
+    /// (DOT-QA-006, `UI-10`). These delegate to the same store operations the
+    /// CLI uses, so browser and CLI outcomes agree.
+    fn lookup_world_fact(
+        &self,
+        scope: &str,
+        subject: &str,
+        relation: &str,
+        now_ms: i64,
+    ) -> Result<WorldAnswer, ContractError>;
+    fn search_memory_scoped(
+        &self,
+        query: &str,
+        allowed_scopes: &[&str],
+        now_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<RetrievedMemory>, ContractError>;
+    fn record_owner_fact(
+        &mut self,
+        fact: &FactInput,
+        replaces: Option<&str>,
+        now_ms: i64,
+    ) -> Result<String, ContractError>;
+    fn forget_owner_fact(
+        &mut self,
+        record_id: &str,
+        now_ms: i64,
+    ) -> Result<Vec<String>, ContractError>;
 
     fn list_workspace_artifacts(
         &self,
@@ -371,9 +417,14 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
 pub(crate) fn extended_dashboard_routes() -> Router<ApiServerState> {
     Router::new()
         .route("/dashboard/search", get(handle_dash_search))
+        .route("/dashboard/memory", get(handle_dash_memory))
+        .route("/dashboard/memory/record", post(handle_dash_memory_record))
+        .route("/dashboard/memory/forget", post(handle_dash_memory_forget))
         .route("/dashboard/workspace", get(handle_dash_workspace))
         .route("/dashboard/threads", post(handle_dash_create_thread))
         .route("/dashboard/threads/message", post(handle_dash_thread_message))
+        .route("/dashboard/threads/send", post(handle_dash_thread_send))
+        .route("/dashboard/threads/branch", post(handle_dash_branch_thread))
         .route("/dashboard/artifacts", post(handle_dash_save_artifact))
         .route("/dashboard/artifacts/verify", post(handle_dash_verify_artifact))
         .route("/dashboard/connectors", get(handle_dash_connectors))
@@ -429,6 +480,10 @@ pub(crate) fn extended_v1_routes() -> Router<ApiServerState> {
         .route(
             "/v1/threads/{id}/messages",
             get(handle_v1_list_thread_messages).post(handle_v1_append_thread_message),
+        )
+        .route(
+            "/v1/threads/{id}/branch",
+            get(handle_v1_get_thread_branch).post(handle_v1_branch_thread),
         )
         .route(
             "/v1/artifacts",
@@ -576,6 +631,25 @@ struct DashThreadMsgForm {
     thread_id: String,
     role: String,
     content: String,
+    now_ms: Option<i64>,
+}
+
+/// Send form for the browser "Send & Generate Reply" action (DOT-QA-005).
+/// Unlike `DashThreadMsgForm` (manual appends), this has no `role`: the owner
+/// message is always role `owner` and the reply is always model-generated.
+#[derive(Debug, Deserialize)]
+struct DashThreadSendForm {
+    thread_id: String,
+    content: String,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashBranchThreadForm {
+    thread_id: String,
+    message_id: String,
+    new_thread_id: Option<String>,
+    title: Option<String>,
     now_ms: Option<i64>,
 }
 
@@ -735,6 +809,20 @@ pub struct AppendMessageWire {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct BranchThreadWire {
+    pub message_id: String,
+    pub thread_id: Option<String>,
+    pub title: Option<String>,
+    pub now_ms: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BranchThreadResponse {
+    pub thread: ConversationThreadView,
+    pub branch: ThreadBranchView,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct SaveArtifactWire {
     pub artifact_id: String,
     pub scope: String,
@@ -889,6 +977,7 @@ fn render_workspace_for(
     scope: Option<&str>,
     selected_thread: Option<&str>,
     announcement: Option<&str>,
+    chat_label: Option<String>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let threads = ctl.list_threads(scope, false).map_err(map_error_response)?;
     let chosen_id = selected_thread.or_else(|| threads.first().map(|t| t.thread_id.as_str()));
@@ -905,7 +994,14 @@ fn render_workspace_for(
         &messages,
         &artifacts,
         announcement,
+        chat_label.as_deref(),
     )))
+}
+
+fn chat_label_for(state: &ApiServerState) -> Option<String> {
+    state
+        .chat_inference_config()
+        .map(|cfg| format!("llama_http:{}", cfg.model_id))
 }
 
 async fn handle_dash_workspace(
@@ -913,7 +1009,13 @@ async fn handle_dash_workspace(
     Query(q): Query<WorkspaceQuery>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let ctl = state.controller.lock().expect("controller mutex");
-    render_workspace_for(ctl.as_ref(), q.scope.as_deref(), q.thread_id.as_deref(), None)
+    render_workspace_for(
+        ctl.as_ref(),
+        q.scope.as_deref(),
+        q.thread_id.as_deref(),
+        None,
+        chat_label_for(&state),
+    )
 }
 
 async fn handle_dash_create_thread(
@@ -926,7 +1028,13 @@ async fn handle_dash_create_thread(
         .create_thread(&form.thread_id, &form.scope, &form.title, &form.model_id, now_ms)
         .map_err(map_error_response)?;
     let msg = format!("Created thread {}", created.thread_id);
-    render_workspace_for(ctl.as_ref(), None, Some(&created.thread_id), Some(&msg))
+    render_workspace_for(
+        ctl.as_ref(),
+        None,
+        Some(&created.thread_id),
+        Some(&msg),
+        chat_label_for(&state),
+    )
 }
 
 async fn handle_dash_thread_message(
@@ -939,7 +1047,129 @@ async fn handle_dash_thread_message(
         .append_thread_message(&form.thread_id, &form.role, &form.content, None, now_ms)
         .map_err(map_error_response)?;
     let msg = format!("Added message {} to {}", appended.message_id, form.thread_id);
-    render_workspace_for(ctl.as_ref(), None, Some(&form.thread_id), Some(&msg))
+    render_workspace_for(
+        ctl.as_ref(),
+        None,
+        Some(&form.thread_id),
+        Some(&msg),
+        chat_label_for(&state),
+    )
+}
+
+/// DOT-QA-005: browser Send. Appends the owner message, then routes to the
+/// explicitly configured isolated loopback inference backend for a model reply
+/// (stored with the backend id as provenance). When no backend is configured,
+/// or generation fails, the owner message stays saved and the page says so
+/// honestly — no reply is ever fabricated. The controller lock is released
+/// while inference runs so a slow model cannot block other dashboard requests.
+async fn handle_dash_thread_send(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashThreadSendForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let content = form.content.trim().to_string();
+    let history: Vec<(String, String)> = {
+        let mut ctl = state.controller.lock().expect("controller mutex");
+        ctl.append_thread_message(&form.thread_id, "owner", &content, None, now_ms)
+            .map_err(map_error_response)?;
+        let messages = ctl
+            .get_thread_messages(&form.thread_id)
+            .map_err(map_error_response)?;
+        let mut history = vec![(
+            "system".to_string(),
+            "You are the local CognitiveOS assistant. Answer briefly and only from the conversation; do not invent facts.".to_string(),
+        )];
+        for m in messages.iter().rev().take(8).rev() {
+            history.push((m.role.clone(), m.content.clone()));
+        }
+        history
+    };
+    let Some(cfg) = state.chat_inference_config() else {
+        let ctl = state.controller.lock().expect("controller mutex");
+        return render_workspace_for(
+            ctl.as_ref(),
+            None,
+            Some(&form.thread_id),
+            Some(
+                "Message saved. Model reply unavailable: no isolated inference endpoint is \
+                 configured for this controller — no reply was fabricated.",
+            ),
+            None,
+        );
+    };
+    let generated = tokio::task::spawn_blocking(move || {
+        let backend = cognitive_inference::LocalHttpLlamaBackend::new_loopback(
+            cfg.endpoint,
+            cfg.model_id,
+            256,
+            std::time::Duration::from_secs(120),
+        )?;
+        let (text, _usage) = backend.complete_chat(&history)?;
+        Ok::<(String, String), ContractError>((text, backend.backend_id().to_string()))
+    })
+    .await;
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let msg = match generated {
+        Ok(Ok((reply, backend_id))) => {
+            match ctl.append_thread_message(
+                &form.thread_id,
+                "assistant",
+                &reply,
+                Some(&backend_id),
+                now_ms,
+            ) {
+                Ok(_) => format!("Model reply received from {backend_id}."),
+                Err(err) => format!(
+                    "Model reply from {backend_id} could not be stored: {err}. No reply was shown as received."
+                ),
+            }
+        }
+        Ok(Err(err)) => format!(
+            "Model reply unavailable: {err}. Your message was saved; no reply was fabricated."
+        ),
+        Err(err) => format!(
+            "Model reply unavailable: inference task failed ({err}). Your message was saved; no reply was fabricated."
+        ),
+    };
+    render_workspace_for(
+        ctl.as_ref(),
+        None,
+        Some(&form.thread_id),
+        Some(&msg),
+        chat_label_for(&state),
+    )
+}
+
+async fn handle_dash_branch_thread(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashBranchThreadForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let new_thread_id = form
+        .new_thread_id
+        .clone()
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| format!("branch-{}-{}", form.thread_id, form.message_id));
+    let (branch, origin) = ctl
+        .branch_thread(
+            &form.thread_id,
+            &form.message_id,
+            &new_thread_id,
+            form.title.as_deref(),
+            clock_or_system_ms(form.now_ms),
+        )
+        .map_err(map_error_response)?;
+    let msg = format!(
+        "Branched thread {} from message {} of {}",
+        branch.thread_id, origin.branched_from_message_id, origin.parent_thread_id
+    );
+    render_workspace_for(
+        ctl.as_ref(),
+        None,
+        Some(&branch.thread_id),
+        Some(&msg),
+        chat_label_for(&state),
+    )
 }
 
 async fn handle_dash_save_artifact(
@@ -959,7 +1189,7 @@ async fn handle_dash_save_artifact(
         )
         .map_err(map_error_response)?;
     let msg = format!("Saved artifact {} v{} ({})", art.artifact_id, art.version, art.status);
-    render_workspace_for(ctl.as_ref(), None, None, Some(&msg))
+    render_workspace_for(ctl.as_ref(), None, None, Some(&msg), chat_label_for(&state))
 }
 
 async fn handle_dash_verify_artifact(
@@ -972,7 +1202,165 @@ async fn handle_dash_verify_artifact(
         .verify_workspace_artifact(&form.artifact_id, &form.expected_sha256, now_ms)
         .map_err(map_error_response)?;
     let msg = format!("Verified artifact {} v{}", art.artifact_id, art.version);
-    render_workspace_for(ctl.as_ref(), None, None, Some(&msg))
+    render_workspace_for(ctl.as_ref(), None, None, Some(&msg), chat_label_for(&state))
+}
+
+/// DOT-QA-006: browser memory inspection, correction and deletion. All three
+/// actions use the same store operations as the CLI, so outcomes agree.
+#[derive(Debug, Default, Deserialize)]
+struct MemoryQuery {
+    scope: Option<String>,
+    subject: Option<String>,
+    relation: Option<String>,
+    q: Option<String>,
+    search_scope: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashMemoryRecordForm {
+    scope: String,
+    subject: String,
+    relation: String,
+    statement: String,
+    source_ref: String,
+    replaces: Option<String>,
+    now_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashMemoryForgetForm {
+    record_id: String,
+    now_ms: Option<i64>,
+}
+
+fn render_memory_for(
+    ctl: &dyn ExtendedWorkspaceHost,
+    scope: &str,
+    subject: &str,
+    relation: &str,
+    search_query: &str,
+    search_scope: &str,
+    announcement: Option<&str>,
+    now_ms: i64,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let answer = if !subject.trim().is_empty() && !relation.trim().is_empty() {
+        Some(
+            ctl.lookup_world_fact(scope, subject, relation, now_ms)
+                .map_err(map_error_response)?,
+        )
+    } else {
+        None
+    };
+    let scopes = parse_csv_list(Some(search_scope), &["personal", "inbox.personal"]);
+    let scope_refs: Vec<&str> = scopes.iter().map(String::as_str).collect();
+    let results = if search_query.trim().is_empty() {
+        Vec::new()
+    } else {
+        ctl.search_memory_scoped(search_query, &scope_refs, now_ms, 50)
+            .map_err(map_error_response)?
+    };
+    Ok(Html(render_memory_html(
+        scope,
+        subject,
+        relation,
+        answer.as_ref(),
+        search_query,
+        search_scope,
+        &results,
+        announcement,
+    )))
+}
+
+async fn handle_dash_memory(
+    State(state): State<ApiServerState>,
+    Query(q): Query<MemoryQuery>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(None);
+    let ctl = state.controller.lock().expect("controller mutex");
+    render_memory_for(
+        ctl.as_ref(),
+        q.scope.as_deref().unwrap_or("personal"),
+        q.subject.as_deref().unwrap_or(""),
+        q.relation.as_deref().unwrap_or(""),
+        q.q.as_deref().unwrap_or(""),
+        q.search_scope.as_deref().unwrap_or("personal,inbox.personal"),
+        None,
+        now_ms,
+    )
+}
+
+async fn handle_dash_memory_record(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashMemoryRecordForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let fact = FactInput {
+        subject: form.subject.clone(),
+        relation: form.relation.clone(),
+        statement: form.statement.clone(),
+        source_ref: form.source_ref.clone(),
+        scope: form.scope.clone(),
+        expires_at_ms: None,
+    };
+    let replaces = form.replaces.clone().filter(|r| !r.trim().is_empty());
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let (msg, scope, subject, relation) = match ctl
+        .record_owner_fact(&fact, replaces.as_deref(), now_ms)
+    {
+        Ok(record_id) => (
+            match &replaces {
+                Some(old) => format!(
+                    "Correction recorded as {record_id}; it supersedes source {old}. Look the fact up again to confirm the sources now agree."
+                ),
+                None => format!("Recorded fact {record_id}."),
+            },
+            form.scope.clone(),
+            form.subject.clone(),
+            form.relation.clone(),
+        ),
+        Err(err) => (
+            format!("Could not record fact: {err}"),
+            form.scope.clone(),
+            form.subject.clone(),
+            form.relation.clone(),
+        ),
+    };
+    render_memory_for(
+        ctl.as_ref(),
+        &scope,
+        &subject,
+        &relation,
+        "",
+        "personal,inbox.personal",
+        Some(&msg),
+        now_ms,
+    )
+}
+
+async fn handle_dash_memory_forget(
+    State(state): State<ApiServerState>,
+    Form(form): Form<DashMemoryForgetForm>,
+) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let now_ms = clock_or_system_ms(form.now_ms);
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let msg = match ctl.forget_owner_fact(&form.record_id, now_ms) {
+        Ok(purged) => format!(
+            "Forgot record {} ({} record(s) purged, including derivatives). A tombstone was recorded so restored backups purge it before retrieval.",
+            form.record_id,
+            purged.len()
+        ),
+        Err(err) => format!("Could not forget record {}: {err}", form.record_id),
+    };
+    render_memory_for(
+        ctl.as_ref(),
+        "personal",
+        "",
+        "",
+        "",
+        "personal,inbox.personal",
+        Some(&msg),
+        now_ms,
+    )
 }
 
 fn render_connectors_for(
@@ -1512,6 +1900,39 @@ async fn handle_v1_append_thread_message(
     )
     .map(Json)
     .map_err(map_error_response)
+}
+
+async fn handle_v1_branch_thread(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<BranchThreadWire>,
+) -> Result<Json<BranchThreadResponse>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = state.controller.lock().expect("controller mutex");
+    let new_thread_id = body
+        .thread_id
+        .clone()
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| format!("branch-{id}-{}", body.message_id));
+    let (thread, branch) = ctl
+        .branch_thread(
+            &id,
+            &body.message_id,
+            &new_thread_id,
+            body.title.as_deref(),
+            clock_or_system_ms(body.now_ms),
+        )
+        .map_err(map_error_response)?;
+    Ok(Json(BranchThreadResponse { thread, branch }))
+}
+
+async fn handle_v1_get_thread_branch(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Option<ThreadBranchView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let ctl = state.controller.lock().expect("controller mutex");
+    ctl.get_thread_branch(&id)
+        .map(Json)
+        .map_err(map_error_response)
 }
 
 async fn handle_v1_list_artifacts(
@@ -2455,6 +2876,33 @@ struct TickDreamsWire {
     now_ms: Option<i64>,
 }
 
+/// DOT-QA-004: turns an expected dream denial into a clear, actionable
+/// in-page message. The caller stays on the Evolution page and no dream run
+/// starts, so the denial never discards navigation to raw JSON.
+fn evolution_denial_message(err: &ContractError, action: &str, scope: &str) -> String {
+    match err {
+        ContractError::PolicyDenied { reason }
+            if reason.contains("paused") || reason.contains("global_pause") =>
+        {
+            format!(
+                "{action} denied by policy: {reason}. No dream run was started. Enable opt-in \
+                 experiments (and clear any global pause) to run dreams."
+            )
+        }
+        ContractError::PolicyDenied { reason } if reason.contains("budget") => format!(
+            "{action} denied by policy: {reason}. No dream run was started."
+        ),
+        ContractError::InvalidState(reason) if reason.contains("no active episodes") => {
+            format!(
+                "{action}: no active experience episodes in scope '{scope}' to dream on. \
+                 Record episodes in this scope first — for example, complete a verified task — \
+                 then run {action} again."
+            )
+        }
+        other => format!("{action} did not run: {other}. No dream run was started."),
+    }
+}
+
 async fn handle_dash_consolidation_dream(
     State(state): State<ApiServerState>,
     Form(form): Form<DashConsolidateForm>,
@@ -2462,10 +2910,11 @@ async fn handle_dash_consolidation_dream(
     let now_ms = clock_or_system_ms(form.now_ms);
     let key = format!("dash-consolidation:{}:{now_ms}", form.scope);
     let mut ctl = state.controller.lock().expect("controller mutex");
-    let (run, _, _) = ctl
-        .run_consolidation_dream(&form.scope, &key, 256, now_ms)
-        .map_err(map_error_response)?;
-    render_evolution_page(ctl.as_ref(), Some(&run.summary))
+    let msg = match ctl.run_consolidation_dream(&form.scope, &key, 256, now_ms) {
+        Ok((run, _, _)) => run.summary,
+        Err(err) => evolution_denial_message(&err, "Consolidation", &form.scope),
+    };
+    render_evolution_page(ctl.as_ref(), Some(&msg))
 }
 
 async fn handle_dash_compaction_dream(
@@ -2475,10 +2924,12 @@ async fn handle_dash_compaction_dream(
     let now_ms = clock_or_system_ms(form.now_ms);
     let key = format!("dash-compaction:{}:{now_ms}", form.scope);
     let mut ctl = state.controller.lock().expect("controller mutex");
-    let (run, _, _) = ctl
-        .run_forgetting_compaction_dream(&form.scope, &key, form.max_age_ms, now_ms)
-        .map_err(map_error_response)?;
-    render_evolution_page(ctl.as_ref(), Some(&run.summary))
+    let msg = match ctl.run_forgetting_compaction_dream(&form.scope, &key, form.max_age_ms, now_ms)
+    {
+        Ok((run, _, _)) => run.summary,
+        Err(err) => evolution_denial_message(&err, "Compaction", &form.scope),
+    };
+    render_evolution_page(ctl.as_ref(), Some(&msg))
 }
 
 async fn handle_v1_run_consolidation_dream(

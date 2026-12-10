@@ -195,12 +195,104 @@ impl LocalHttpLlamaBackend {
         self.backend_name = format!("llama_http:{}|{prompt_trace_tag}", self.model_id);
         self
     }
+
+    /// Free-form chat completion for browser thread replies (DOT-QA-005, `UI-01`).
+    /// Unlike the classification path this sends no JSON-schema constraint: the
+    /// model answers in prose. `history` is `(role, content)` pairs (`system`,
+    /// `owner`/`user`, `assistant`); roles are normalised to the chat API's
+    /// `system`/`user`/`assistant`. An empty or whitespace-only reply is an
+    /// error so callers never persist a fabricated-looking blank model message.
+    pub fn complete_chat(
+        &self,
+        history: &[(String, String)],
+    ) -> Result<(String, TokenUsage), ContractError> {
+        if history.is_empty() {
+            return Err(ContractError::InvalidState(
+                "chat completion requires at least one message".into(),
+            ));
+        }
+        let messages: Vec<serde_json::Value> = history
+            .iter()
+            .map(|(role, content)| {
+                let api_role = match role.as_str() {
+                    "assistant" => "assistant",
+                    "system" => "system",
+                    _ => "user",
+                };
+                serde_json::json!({ "role": api_role, "content": content })
+            })
+            .collect();
+        let prompt_chars: usize = history.iter().map(|(_, c)| c.len()).sum();
+        let payload = serde_json::json!({
+            "model": self.model_id,
+            "temperature": 0.0,
+            "max_tokens": self.max_tokens,
+            "chat_template_kwargs": { "enable_thinking": false },
+            "messages": messages,
+        });
+        let resp: serde_json::Value = self
+            .client
+            .post(&self.endpoint)
+            .json(&payload)
+            .send()
+            .map_err(|e| ContractError::Storage(format!("llama-server request failed: {e}")))?
+            .error_for_status()
+            .map_err(|e| ContractError::Storage(format!("llama-server HTTP error: {e}")))?
+            .json()
+            .map_err(|e| ContractError::Serialization(format!("llama-server JSON decode: {e}")))?;
+        let content = resp
+            .pointer("/choices/0/message/content")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| {
+                ContractError::Serialization(
+                    "missing /choices/0/message/content in llama-server response".to_string(),
+                )
+            })?;
+        if content.is_empty() {
+            return Err(ContractError::MalformedInference {
+                attempts: 1,
+                reason: "llama-server returned an empty chat reply".into(),
+            });
+        }
+        let prompt_tokens = resp
+            .pointer("/usage/prompt_tokens")
+            .and_then(|v| v.as_u64())
+            .map(|n| n.min(u32::MAX as u64) as u32)
+            .unwrap_or_else(|| ((prompt_chars / 4) as u32).max(1));
+        let completion_tokens = resp
+            .pointer("/usage/completion_tokens")
+            .and_then(|v| v.as_u64())
+            .map(|n| n.min(u32::MAX as u64) as u32)
+            .unwrap_or_else(|| ((content.len() / 4) as u32).max(1));
+        Ok((
+            content,
+            TokenUsage { prompt_tokens, completion_tokens },
+        ))
+    }
 }
 
 fn is_loopback_http_url(url: &str) -> bool {
     url.starts_with("http://127.0.0.1:")
         || url.starts_with("http://localhost:")
         || url.starts_with("http://[::1]:")
+}
+
+/// Validates that an inference endpoint is a loopback-only HTTP URL, without
+/// constructing any HTTP client. Safe to call inside an async context: building
+/// a `reqwest::blocking` client there panics on drop, so startup validation
+/// must not construct one (DOT-QA-005).
+pub fn validate_loopback_http_url(url: &str) -> Result<(), ContractError> {
+    if is_loopback_http_url(url) {
+        Ok(())
+    } else {
+        Err(ContractError::PolicyDenied {
+            reason: format!(
+                "unauthenticated non-loopback inference endpoint '{url}' rejected"
+            ),
+        })
+    }
 }
 
 impl InferenceBackend for LocalHttpLlamaBackend {
@@ -331,9 +423,8 @@ impl InferenceBackend for LocalHttpLlamaBackend {
             },
         ))
     }
-}
 
-/// Explicitly labeled synthetic fixture backend for deterministic acceptance tests (§8.1, §17).
+}
 /// Reports `is_test_fake() == true` so production policy rejects it unless explicitly opted in.
 pub struct LabeledFixtureClassifierBackend {
     scripted_raw_responses: Mutex<VecDeque<String>>,

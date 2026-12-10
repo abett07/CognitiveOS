@@ -626,7 +626,7 @@ impl DurableStore {
             let mut stmt = self
                 .conn
                 .prepare(
-                    "SELECT commitment_id, title, due_local_date, due_at_ms, updated_at_ms
+                    "SELECT commitment_id, title, due_local_date, due_at_ms, updated_at_ms, origin_inbox_id
                      FROM commitments
                      WHERE status = 'upcoming'",
                 )
@@ -639,11 +639,12 @@ impl DurableStore {
                         r.get::<_, Option<String>>(2)?,
                         r.get::<_, Option<i64>>(3)?,
                         r.get::<_, i64>(4)?,
+                        r.get::<_, String>(5)?,
                     ))
                 })
                 .map_err(|e| ContractError::Storage(e.to_string()))?;
             for row in rows {
-                let (cid, title, due_date, due_ms, updated_ms) =
+                let (cid, title, due_date, due_ms, updated_ms, origin_inbox_id) =
                     row.map_err(|e| ContractError::Storage(e.to_string()))?;
                 let entry = TodayEntry {
                     item_id: cid,
@@ -660,6 +661,7 @@ impl DurableStore {
                     },
                     next_action: "complete_commitment".to_string(),
                     source_refreshed_at_ms: updated_ms,
+                    origin_inbox_id: Some(origin_inbox_id),
                 };
                 if entry.due_sort_ms.is_some() {
                     scheduled_items.push(entry);
@@ -704,6 +706,7 @@ impl DurableStore {
                     reason_shown: format!("scheduled reminder (delivery_state={deliv})"),
                     next_action: "acknowledge_or_snooze".to_string(),
                     source_refreshed_at_ms: now_ms,
+                    origin_inbox_id: None,
                 });
             }
         }
@@ -742,6 +745,7 @@ impl DurableStore {
                     reason_shown: reason.unwrap_or_else(|| format!("task in {st}")),
                     next_action: "open_needs_review".to_string(),
                     source_refreshed_at_ms: updated_ms,
+                    origin_inbox_id: None,
                 });
             }
         }

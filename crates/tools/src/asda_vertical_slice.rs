@@ -361,6 +361,19 @@ pub fn build_valid_xlsx_from_rows(
     source_provenance: &str,
     rows: &[Vec<String>],
 ) -> Result<Vec<u8>, ContractError> {
+    build_xlsx(sheet_title, source_provenance, rows, false)
+}
+
+/// Preserve text labels and convert only canonical, precisely representable integers in data rows.
+pub fn build_typed_xlsx_from_rows(
+    sheet_title: &str, source_provenance: &str, rows: &[Vec<String>],
+) -> Result<Vec<u8>, ContractError> {
+    build_xlsx(sheet_title, source_provenance, rows, true)
+}
+
+fn build_xlsx(
+    sheet_title: &str, source_provenance: &str, rows: &[Vec<String>], typed: bool,
+) -> Result<Vec<u8>, ContractError> {
     let clean_title = sanitize_sheet_title(sheet_title)?;
     let clean_provenance = source_provenance.trim();
     if clean_provenance.is_empty() {
@@ -404,8 +417,15 @@ pub fn build_valid_xlsx_from_rows(
         let excel_row = row_idx + 1;
         sheet_rows_xml.push_str(&format!("<row r=\"{excel_row}\">"));
         for (col_idx, cell) in row.iter().enumerate() {
-            if let Some(ss_idx) = intern_string(cell) {
-                let col_ref = excel_column_name(col_idx);
+            let col_ref = excel_column_name(col_idx);
+            let trimmed = cell.trim();
+            if typed && row_idx >= 2 && trimmed.len() <= 15
+                && trimmed.parse::<i64>().is_ok_and(|number| number.to_string() == trimmed)
+            {
+                sheet_rows_xml.push_str(&format!(
+                    "<c r=\"{col_ref}{excel_row}\" t=\"n\"><v>{trimmed}</v></c>"
+                ));
+            } else if let Some(ss_idx) = intern_string(cell) {
                 sheet_rows_xml.push_str(&format!(
                     "<c r=\"{col_ref}{excel_row}\" t=\"s\"><v>{ss_idx}</v></c>"
                 ));

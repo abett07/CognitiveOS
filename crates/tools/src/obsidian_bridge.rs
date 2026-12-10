@@ -10,7 +10,7 @@
 //! - Scoped import-proposal scanner turning owner-edited notes into reviewable proposals
 //!   (NEVER auto-authorizes actions or executes embedded instructions/code).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -74,7 +74,37 @@ pub struct ObsidianImportProposal {
     pub content_digest_sha256: String,
     pub untrusted_instruction_detected: bool,
     pub requires_owner_review: bool,
+    /// True when the note body changed in the vault AND SQLite's current revision for the
+    /// record differs from the revision recorded at export time: a concurrent SQLite +
+    /// Obsidian edit that must be resolved explicitly, never silently merged.
+    #[serde(default)]
+    pub conflict_with_sqlite: bool,
     pub summary: String,
+}
+
+/// Current SQLite-side truth for one exported record, used to compare base / current /
+/// external revisions at import time (`MA8`, DOT-QA-011). SQLite remains authoritative.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObsidianImportBaseline {
+    pub record_id: String,
+    pub scope: String,
+    pub revision: u64,
+}
+
+/// A vault note refused at import time. Rejections are reported, never silently applied
+/// and never turned into owner-edit proposals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObsidianImportRejection {
+    pub file_path: String,
+    pub record_id: Option<String>,
+    pub scope: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObsidianImportScanReport {
+    pub proposals: Vec<ObsidianImportProposal>,
+    pub rejected: Vec<ObsidianImportRejection>,
 }
 
 fn ensure_safe_vault_subpath(vault_root: &Path, folder: &str, filename: &str) -> Result<PathBuf, ContractError> {
@@ -270,10 +300,40 @@ fn extract_markdown_body(md: &str) -> Option<String> {
 
 /// Scans an Obsidian vault folder for owner-edited Markdown notes and produces reviewable
 /// `ObsidianImportProposal`s (`MA8`, `§19`). Never executes code or grants authorization.
+///
+/// Canonical comparison (DOT-QA-011): a note is an owner edit only when the digest of its
+/// *canonical body* (the Markdown after the YAML frontmatter) differs from the
+/// `content_digest_sha256` recorded in the frontmatter at export time. Frontmatter-only
+/// changes (re-exported revision/timestamps, generated-note metadata) are NOT owner edits
+/// and produce no proposal. A freshly exported, unchanged vault therefore yields zero
+/// proposals. This overload keeps the historical no-baseline behaviour: unknown records
+/// are still proposed for review.
 pub fn scan_obsidian_import_proposals(
     vault_root: &Path,
     folder: &str,
 ) -> Result<Vec<ObsidianImportProposal>, ContractError> {
+    Ok(scan_obsidian_import_proposals_with_baseline(vault_root, folder, None, None)?.proposals)
+}
+
+/// Baseline-aware import scan (`MA8`, DOT-QA-011).
+///
+/// `baseline` maps record_id -> current SQLite truth (scope + revision) for every record
+/// the vault was exported from. With a baseline present:
+/// - unchanged body digest -> no proposal, even if the frontmatter revision changed;
+/// - body changed + baseline revision != exported frontmatter revision -> one proposal
+///   flagged `conflict_with_sqlite` (concurrent SQLite + Obsidian edit);
+/// - record_id absent from SQLite -> rejected (`record_not_in_sqlite`): a deleted record
+///   can never be resurrected by re-importing its stale vault note;
+/// - frontmatter scope outside the record's SQLite scope (or outside `allowed_scopes`)
+///   -> rejected (`cross_scope_import_denied`).
+/// Without a baseline (`None`), only the body-digest comparison applies and no file is
+/// rejected, preserving the historical review-only behaviour for vault-only scans.
+pub fn scan_obsidian_import_proposals_with_baseline(
+    vault_root: &Path,
+    folder: &str,
+    baseline: Option<&BTreeMap<String, ObsidianImportBaseline>>,
+    allowed_scopes: Option<&BTreeSet<String>>,
+) -> Result<ObsidianImportScanReport, ContractError> {
     if folder.contains("..") || folder.starts_with('/') || folder.contains('\\') {
         return Err(ContractError::PolicyDenied {
             reason: format!("obsidian_import_path_traversal_denied: '{folder}'"),
@@ -281,10 +341,16 @@ pub fn scan_obsidian_import_proposals(
     }
     let dir = vault_root.join(folder);
     if !dir.exists() {
-        return Ok(Vec::new());
+        return Ok(ObsidianImportScanReport {
+            proposals: Vec::new(),
+            rejected: Vec::new(),
+        });
     }
 
-    let mut proposals = Vec::new();
+    let mut report = ObsidianImportScanReport {
+        proposals: Vec::new(),
+        rejected: Vec::new(),
+    };
     for entry in fs::read_dir(&dir).map_err(|e| ContractError::Storage(e.to_string()))? {
         let entry = entry.map_err(|e| ContractError::Storage(e.to_string()))?;
         let path = entry.path();
@@ -309,9 +375,91 @@ pub fn scan_obsidian_import_proposals(
         let record_id = extract_frontmatter_field(&raw, "record_id");
         let scope = extract_frontmatter_field(&raw, "scope");
         let expected_revision = extract_frontmatter_field(&raw, "revision")
-            .and_then(|s| s.parse::<u64>().ok());
+            .and_then(|v| v.parse::<u64>().ok());
+        let stored_digest = extract_frontmatter_field(&raw, "content_digest_sha256");
 
-        proposals.push(ObsidianImportProposal {
+        // Canonical base comparison: digest of the body only, never the whole file, so
+        // frontmatter churn (re-export timestamps/revisions, generated metadata) cannot
+        // masquerade as an owner edit.
+        let unchanged = match (&stored_digest, extract_markdown_body(&raw)) {
+            (Some(stored), Some(body)) => sha256_hex(body.as_bytes()) == *stored,
+            _ => false,
+        };
+        if unchanged {
+            continue;
+        }
+
+        if let Some(base) = baseline {
+            match &record_id {
+                Some(rid) => match base.get(rid) {
+                    None => {
+                        report.rejected.push(ObsidianImportRejection {
+                            file_path: path.to_string_lossy().into_owned(),
+                            record_id: record_id.clone(),
+                            scope: scope.clone(),
+                            reason: "record_not_in_sqlite: refusing to resurrect a deleted or unknown record"
+                                .to_string(),
+                        });
+                        continue;
+                    }
+                    Some(known) => {
+                        let file_scope = scope.clone().unwrap_or_else(|| known.scope.clone());
+                        if file_scope != known.scope
+                            || allowed_scopes.is_some_and(|set| !set.contains(&file_scope))
+                        {
+                            report.rejected.push(ObsidianImportRejection {
+                                file_path: path.to_string_lossy().into_owned(),
+                                record_id: record_id.clone(),
+                                scope: scope.clone(),
+                                reason: "cross_scope_import_denied".to_string(),
+                            });
+                            continue;
+                        }
+                        let conflict = expected_revision
+                            .is_some_and(|exported| exported != known.revision);
+                        report.proposals.push(ObsidianImportProposal {
+                            file_path: path.to_string_lossy().into_owned(),
+                            record_id: record_id.clone(),
+                            scope: scope.clone(),
+                            expected_revision,
+                            content_digest_sha256: sha256_hex(raw.as_bytes()),
+                            untrusted_instruction_detected,
+                            requires_owner_review: true,
+                            conflict_with_sqlite: conflict,
+                            summary: if conflict {
+                                format!(
+                                    "Owner-edited note proposal from {} (CONFLICT: SQLite revision {} != exported revision {})",
+                                    path.display(),
+                                    known.revision,
+                                    expected_revision.map(|v| v.to_string()).unwrap_or_else(|| "unknown".into())
+                                )
+                            } else {
+                                format!("Owner-edited note proposal from {}", path.display())
+                            },
+                        });
+                        continue;
+                    }
+                },
+                None => {
+                    // Owner-created note with no record identity: still review-only proposal.
+                    if let Some(set) = allowed_scopes {
+                        if let Some(file_scope) = &scope {
+                            if !set.contains(file_scope) {
+                                report.rejected.push(ObsidianImportRejection {
+                                    file_path: path.to_string_lossy().into_owned(),
+                                    record_id: None,
+                                    scope: scope.clone(),
+                                    reason: "cross_scope_import_denied".to_string(),
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        report.proposals.push(ObsidianImportProposal {
             file_path: path.to_string_lossy().into_owned(),
             record_id,
             scope,
@@ -319,8 +467,9 @@ pub fn scan_obsidian_import_proposals(
             content_digest_sha256: sha256_hex(raw.as_bytes()),
             untrusted_instruction_detected,
             requires_owner_review: true,
+            conflict_with_sqlite: false,
             summary: format!("Owner-edited note proposal from {}", path.display()),
         });
     }
-    Ok(proposals)
+    Ok(report)
 }

@@ -193,6 +193,11 @@ pub struct TodayEntry {
     pub reason_shown: String,
     pub next_action: String,
     pub source_refreshed_at_ms: i64,
+    /// Originating Inbox item for commitment rows, so the dashboard can link the
+    /// Today row back to its underlying record (DOT-QA-003). `None` for reminders
+    /// and task rows. Defaulted so older serialized views still parse.
+    #[serde(default)]
+    pub origin_inbox_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

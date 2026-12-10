@@ -5,9 +5,10 @@
 
 pub mod views;
 pub use views::{
-    render_connectors_html, render_evolution_html, render_intelligence_html, render_models_html,
-    render_observatory_html, render_projects_html, render_search_html, render_workflows_html,
-    render_workspace_html, EvalRecordSummary, ModelLabEntry, SoakSampleSummary,
+    render_connectors_html, render_evolution_html, render_intelligence_html, render_memory_html,
+    render_models_html, render_observatory_html, render_projects_html, render_search_html,
+    render_workflows_html, render_workspace_html, EvalRecordSummary, ModelLabEntry,
+    SoakSampleSummary,
 };
 
 use cognitive_career::mock_ats::State as MockState;
@@ -93,14 +94,40 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
         html.push_str("<tr><td colspan=\"5\">No scheduled items due.</td></tr>\n");
     } else {
         for item in &model.today.scheduled_items {
+            // DOT-QA-003: commitment rows link back to the originating Inbox record
+            // and expose a real Complete action; task rows link into Needs Review.
+            let title_cell = match &item.origin_inbox_id {
+                Some(origin) => format!(
+                    "<a href=\"#inbox-row-{o}\">{t}</a>",
+                    o = html_escape(origin),
+                    t = html_escape(&item.title)
+                ),
+                None => html_escape(&item.title),
+            };
+            let action_cell = if item.item_kind == "commitment"
+                && item.next_action == "complete_commitment"
+            {
+                format!(
+                    "<form class=\"inline\" method=\"post\" action=\"/dashboard/commitments/complete\">\
+                     <input type=\"hidden\" name=\"commitment_id\" value=\"{id}\">\
+                     <input type=\"text\" name=\"outcome_note\" placeholder=\"Outcome note (optional)\" aria-label=\"Outcome note for {id}\">\
+                     <button type=\"submit\" aria-label=\"Complete commitment {id}: {title}\">Complete</button></form>",
+                    id = html_escape(&item.item_id),
+                    title = html_escape(&item.title),
+                )
+            } else if item.next_action == "open_needs_review" {
+                "<a href=\"#heading-review\">Open in Needs Review</a>".to_string()
+            } else {
+                html_escape(&item.next_action)
+            };
             html.push_str(&format!(
                 "<tr id=\"today-row-{id}\"><td>{due}</td><td>{kind}</td><td>{title}</td><td>{why}</td><td>{act}</td></tr>\n",
                 id = html_escape(&item.item_id),
                 due = html_escape(item.due_display.as_deref().unwrap_or("-")),
                 kind = html_escape(&item.item_kind),
-                title = html_escape(&item.title),
+                title = title_cell,
                 why = html_escape(&item.reason_shown),
-                act = html_escape(&item.next_action),
+                act = action_cell,
             ));
         }
     }
@@ -109,13 +136,37 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
     if !model.today.undated_items.is_empty() {
         html.push_str("<h3>Items Without Deadline</h3>\n<table aria-label=\"Items without deadline\"><thead><tr><th>ID</th><th>Type</th><th>Title</th><th>Reason</th><th>Next Action</th></tr></thead><tbody>\n");
         for item in &model.today.undated_items {
+            let title_cell = match &item.origin_inbox_id {
+                Some(origin) => format!(
+                    "<a href=\"#inbox-row-{o}\">{t}</a>",
+                    o = html_escape(origin),
+                    t = html_escape(&item.title)
+                ),
+                None => html_escape(&item.title),
+            };
+            let action_cell = if item.item_kind == "commitment"
+                && item.next_action == "complete_commitment"
+            {
+                format!(
+                    "<form class=\"inline\" method=\"post\" action=\"/dashboard/commitments/complete\">\
+                     <input type=\"hidden\" name=\"commitment_id\" value=\"{id}\">\
+                     <input type=\"text\" name=\"outcome_note\" placeholder=\"Outcome note (optional)\" aria-label=\"Outcome note for {id}\">\
+                     <button type=\"submit\" aria-label=\"Complete commitment {id}: {title}\">Complete</button></form>",
+                    id = html_escape(&item.item_id),
+                    title = html_escape(&item.title),
+                )
+            } else if item.next_action == "open_needs_review" {
+                "<a href=\"#heading-review\">Open in Needs Review</a>".to_string()
+            } else {
+                html_escape(&item.next_action)
+            };
             html.push_str(&format!(
                 "<tr id=\"undated-row-{id}\"><td>{id}</td><td>{kind}</td><td>{title}</td><td>{why}</td><td>{act}</td></tr>\n",
                 id = html_escape(&item.item_id),
                 kind = html_escape(&item.item_kind),
-                title = html_escape(&item.title),
+                title = title_cell,
                 why = html_escape(&item.reason_shown),
-                act = html_escape(&item.next_action),
+                act = action_cell,
             ));
         }
         html.push_str("</tbody></table>\n");
@@ -324,9 +375,9 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
          <input type=\"text\" name=\"raw_text\" placeholder=\"Capture note or follow-up...\" aria-label=\"Inbox capture text\" required>\
          <button type=\"submit\">Capture</button></form>\n",
     );
-    html.push_str("<table aria-label=\"Captured inbox items\"><thead><tr><th>ID</th><th>Status</th><th>Captured Text</th><th>Proposed Date</th><th>Linked Commitment</th></tr></thead><tbody>\n");
+    html.push_str("<table aria-label=\"Captured inbox items\"><thead><tr><th>ID</th><th>Status</th><th>Captured Text</th><th>Proposed Date</th><th>Linked Commitment</th><th>Actions</th></tr></thead><tbody>\n");
     if model.inbox.is_empty() {
-        html.push_str("<tr><td colspan=\"5\">Inbox is empty.</td></tr>\n");
+        html.push_str("<tr><td colspan=\"6\">Inbox is empty.</td></tr>\n");
     } else {
         for item in model.inbox {
             let date_note = match (&item.proposed_local_date, item.date_ambiguous) {
@@ -334,13 +385,37 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
                 (Some(d), false) => d.clone(),
                 (None, _) => "-".to_string(),
             };
+            // DOT-QA-003: open captures expose a Confirm action (idempotent server-side);
+            // a linked commitment is a link to its Today row (the underlying record).
+            let linked_cell = match &item.linked_commitment_id {
+                Some(cid) => format!(
+                    "<a href=\"#today-row-{c}\">{c}</a>",
+                    c = html_escape(cid)
+                ),
+                None => "-".to_string(),
+            };
+            let action_cell = if item.status == "open" && item.linked_commitment_id.is_none() {
+                format!(
+                    "<form class=\"inline\" method=\"post\" action=\"/dashboard/inbox/confirm\">\
+                     <input type=\"hidden\" name=\"inbox_id\" value=\"{id}\">\
+                     <input type=\"hidden\" name=\"title\" value=\"{title}\">\
+                     <input type=\"hidden\" name=\"due_local_date\" value=\"{due}\">\
+                     <button type=\"submit\" aria-label=\"Confirm inbox item {id} as commitment\">Confirm</button></form>",
+                    id = html_escape(&item.inbox_id),
+                    title = html_escape(&item.proposed_title),
+                    due = html_escape(item.proposed_local_date.as_deref().unwrap_or("")),
+                )
+            } else {
+                html_escape(&item.status)
+            };
             html.push_str(&format!(
-                "<tr id=\"inbox-row-{id}\"><td>{id}</td><td>{st}</td><td>{txt}</td><td>{dt}</td><td>{cid}</td></tr>\n",
+                "<tr id=\"inbox-row-{id}\"><td>{id}</td><td>{st}</td><td>{txt}</td><td>{dt}</td><td>{cid}</td><td>{act}</td></tr>\n",
                 id = html_escape(&item.inbox_id),
                 st = html_escape(&item.status),
                 txt = html_escape(&item.raw_text),
                 dt = html_escape(&date_note),
-                cid = html_escape(item.linked_commitment_id.as_deref().unwrap_or("-")),
+                cid = linked_cell,
+                act = action_cell,
             ));
         }
     }

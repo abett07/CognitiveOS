@@ -48,6 +48,17 @@ struct Args {
     #[arg(long)]
     classical_dream_eval: Option<PathBuf>,
 
+    /// Explicit loopback-only chat inference endpoint for browser thread replies
+    /// (DOT-QA-005, e.g. http://127.0.0.1:18083/v1/chat/completions). Unset means
+    /// inference is disabled: Send saves the message and reports honestly that
+    /// no model reply is available. Non-loopback endpoints are rejected.
+    #[arg(long)]
+    chat_inference_endpoint: Option<String>,
+
+    /// Model id sent to `--chat-inference-endpoint` and stamped as reply provenance.
+    #[arg(long, default_value = "ternary-bonsai-2-4b-ptq1_0")]
+    chat_model_id: String,
+
     /// Run one classical Dream tick locally and exit.
     #[arg(long, requires = "classical_dream_eval", conflicts_with = "serve")]
     classical_dream_once: bool,
@@ -158,6 +169,12 @@ async fn main() -> Result<()> {
             })
         );
         let state = ApiServerState::new(svc, token);
+        let state = match &args.chat_inference_endpoint {
+            Some(endpoint) => state
+                .with_chat_inference(endpoint.clone(), args.chat_model_id.clone())
+                .context("invalid chat inference endpoint")?,
+            None => state,
+        };
         let router = build_authenticated_router(state.clone());
         let serve = async { axum::serve(listener, router).await };
         let maintenance = async {
