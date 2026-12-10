@@ -105,7 +105,7 @@
  .app-body .sidebar>.nav-list>a:nth-of-type(n+6),.app-body .sidebar .advanced-nav,.app-body .sidebar .nav-heading,.app-body .sidebar .brand span,.app-body .sidebar .brand small,.app-body .sidebar-footer>span{display:none}
  .app-body .sidebar .brand{justify-content:center;margin-bottom:5px}
  .app-body .mobile-menu{display:block}
- .app-body .mobile-menu summary{display:grid;place-items:center;width:32px;height:32px;padding:0;color:var(--muted)}
+ .app-body .mobile-menu>summary{display:grid;place-items:center;width:32px;height:32px;padding:0;color:var(--muted)}
  .app-body .mobile-menu>nav{left:0;right:auto;top:calc(100% + 5px)}
 }
 @media(max-width:860px){

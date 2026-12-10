@@ -82,10 +82,10 @@ input:focus,select:focus,textarea:focus{border-color:var(--accent-line)}
 .assistant-tools{display:flex;align-items:center;gap:7px;flex:none}
 .new-thread,.composer-actions>a,.start-actions>a:not(.button-link){color:var(--muted);text-decoration:none;padding:4px 7px;border-radius:6px;font-size:12px}
 .new-thread:hover,.composer-actions>a:hover,.start-actions>a:hover{background:var(--hover);color:var(--ink)}
-.thread-inspector summary{display:grid;place-items:center;padding:0;width:28px;height:28px;border-radius:6px;color:var(--muted);list-style:none}
-.thread-inspector summary::-webkit-details-marker,.mobile-menu summary::-webkit-details-marker{display:none}
-.thread-inspector summary svg,.mobile-menu summary svg{width:16px;height:16px}
-.thread-inspector[open] summary,.thread-inspector summary:hover{background:var(--active);color:var(--ink)}
+.thread-inspector>summary{display:grid;place-items:center;padding:0;width:28px;height:28px;border-radius:6px;color:var(--muted);list-style:none}
+.thread-inspector>summary::-webkit-details-marker,.mobile-menu>summary::-webkit-details-marker{display:none}
+.thread-inspector>summary svg,.mobile-menu>summary svg{width:16px;height:16px}
+.thread-inspector[open]>summary,.thread-inspector>summary:hover{background:var(--active);color:var(--ink)}
 .thread-inspector .thread-side{position:absolute;z-index:6;right:0;top:40px;bottom:0;width:min(320px,100%);margin:0;padding:14px;border:0;border-left:1px solid var(--line);background:var(--rail);box-shadow:var(--float);overflow:auto}
 .assistant-pane{display:flex;flex-direction:column;flex:1;position:relative;min-width:0;min-height:0;max-width:none}
 .chat-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:24px 20px 17px}
@@ -122,7 +122,7 @@ input:focus,select:focus,textarea:focus{border-color:var(--accent-line)}
   .work-surface{grid-column:1}
   .sidebar,.desktop-home,.search-link{display:none}
   .mobile-menu{display:flex}
-  .mobile-menu summary{width:40px;height:38px;min-height:0;border:0;background:none;border-radius:6px;padding:0;display:grid;place-items:center}
+  .mobile-menu>summary{width:40px;height:38px;min-height:0;border:0;background:none;border-radius:6px;padding:0;display:grid;place-items:center}
   .mobile-menu>nav{left:8px;right:auto;top:var(--chrome-height);padding:8px;min-height:0;max-height:calc(100dvh - 110px);width:min(236px,calc(100vw - 16px))}
   .mobile-menu .nav-list a{min-height:44px}
   .mobile-dock{grid-row:3;grid-column:1;position:relative;z-index:7;display:grid;height:100%;grid-template-columns:repeat(5,minmax(0,1fr));padding:3px 4px max(3px,env(safe-area-inset-bottom));background:var(--rail)}
@@ -133,7 +133,7 @@ input:focus,select:focus,textarea:focus{border-color:var(--accent-line)}
   .page-content.chat-surface{padding:0}
   .chat-surface>.notice{margin:6px 12px 2px}
   .assistant-subbar{padding:0 12px;height:40px}
-  .thread-inspector summary{width:44px;height:40px}
+  .thread-inspector>summary{width:44px;height:40px}
   .chat-scroll{padding:14px 12px}
   .chat-start{margin-top:20px}
   .composer-dock{padding:10px 10px}

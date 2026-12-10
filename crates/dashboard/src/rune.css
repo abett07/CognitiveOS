@@ -29,7 +29,7 @@ a{color:var(--accent);text-underline-offset:.18em} :focus-visible{outline:2px so
 .nav-heading,.eyebrow{font-size:.68rem;color:var(--muted);letter-spacing:.12em;text-transform:uppercase;font-weight:670}
 .nav-heading{padding:.85rem .52rem .25rem}
 .nav-list a{display:flex;align-items:center;gap:.65rem;min-height:2.35rem;padding:.35rem .52rem;color:var(--muted);text-decoration:none;border-radius:.4rem;border:1px solid transparent;font-size:.875rem}
-.nav-list a:hover,.search-link:hover,.mobile-menu summary:hover{background:var(--alt);color:var(--ink)}
+.nav-list a:hover,.search-link:hover,.mobile-menu>summary:hover{background:var(--alt);color:var(--ink)}
 .nav-list a[aria-current],.mobile-dock a[aria-current]{background:var(--selection);color:var(--accent);font-weight:650}
 .nav-list a svg,.topbar svg,.mobile-dock svg{width:1.05rem;height:1.05rem;flex:none}
 .advanced-nav{margin-top:.55rem}
@@ -43,7 +43,7 @@ summary{cursor:pointer;font-weight:560;color:var(--muted);padding:.42rem .55rem}
 .topbar-name svg{color:var(--accent)}
 .crumb{color:var(--muted);font-size:.83rem}
 .topbar-tools{margin-left:auto;display:flex;align-items:center;gap:.45rem}
-.search-link,.mobile-menu summary{display:flex;align-items:center;gap:.4rem;color:var(--muted);font-size:.79rem;text-decoration:none;padding:.37rem .6rem;border:1px solid var(--border);border-radius:.38rem}
+.search-link,.mobile-menu>summary{display:flex;align-items:center;gap:.4rem;color:var(--muted);font-size:.79rem;text-decoration:none;padding:.37rem .6rem;border:1px solid var(--border);border-radius:.38rem}
 .mobile-menu,.mobile-dock{display:none}
 .page-content{max-width:75rem;margin-inline:auto;padding:clamp(1rem,3.25vw,3rem);min-width:0}
 .page-title{display:grid;gap:.38rem;margin-bottom:1.35rem}
@@ -116,7 +116,7 @@ pre.mono,.artifact-preview{padding:.65rem;background:var(--surface);border:1px s
 @media(max-width:760px){
   .app-shell{display:block}.sidebar{display:none}.topbar-name,.mobile-menu{display:flex}
   .crumb{display:none}.topbar{min-height:3rem;padding:.25rem .7rem}
-  .topbar-tools a,.mobile-menu summary,button,.button-link,.nav-list a{min-height:2.75rem}
+  .topbar-tools a,.mobile-menu>summary,button,.button-link,.nav-list a{min-height:2.75rem}
   .mobile-menu>nav{position:absolute;z-index:10;right:.65rem;top:3.1rem;width:min(19rem,calc(100vw - 1.3rem));max-height:65dvh;overflow:auto;background:var(--rail);border:1px solid var(--border);padding:.55rem;border-radius:.55rem}
   .mobile-dock{position:sticky;bottom:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));background:var(--rail);border-top:1px solid var(--line);z-index:4;padding:.22rem .2rem max(.22rem,env(safe-area-inset-bottom))}
   .mobile-dock a{min-width:0;min-height:2.75rem;display:grid;place-content:center;justify-items:center;gap:.13rem;color:var(--muted);text-decoration:none;font-size:.68rem;border-radius:.35rem}
