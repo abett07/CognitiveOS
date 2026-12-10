@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod assistant;
+mod commitments;
 pub mod workspace_api;
 pub use workspace_api::ExtendedWorkspaceHost;
 
@@ -725,6 +726,7 @@ pub fn build_authenticated_router(state: ApiServerState) -> Router {
         .route("/dashboard/inbox/capture", post(handle_dashboard_inbox_capture))
         .merge(workspace_api::extended_dashboard_routes())
         .merge(assistant::routes())
+        .merge(commitments::routes())
         .route_layer(middleware::from_fn(dashboard_security_middleware));
 
     let protected_routes = Router::new()
@@ -813,6 +815,7 @@ fn render_dashboard_from_controller(
         mock_applications: &mock_applications,
         status_announcement: notice,
         focus_row_id,
+        timezone: commitments::browser_timezone(tz),
     })))
 }
 
@@ -857,6 +860,7 @@ async fn handle_dashboard_mobile(
         mock_applications: &mock_applications,
         status_announcement: q.notice.as_deref(),
         focus_row_id: None,
+        timezone: commitments::browser_timezone(tz),
     })))
 }
 

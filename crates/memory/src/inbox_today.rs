@@ -79,7 +79,8 @@ impl DurableStore {
             .query_row(
                 "SELECT inbox_id, request_id, raw_text, source, scope, url_ref, status,
                         proposed_title, proposed_local_date, date_ambiguous,
-                        linked_commitment_id, captured_at_ms
+                        linked_commitment_id, captured_at_ms,
+                        (SELECT c.status FROM commitments c WHERE c.commitment_id=inbox_items.linked_commitment_id)
                  FROM inbox_items
                  WHERE inbox_id = ?1",
                 params![inbox_id],
@@ -97,6 +98,7 @@ impl DurableStore {
                         date_ambiguous: r.get::<_, i32>(9)? != 0,
                         linked_commitment_id: r.get(10)?,
                         captured_at_ms: r.get(11)?,
+                        linked_commitment_status: r.get(12)?,
                     })
                 },
             )
@@ -111,7 +113,8 @@ impl DurableStore {
             .prepare(
                 "SELECT inbox_id, request_id, raw_text, source, scope, url_ref, status,
                         proposed_title, proposed_local_date, date_ambiguous,
-                        linked_commitment_id, captured_at_ms
+                        linked_commitment_id, captured_at_ms,
+                        (SELECT c.status FROM commitments c WHERE c.commitment_id=inbox_items.linked_commitment_id)
                  FROM inbox_items
                  ORDER BY captured_at_ms DESC",
             )
@@ -131,6 +134,7 @@ impl DurableStore {
                     date_ambiguous: r.get::<_, i32>(9)? != 0,
                     linked_commitment_id: r.get(10)?,
                     captured_at_ms: r.get(11)?,
+                        linked_commitment_status: r.get(12)?,
                 })
             })
             .map_err(|e| ContractError::Storage(e.to_string()))?
@@ -147,6 +151,19 @@ impl DurableStore {
         req: &ConfirmCommitmentRequest,
         now_ms: i64,
     ) -> Result<CommitmentRecord, ContractError> {
+        let resolved_due_ms = match (&req.due_at_ms, &req.due_local_date) {
+            (Some(ms), _) => Some(*ms),
+            (None, Some(date)) => {
+                let (y,m,d)=parse_ymd(date).ok_or_else(|| ContractError::InvalidState("invalid commitment date".into()))?;
+                local_wall_to_utc_ms(y,m,d,9,0,&req.timezone,"shift_forward","first_occurrence")
+            }
+            (None, None) => None,
+        };
+        let matches_request = |existing: &CommitmentRecord| {
+            existing.origin_inbox_id == req.inbox_id && existing.title == req.title
+                && existing.due_local_date == req.due_local_date && existing.due_at_ms == resolved_due_ms
+                && existing.timezone == req.timezone && existing.is_all_day == req.is_all_day
+        };
         if let Some(existing_cid) = self
             .conn
             .query_row(
@@ -157,13 +174,16 @@ impl DurableStore {
             .optional()
             .map_err(|e| ContractError::Storage(e.to_string()))?
         {
-            return self.get_commitment(&existing_cid);
+            let existing=self.get_commitment(&existing_cid)?;
+            return if matches_request(&existing) { Ok(existing) } else {
+                Err(ContractError::ConflictingRequestId { request_id:req.confirm_request_id.clone() })
+            };
         }
 
         let inbox = self.get_inbox_item(&req.inbox_id)?;
         if let Some(linked_cid) = &inbox.linked_commitment_id {
             let existing = self.get_commitment(linked_cid)?;
-            if existing.title == req.title && existing.due_local_date == req.due_local_date {
+            if matches_request(&existing) {
                 return Ok(existing);
             }
             return Err(ContractError::ConflictingRequestId {
@@ -171,21 +191,32 @@ impl DurableStore {
             });
         }
 
+        if inbox.status != "open" {
+            return Err(ContractError::InvalidState("the Inbox item is not open".into()));
+        }
         self.ensure_storage_writable()?;
-
-        let resolved_due_ms = match (&req.due_at_ms, &req.due_local_date) {
-            (Some(ms), _) => Some(*ms),
-            (None, Some(date_str)) => {
-                parse_ymd(date_str).map(|(y, m, d)| local_wall_to_utc_ms(y, m, d, 9, 0, &req.timezone, "shift_forward", "first_occurrence").unwrap_or(now_ms))
-            }
-            (None, None) => None,
-        };
 
         let commitment_id = self.next_id("cmt", now_ms, &req.confirm_request_id);
         let tx = self
             .conn
             .transaction()
             .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        // The Inbox link is the idempotency fence across controller and local CLI processes.
+        let linked=tx.execute(
+            "UPDATE inbox_items
+             SET status = 'confirmed', linked_commitment_id = ?1, updated_at_ms = ?2
+             WHERE inbox_id = ?3 AND status='open' AND linked_commitment_id IS NULL",
+            params![commitment_id, now_ms, req.inbox_id],
+        ).map_err(|e| ContractError::Storage(e.to_string()))?;
+        if linked==0 {
+            drop(tx);
+            if let Some(id)=self.get_inbox_item(&req.inbox_id)?.linked_commitment_id {
+                let existing=self.get_commitment(&id)?;
+                if matches_request(&existing) { return Ok(existing); }
+            }
+            return Err(ContractError::ConflictingRequestId {request_id:req.confirm_request_id.clone()});
+        }
 
         tx.execute(
             "INSERT INTO commitments (
@@ -205,14 +236,6 @@ impl DurableStore {
                 inbox.scope,
                 now_ms,
             ],
-        )
-        .map_err(|e| ContractError::Storage(e.to_string()))?;
-
-        tx.execute(
-            "UPDATE inbox_items
-             SET status = 'confirmed', linked_commitment_id = ?1, updated_at_ms = ?2
-             WHERE inbox_id = ?3",
-            params![commitment_id, now_ms, req.inbox_id],
         )
         .map_err(|e| ContractError::Storage(e.to_string()))?;
 
@@ -267,25 +290,30 @@ impl DurableStore {
         outcome_note: &str,
         now_ms: i64,
     ) -> Result<CommitmentRecord, ContractError> {
-        let updated = self
-            .conn
-            .execute(
-                "UPDATE commitments
-                 SET status = 'completed',
-                     outcome_note = ?1,
-                     completed_at_ms = ?2,
-                     version = version + 1,
-                     updated_at_ms = ?2
-                 WHERE commitment_id = ?3",
-                params![outcome_note, now_ms, commitment_id],
-            )
-            .map_err(|e| ContractError::Storage(e.to_string()))?;
-        if updated == 0 {
-            return Err(ContractError::NotFound(format!(
-                "commitment '{commitment_id}'"
-            )));
+        self.complete_commitment_at_version(commitment_id, outcome_note, None, now_ms)
+    }
+
+    /// Commit the observed upcoming version once. Replays of the same outcome are inert.
+    pub fn complete_commitment_at_version(
+        &mut self,
+        commitment_id: &str,
+        outcome_note: &str,
+        expected_version: Option<i64>,
+        now_ms: i64,
+    ) -> Result<CommitmentRecord, ContractError> {
+        self.ensure_storage_writable()?;
+        let updated = self.conn.execute(
+            "UPDATE commitments
+             SET status='completed',outcome_note=?1,completed_at_ms=?2,version=version+1,updated_at_ms=?2
+             WHERE commitment_id=?3 AND status='upcoming' AND (?4 IS NULL OR version=?4)",
+            params![outcome_note,now_ms,commitment_id,expected_version],
+        ).map_err(|e| ContractError::Storage(e.to_string()))?;
+        let current=self.get_commitment(commitment_id)?;
+        if updated==1 || (current.status=="completed" && current.outcome_note.as_deref()==Some(outcome_note)
+            && expected_version.is_none_or(|v| v.checked_add(1)==Some(current.version))) {
+            return Ok(current);
         }
-        self.get_commitment(commitment_id)
+        Err(ContractError::ConflictingRequestId {request_id:commitment_id.into()})
     }
 
     pub fn get_commitment(&self, commitment_id: &str) -> Result<CommitmentRecord, ContractError> {
@@ -626,7 +654,7 @@ impl DurableStore {
             let mut stmt = self
                 .conn
                 .prepare(
-                    "SELECT commitment_id, title, due_local_date, due_at_ms, updated_at_ms
+                    "SELECT commitment_id, title, due_local_date, due_at_ms, updated_at_ms, version
                      FROM commitments
                      WHERE status = 'upcoming'",
                 )
@@ -639,11 +667,12 @@ impl DurableStore {
                         r.get::<_, Option<String>>(2)?,
                         r.get::<_, Option<i64>>(3)?,
                         r.get::<_, i64>(4)?,
+                        r.get::<_, i64>(5)?,
                     ))
                 })
                 .map_err(|e| ContractError::Storage(e.to_string()))?;
             for row in rows {
-                let (cid, title, due_date, due_ms, updated_ms) =
+                let (cid, title, due_date, due_ms, updated_ms, version) =
                     row.map_err(|e| ContractError::Storage(e.to_string()))?;
                 let entry = TodayEntry {
                     item_id: cid,
@@ -660,6 +689,7 @@ impl DurableStore {
                     },
                     next_action: "complete_commitment".to_string(),
                     source_refreshed_at_ms: updated_ms,
+                    commitment_version: Some(version),
                 };
                 if entry.due_sort_ms.is_some() {
                     scheduled_items.push(entry);
@@ -704,6 +734,7 @@ impl DurableStore {
                     reason_shown: format!("scheduled reminder (delivery_state={deliv})"),
                     next_action: "acknowledge_or_snooze".to_string(),
                     source_refreshed_at_ms: now_ms,
+                    commitment_version: None,
                 });
             }
         }
@@ -742,6 +773,7 @@ impl DurableStore {
                     reason_shown: reason.unwrap_or_else(|| format!("task in {st}")),
                     next_action: "open_needs_review".to_string(),
                     source_refreshed_at_ms: updated_ms,
+                    commitment_version: None,
                 });
             }
         }
@@ -936,15 +968,18 @@ fn in_quiet_hours(cur_hour: u8, start: Option<u8>, end: Option<u8>) -> bool {
     }
 }
 
-fn parse_ymd(s: &str) -> Option<(i32, u32, u32)> {
-    let mut parts = s.split('-');
-    let y = parts.next()?.parse::<i32>().ok()?;
-    let m = parts.next()?.parse::<u32>().ok()?;
-    let d = parts.next()?.parse::<u32>().ok()?;
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+pub fn parse_ymd(s: &str) -> Option<(i32, u32, u32)> {
+    if s.len()!=10 || !s.bytes().enumerate().all(|(idx,b)| if idx==4||idx==7 {b==b'-'} else {b.is_ascii_digit()}) {
         return None;
     }
-    Some((y, m, d))
+    let y=s[..4].parse::<i32>().ok()?;
+    let m=s[5..7].parse::<u32>().ok()?;
+    let d=s[8..].parse::<u32>().ok()?;
+    if y==0 || !(1..=12).contains(&m) || !(1..=31).contains(&d)
+        || civil_from_days(days_from_civil(y,m,d)) != (y,m,d) {
+        return None;
+    }
+    Some((y,m,d))
 }
 
 fn propose_deterministic_title_and_date(
@@ -953,8 +988,8 @@ fn propose_deterministic_title_and_date(
     now_ms: i64,
 ) -> (String, Option<String>, bool) {
     let trimmed = raw_text.trim().trim_end_matches('.');
-    let title = if trimmed.len() > 80 {
-        format!("{}...", &trimmed[..77])
+    let title = if trimmed.chars().nth(80).is_some() {
+        format!("{}...", trimmed.chars().take(77).collect::<String>())
     } else {
         trimmed.to_string()
     };

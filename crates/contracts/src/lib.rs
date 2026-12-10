@@ -465,6 +465,16 @@ pub trait ControllerHost: ControllerEndpoint + Send + 'static {
         now_ms: i64,
     ) -> Result<ops::CommitmentRecord, ContractError>;
 
+    fn complete_commitment_at_version(
+        &mut self,
+        _commitment_id: &str,
+        _outcome_note: &str,
+        _expected_version: i64,
+        _now_ms: i64,
+    ) -> Result<ops::CommitmentRecord, ContractError> {
+        Err(ContractError::NotFound("versioned commitment completion".into()))
+    }
+
     fn build_today_view(
         &self,
         owner_timezone: &str,

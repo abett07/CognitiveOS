@@ -14,7 +14,7 @@ pub use views::{
 use cognitive_career::mock_ats::State as MockState;
 use cognitive_career::{ApplicationSnapshotSummary, MockApplicationView};
 use cognitive_contracts::ops::{
-    InboxItem, NeedsReviewView, ReviewCategory, SystemHealthSnapshot, TodayView,
+    InboxItem, NeedsReviewView, ReviewCategory, SystemHealthSnapshot, TodayEntry, TodayView,
 };
 
 pub fn html_escape(raw: &str) -> String {
@@ -41,6 +41,43 @@ pub struct DashboardModel<'a> {
     pub mock_applications: &'a [MockApplicationView],
     pub status_announcement: Option<&'a str>,
     pub focus_row_id: Option<&'a str>,
+    pub timezone: &'a str,
+}
+
+fn render_today_action(item: &TodayEntry, timezone: &str) -> String {
+    match (item.next_action.as_str(), item.commitment_version) {
+        ("complete_commitment", Some(version)) => format!(
+            r#"<form method="post" action="/dashboard/commitments/complete">
+            <input type="hidden" name="commitment_id" value="{id}">
+            <input type="hidden" name="expected_version" value="{version}">
+            <input type="hidden" name="tz" value="{timezone}">
+            <button type="submit" aria-label="Complete: {title}">Complete</button></form>"#,
+            id=html_escape(&item.item_id), timezone=html_escape(timezone), title=html_escape(&item.title)),
+        ("open_needs_review", _) => "<a href=\"#heading-review\">Open Needs Review</a>".into(),
+        ("acknowledge_or_snooze", _) => "Reminder controls are not available here.".into(),
+        _ => "No action available.".into(),
+    }
+}
+
+fn render_inbox_commitment(item: &InboxItem, timezone: &str) -> String {
+    if item.linked_commitment_status.as_deref() == Some("completed") {
+        return "Commitment completed".into();
+    }
+    if item.linked_commitment_id.is_some() {
+        return "Commitment confirmed".into();
+    }
+    if item.status != "open" || item.scope != "inbox.personal" {
+        return "—".into();
+    }
+    format!(r#"<details><summary>Plan a commitment</summary>
+    <form method="post" action="/dashboard/inbox/confirm" aria-label="Confirm commitment from Inbox">
+    <input type="hidden" name="inbox_id" value="{id}">
+    <input type="hidden" name="tz" value="{timezone}">
+    <label>Commitment title <input name="title" maxlength="120" value="{title}" required></label>
+    <label>Local due date <input type="date" name="due_local_date" required></label>
+    <p class="muted">All-day commitment · {timezone}. Choose a date to confirm.</p>
+    <button type="submit">Confirm commitment</button></form></details>"#,
+        id=html_escape(&item.inbox_id), title=html_escape(&item.proposed_title), timezone=html_escape(timezone))
 }
 
 pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
@@ -101,7 +138,7 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
                 kind = html_escape(&item.item_kind),
                 title = html_escape(&item.title),
                 why = html_escape(&item.reason_shown),
-                act = html_escape(&item.next_action),
+                act = render_today_action(item, model.timezone),
             ));
         }
     }
@@ -116,7 +153,7 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
                 kind = html_escape(&item.item_kind),
                 title = html_escape(&item.title),
                 why = html_escape(&item.reason_shown),
-                act = html_escape(&item.next_action),
+                act = render_today_action(item, model.timezone),
             ));
         }
         html.push_str("</tbody></table></div>\n");
@@ -320,12 +357,16 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
         "<h2 id=\"heading-inbox\">Inbox ({})</h2>\n",
         model.inbox.len()
     ));
-    html.push_str(
-        "<form method=\"post\" action=\"/dashboard/inbox/capture\" aria-label=\"Capture inbox item\">\
-         <input type=\"text\" name=\"raw_text\" placeholder=\"Capture note or follow-up...\" aria-label=\"Inbox capture text\" required>\
-         <button type=\"submit\">Capture</button></form>\n",
-    );
-    html.push_str("<div class=\"table-scroll\" role=\"region\" aria-label=\"Captured inbox items, scrollable table\" tabindex=\"0\"><table aria-label=\"Captured inbox items\"><thead><tr><th>ID</th><th>Status</th><th>Captured Text</th><th>Proposed Date</th><th>Linked Commitment</th></tr></thead><tbody>\n");
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CAPTURE_FORM_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+    let form_id=format!("{}-{}-{}", std::process::id(), model.today.generated_at_ms.max(0),
+        CAPTURE_FORM_SEQUENCE.fetch_add(1, Ordering::Relaxed));
+    html.push_str(&format!(r#"<form method="post" action="/dashboard/inbox/submit" aria-label="Capture inbox item">
+    <input type="hidden" name="capture_id" value="{form_id}">
+    <input type="hidden" name="tz" value="{timezone}">
+    <input type="text" name="raw_text" placeholder="Capture note or follow-up..." aria-label="Inbox capture text" maxlength="2000" required>
+    <button type="submit">Capture</button></form>"#, timezone=html_escape(model.timezone)));
+    html.push_str("<div class=\"table-scroll\" role=\"region\" aria-label=\"Captured inbox items, scrollable table\" tabindex=\"0\"><table aria-label=\"Captured inbox items\"><thead><tr><th>ID</th><th>Status</th><th>Captured Text</th><th>Proposed Date</th><th>Commitment</th></tr></thead><tbody>\n");
     if model.inbox.is_empty() {
         html.push_str("<tr><td colspan=\"5\">Inbox is empty.</td></tr>\n");
     } else {
@@ -341,7 +382,7 @@ pub fn render_dashboard_html(model: &DashboardModel<'_>) -> String {
                 st = html_escape(&item.status),
                 txt = html_escape(&item.raw_text),
                 dt = html_escape(&date_note),
-                cid = html_escape(item.linked_commitment_id.as_deref().unwrap_or("-")),
+                cid = render_inbox_commitment(item, model.timezone),
             ));
         }
     }

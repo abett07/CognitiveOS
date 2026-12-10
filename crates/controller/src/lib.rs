@@ -679,6 +679,18 @@ impl ControllerHost for ControllerService {
             .complete_commitment(commitment_id, outcome_note, now_ms)
     }
 
+    fn complete_commitment_at_version(
+        &mut self,
+        commitment_id: &str,
+        outcome_note: &str,
+        expected_version: i64,
+        now_ms: i64,
+    ) -> Result<cognitive_contracts::ops::CommitmentRecord, ContractError> {
+        self.store.complete_commitment_at_version(
+            commitment_id, outcome_note, Some(expected_version), now_ms,
+        )
+    }
+
     fn build_today_view(
         &self,
         owner_timezone: &str,

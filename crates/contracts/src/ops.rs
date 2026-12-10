@@ -105,6 +105,8 @@ pub struct InboxItem {
     pub proposed_local_date: Option<String>,
     pub date_ambiguous: bool,
     pub linked_commitment_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_commitment_status: Option<String>,
     pub captured_at_ms: i64,
 }
 
@@ -193,6 +195,8 @@ pub struct TodayEntry {
     pub reason_shown: String,
     pub next_action: String,
     pub source_refreshed_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commitment_version: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
