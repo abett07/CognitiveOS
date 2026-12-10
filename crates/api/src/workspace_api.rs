@@ -46,7 +46,7 @@ use cognitive_memory::workspace_ui::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{clock_or_system_ms, map_error_response, ApiErrorEnvelope, ApiServerState};
+use crate::{clock_or_system_ms, lock_controller, map_error_response, ApiErrorEnvelope, ApiServerState};
 
 pub trait ExtendedWorkspaceHost: Send + 'static {
     fn universal_search(
@@ -976,7 +976,7 @@ async fn handle_dash_search(
     );
     let scope_str = scopes.join(",");
     let scope_refs: Vec<&str> = scopes.iter().map(String::as_str).collect();
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let hits = if query_str.trim().is_empty() {
         Vec::new()
     } else {
@@ -1009,7 +1009,7 @@ async fn handle_dash_tasks(
     State(state): State<ApiServerState>,
     Query(q): Query<DashboardTasksQuery>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let goals = ctl.recent_dashboard_goals().map_err(map_error_response)?;
     let selected = if let Some(id) = q.goal {
         let goal = ctl.query_goal(&id).map_err(map_error_response)?;
@@ -1027,7 +1027,7 @@ async fn handle_dash_queue_workbook(
     State(state): State<ApiServerState>,
     Form(form): Form<QueueWorkbookForm>,
 ) -> Result<Response, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     // Native form submission sends CRLF for multiline text; normalize the
     // record before binding its idempotency token to the exact goal bytes.
     let normalized = form.table.replace("\r\n", "\n").replace('\r', "\n");
@@ -1089,7 +1089,7 @@ async fn handle_dash_workspace(
     State(state): State<ApiServerState>,
     Query(q): Query<WorkspaceQuery>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     if q.view.as_deref() == Some("artifacts") {
         return render_artifacts_for(ctl.as_ref(), q.scope.as_deref(), None);
     }
@@ -1105,7 +1105,7 @@ async fn handle_dash_workspace(
 async fn handle_dash_assistant_new(
     State(state): State<ApiServerState>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let threads = ctl.list_threads(None, false).map_err(map_error_response)?;
     Ok(Html(render_workspace_html_with_start(&threads, None, &[], &[], None,
         chat_label_for(&state).as_deref(), &browser_request_token())))
@@ -1126,7 +1126,7 @@ async fn handle_dash_assistant_start(
     if content.is_empty() || content.len() > 12_000 || form.request_token.len() != 32
         || !form.request_token.bytes().all(|b| b.is_ascii_hexdigit())
     {
-        let ctl = state.controller.lock().expect("controller mutex");
+        let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
         let threads = ctl.list_threads(None, false).map_err(map_error_response)?;
         return Ok((StatusCode::UNPROCESSABLE_ENTITY, Html(render_workspace_html_with_start(
             &threads, None, &[], &[], Some("Enter a message of up to 12 KB."),
@@ -1135,7 +1135,7 @@ async fn handle_dash_assistant_start(
     }
     let id = format!("assistant-{}", form.request_token);
     {
-        let mut ctl = state.controller.lock().expect("controller mutex");
+        let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
         let threads = ctl.list_threads(Some("personal"), true).map_err(map_error_response)?;
         if threads.iter().any(|thread| thread.thread_id == id) {
             return Ok(axum::response::Redirect::to(&format!("/dashboard/workspace?thread_id={id}")).into_response());
@@ -1163,7 +1163,7 @@ async fn handle_dash_new_conversation(
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
     let title = form.title.trim();
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     if title.is_empty() || title.chars().count() > 120 {
         let page = render_workspace_for(ctl.as_ref(), None, None,
             Some("Enter a conversation title between 1 and 120 characters."), chat_label_for(&state))?;
@@ -1182,7 +1182,7 @@ async fn handle_dash_create_thread(
     Form(form): Form<DashThreadForm>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(form.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let created = ctl
         .create_thread(&form.thread_id, &form.scope, &form.title, &form.model_id, now_ms)
         .map_err(map_error_response)?;
@@ -1201,7 +1201,7 @@ async fn handle_dash_thread_message(
     Form(form): Form<DashThreadMsgForm>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(form.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let appended = ctl
         .append_thread_message(&form.thread_id, &form.role, &form.content, None, now_ms)
         .map_err(map_error_response)?;
@@ -1228,7 +1228,7 @@ async fn handle_dash_thread_send(
     let now_ms = clock_or_system_ms(form.now_ms);
     let content = form.content.trim().to_string();
     let history: Vec<(String, String)> = {
-        let mut ctl = state.controller.lock().expect("controller mutex");
+        let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
         ctl.append_thread_message(&form.thread_id, "owner", &content, None, now_ms)
             .map_err(map_error_response)?;
         let messages = ctl
@@ -1244,7 +1244,7 @@ async fn handle_dash_thread_send(
         history
     };
     let Some(cfg) = state.chat_inference_config() else {
-        let ctl = state.controller.lock().expect("controller mutex");
+        let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
         return render_workspace_for(
             ctl.as_ref(),
             None,
@@ -1267,7 +1267,7 @@ async fn handle_dash_thread_send(
         Ok::<(String, String), ContractError>((text, backend.backend_id().to_string()))
     })
     .await;
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let msg: String = match generated {
         Ok(Ok((reply, backend_id))) => {
             match ctl.append_thread_message(
@@ -1296,7 +1296,7 @@ async fn handle_dash_branch_thread(
     State(state): State<ApiServerState>,
     Form(form): Form<DashBranchThreadForm>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let new_thread_id = form
         .new_thread_id
         .clone()
@@ -1352,7 +1352,7 @@ async fn handle_dash_download_workbook(
     {
         return Err(map_error_response(ContractError::NotFound("verified workbook".into())));
     }
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let bytes = ctl.read_downloadable_workbook(&q.id, &q.scope, q.revision, &q.digest)
         .map_err(map_error_response)?;
     Ok((
@@ -1370,7 +1370,7 @@ async fn handle_dash_save_artifact(
     Form(form): Form<DashArtifactForm>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(form.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let art = ctl
         .save_workspace_artifact(
             &form.artifact_id,
@@ -1390,7 +1390,7 @@ async fn handle_dash_verify_artifact(
     Form(form): Form<DashArtifactVerifyForm>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(form.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let art = ctl
         .verify_workspace_artifact(&form.artifact_id, &form.expected_sha256, now_ms)
         .map_err(map_error_response)?;
@@ -1469,7 +1469,7 @@ async fn handle_dash_memory(
     Query(q): Query<MemoryQuery>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(None);
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     render_memory_for(
         ctl.as_ref(),
         q.scope.as_deref().unwrap_or("personal"),
@@ -1496,7 +1496,7 @@ async fn handle_dash_memory_record(
         expires_at_ms: None,
     };
     let replaces = form.replaces.clone().filter(|r| !r.trim().is_empty());
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let (msg, scope, subject, relation) = match ctl
         .record_owner_fact(&fact, replaces.as_deref(), now_ms)
     {
@@ -1535,7 +1535,7 @@ async fn handle_dash_memory_forget(
     Form(form): Form<DashMemoryForgetForm>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(form.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let msg = match ctl.forget_owner_fact(&form.record_id, now_ms) {
         Ok(purged) => format!(
             "Forgot record {} ({} record(s) purged, including derivatives). A tombstone was recorded so restored backups purge it before retrieval.",
@@ -1574,7 +1574,7 @@ fn render_connectors_for(
 async fn handle_dash_connectors(
     State(state): State<ApiServerState>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     render_connectors_for(ctl.as_ref(), None)
 }
 
@@ -1584,7 +1584,7 @@ async fn handle_dash_create_compartment(
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let kind = CompartmentKind::parse(&form.kind).map_err(map_error_response)?;
     let now_ms = clock_or_system_ms(form.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let comp = ctl
         .create_compartment(&form.compartment_id, &form.name, kind, &form.scope, now_ms)
         .map_err(map_error_response)?;
@@ -1596,7 +1596,7 @@ async fn handle_dash_grant_compartment(
     Form(form): Form<DashGrantForm>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(form.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.grant_compartment_read(&form.from_id, &form.to_id, now_ms)
         .map_err(map_error_response)?;
     render_connectors_for(
@@ -1611,7 +1611,7 @@ async fn handle_dash_install_connector(
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(form.now_ms);
     let scopes = parse_csv_list(form.scopes.as_deref(), &["research"]);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let conn = ctl
         .install_connector(
             &form.connector_id,
@@ -1633,7 +1633,7 @@ async fn handle_dash_connector_action(
     Form(form): Form<DashConnectorActionForm>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(form.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let conn = match form.action.as_str() {
         "enable" => ctl
             .set_connector_enabled(&form.connector_id, true, now_ms)
@@ -1675,7 +1675,7 @@ async fn handle_dash_connector_sync(
     let cid = form.connector_id.clone();
     let controller = std::sync::Arc::clone(&state.controller);
     tokio::task::spawn_blocking(move || {
-        let mut ctl = controller.lock().expect("controller mutex");
+        let mut ctl = lock_controller(&controller).map_err(map_error_response)?;
         let _summary = ctl
             .sync_external_connector(&cid, &req, now_ms)
             .map_err(map_error_response)?;
@@ -1706,7 +1706,7 @@ fn render_workflows_for(
 async fn handle_dash_workflows(
     State(state): State<ApiServerState>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     render_workflows_for(ctl.as_ref(), None, None)
 }
 
@@ -1714,7 +1714,7 @@ async fn handle_dash_workflow_graph(
     State(state): State<ApiServerState>,
     AxumPath((workflow_id, ver)): AxumPath<(String, i64)>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let def = ctl
         .get_workflow_definition(&workflow_id, ver)
         .map_err(map_error_response)?;
@@ -1729,7 +1729,7 @@ async fn handle_dash_save_workflow(
     let def: WorkflowDefinition = serde_json::from_str(&form.definition_json)
         .map_err(|e| map_error_response(ContractError::Serialization(e.to_string())))?;
     let now_ms = clock_or_system_ms(form.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let view = ctl
         .save_workflow_version(&def, now_ms)
         .map_err(map_error_response)?;
@@ -1746,7 +1746,7 @@ async fn handle_dash_workflow_action(
     Form(form): Form<DashWorkflowActionForm>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(form.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let msg = match form.action.as_str() {
         "test" => {
             let report = ctl
@@ -1785,7 +1785,7 @@ fn render_projects_for(
 async fn handle_dash_projects(
     State(state): State<ApiServerState>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     render_projects_for(ctl.as_ref(), None)
 }
 
@@ -1794,7 +1794,7 @@ async fn handle_dash_create_project(
     Form(form): Form<DashProjectForm>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(form.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let board = ctl
         .create_project(&form.project_id, &form.scope, &form.name, now_ms)
         .map_err(map_error_response)?;
@@ -1806,7 +1806,7 @@ async fn handle_dash_add_project_item(
     Form(form): Form<DashProjectItemForm>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(form.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.add_project_item(
         &form.item_id,
         &form.project_id,
@@ -1827,7 +1827,7 @@ async fn handle_dash_move_project_item(
     Form(form): Form<DashMoveProjectItemForm>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(form.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.move_project_item_lane(&form.item_id, &form.new_lane, now_ms)
         .map_err(map_error_response)?;
     render_projects_for(
@@ -1870,7 +1870,7 @@ async fn handle_dash_intelligence(
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let scope = q.scope.as_deref().unwrap_or("personal");
     let topic = q.topic.as_deref().unwrap_or("Workspace Synthesis");
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     render_intelligence_for(ctl.as_ref(), scope, topic, None)
 }
 
@@ -1879,7 +1879,7 @@ async fn handle_dash_ingest_research(
     Form(form): Form<DashResearchForm>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(form.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let res = ctl
         .ingest_research_source(&form.scope, &form.url, now_ms, &form.excerpt, now_ms)
         .map_err(map_error_response)?;
@@ -1898,7 +1898,7 @@ async fn handle_dash_record_decision(
     let now_ms = clock_or_system_ms(form.now_ms);
     let alts = parse_csv_list(form.alternatives.as_deref(), &[]);
     let evs = parse_csv_list(form.evidence_refs.as_deref(), &[]);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.record_decision(
         &form.decision_id,
         &form.scope,
@@ -1926,7 +1926,7 @@ async fn handle_v1_search(
 ) -> Result<Json<Vec<UniversalSearchHit>>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let scopes = parse_csv_list(q.scopes.as_deref().or(q.scope.as_deref()), &["personal"]);
     let scope_refs: Vec<&str> = scopes.iter().map(String::as_str).collect();
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.universal_search(&scope_refs, q.q.as_deref().unwrap_or(""), q.limit.unwrap_or(50))
         .map(Json)
         .map_err(map_error_response)
@@ -1935,7 +1935,7 @@ async fn handle_v1_search(
 async fn handle_v1_list_compartments(
     State(state): State<ApiServerState>,
 ) -> Result<Json<Vec<CompartmentView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.list_compartments().map(Json).map_err(map_error_response)
 }
 
@@ -1943,7 +1943,7 @@ async fn handle_v1_create_compartment(
     State(state): State<ApiServerState>,
     Json(body): Json<CreateCompartmentWire>,
 ) -> Result<Json<CompartmentView>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.create_compartment(
         &body.compartment_id,
         &body.name,
@@ -1959,7 +1959,7 @@ async fn handle_v1_grant_compartment(
     State(state): State<ApiServerState>,
     Json(body): Json<GrantCompartmentWire>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.grant_compartment_read(&body.from_id, &body.to_id, clock_or_system_ms(body.now_ms))
         .map(|()| Json(serde_json::json!({ "granted": true })))
         .map_err(map_error_response)
@@ -1968,7 +1968,7 @@ async fn handle_v1_grant_compartment(
 async fn handle_v1_list_connectors(
     State(state): State<ApiServerState>,
 ) -> Result<Json<Vec<ConnectorView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.list_connectors().map(Json).map_err(map_error_response)
 }
 
@@ -1976,7 +1976,7 @@ async fn handle_v1_install_connector(
     State(state): State<ApiServerState>,
     Json(body): Json<InstallConnectorWire>,
 ) -> Result<Json<ConnectorView>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.install_connector(
         &body.connector_id,
         &body.kind,
@@ -1995,7 +1995,7 @@ async fn handle_v1_enable_connector(
     body: Option<Json<ClockBodyWire>>,
 ) -> Result<Json<ConnectorView>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(body.and_then(|b| b.0.now_ms));
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.set_connector_enabled(&id, true, now_ms)
         .map(Json)
         .map_err(map_error_response)
@@ -2007,7 +2007,7 @@ async fn handle_v1_disable_connector(
     body: Option<Json<ClockBodyWire>>,
 ) -> Result<Json<ConnectorView>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(body.and_then(|b| b.0.now_ms));
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.set_connector_enabled(&id, false, now_ms)
         .map(Json)
         .map_err(map_error_response)
@@ -2019,7 +2019,7 @@ async fn handle_v1_revoke_connector(
     body: Option<Json<ClockBodyWire>>,
 ) -> Result<Json<ConnectorView>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(body.and_then(|b| b.0.now_ms));
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.revoke_connector(&id, now_ms)
         .map(Json)
         .map_err(map_error_response)
@@ -2033,7 +2033,7 @@ async fn handle_v1_sync_connector(
     let now_ms = clock_or_system_ms(req.now_ms);
     let controller = std::sync::Arc::clone(&state.controller);
     tokio::task::spawn_blocking(move || {
-        let mut ctl = controller.lock().expect("controller mutex");
+        let mut ctl = lock_controller(&controller).map_err(map_error_response)?;
         ctl.sync_external_connector(&id, &req, now_ms)
             .map(Json)
             .map_err(map_error_response)
@@ -2046,7 +2046,7 @@ async fn handle_v1_list_threads(
     State(state): State<ApiServerState>,
     Query(q): Query<ScopeQuery>,
 ) -> Result<Json<Vec<ConversationThreadView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.list_threads(q.scope.as_deref(), false)
         .map(Json)
         .map_err(map_error_response)
@@ -2056,7 +2056,7 @@ async fn handle_v1_create_thread(
     State(state): State<ApiServerState>,
     Json(body): Json<CreateThreadWire>,
 ) -> Result<Json<ConversationThreadView>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.create_thread(
         &body.thread_id,
         &body.scope,
@@ -2072,7 +2072,7 @@ async fn handle_v1_list_thread_messages(
     State(state): State<ApiServerState>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Vec<ConversationMessageView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.get_thread_messages(&id)
         .map(Json)
         .map_err(map_error_response)
@@ -2083,7 +2083,7 @@ async fn handle_v1_append_thread_message(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<AppendMessageWire>,
 ) -> Result<Json<ConversationMessageView>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.append_thread_message(
         &id,
         &body.role,
@@ -2100,7 +2100,7 @@ async fn handle_v1_branch_thread(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<BranchThreadWire>,
 ) -> Result<Json<BranchThreadResponse>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let new_thread_id = body
         .thread_id
         .clone()
@@ -2122,7 +2122,7 @@ async fn handle_v1_get_thread_branch(
     State(state): State<ApiServerState>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Option<ThreadBranchView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.get_thread_branch(&id)
         .map(Json)
         .map_err(map_error_response)
@@ -2132,7 +2132,7 @@ async fn handle_v1_list_artifacts(
     State(state): State<ApiServerState>,
     Query(q): Query<ScopeQuery>,
 ) -> Result<Json<Vec<WorkspaceArtifactView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.list_workspace_artifacts(q.scope.as_deref())
         .map(Json)
         .map_err(map_error_response)
@@ -2142,7 +2142,7 @@ async fn handle_v1_save_artifact(
     State(state): State<ApiServerState>,
     Json(body): Json<SaveArtifactWire>,
 ) -> Result<Json<WorkspaceArtifactView>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.save_workspace_artifact(
         &body.artifact_id,
         &body.scope,
@@ -2160,7 +2160,7 @@ async fn handle_v1_verify_artifact(
     AxumPath((id, _ver)): AxumPath<(String, i64)>,
     Json(body): Json<VerifyArtifactWire>,
 ) -> Result<Json<WorkspaceArtifactView>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.verify_workspace_artifact(&id, &body.expected_sha256, clock_or_system_ms(body.now_ms))
         .map(Json)
         .map_err(map_error_response)
@@ -2169,7 +2169,7 @@ async fn handle_v1_verify_artifact(
 async fn handle_v1_list_workflows(
     State(state): State<ApiServerState>,
 ) -> Result<Json<Vec<WorkflowVersionView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.list_workflow_versions()
         .map(Json)
         .map_err(map_error_response)
@@ -2179,7 +2179,7 @@ async fn handle_v1_save_workflow(
     State(state): State<ApiServerState>,
     Json(body): Json<SaveWorkflowWire>,
 ) -> Result<Json<WorkflowVersionView>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.save_workflow_version(&body.definition, clock_or_system_ms(body.now_ms))
         .map(Json)
         .map_err(map_error_response)
@@ -2194,7 +2194,7 @@ async fn handle_v1_test_workflow(
         Some(Json(w)) => (w.fixture_ctx, clock_or_system_ms(w.now_ms)),
         None => (BTreeMap::new(), clock_or_system_ms(None)),
     };
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.test_workflow_version(&id, ver, &ctx, now_ms)
         .map(Json)
         .map_err(map_error_response)
@@ -2206,7 +2206,7 @@ async fn handle_v1_activate_workflow(
     body: Option<Json<ClockBodyWire>>,
 ) -> Result<Json<WorkflowVersionView>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(body.and_then(|b| b.0.now_ms));
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.activate_workflow_version(&id, ver, now_ms)
         .map(Json)
         .map_err(map_error_response)
@@ -2217,7 +2217,7 @@ async fn handle_v1_trigger_workflow(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<TriggerWorkflowWire>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let (run, created_new) = ctl
         .trigger_workflow_run(
             &id,
@@ -2235,7 +2235,7 @@ async fn handle_v1_trigger_workflow(
 async fn handle_v1_list_projects(
     State(state): State<ApiServerState>,
 ) -> Result<Json<Vec<ProjectBoardView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.list_projects().map(Json).map_err(map_error_response)
 }
 
@@ -2243,7 +2243,7 @@ async fn handle_v1_create_project(
     State(state): State<ApiServerState>,
     Json(body): Json<CreateProjectWire>,
 ) -> Result<Json<ProjectBoardView>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.create_project(
         &body.project_id,
         &body.scope,
@@ -2259,7 +2259,7 @@ async fn handle_v1_add_project_item(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<AddProjectItemWire>,
 ) -> Result<Json<ProjectBoardView>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.add_project_item(
         &body.item_id,
         &id,
@@ -2277,7 +2277,7 @@ async fn handle_v1_move_project_item(
     AxumPath(item_id): AxumPath<String>,
     Json(body): Json<MoveProjectItemWire>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.move_project_item_lane(&item_id, &body.new_lane, clock_or_system_ms(body.now_ms))
         .map(|()| Json(serde_json::json!({ "moved": true, "item_id": item_id, "new_lane": body.new_lane })))
         .map_err(map_error_response)
@@ -2289,7 +2289,7 @@ async fn handle_v1_research_report(
 ) -> Result<Json<CitedResearchReport>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let scope = q.scope.as_deref().unwrap_or("personal");
     let topic = q.topic.as_deref().unwrap_or("Workspace Synthesis");
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let sources = ctl
         .list_research_sources(Some(scope))
         .map_err(map_error_response)?;
@@ -2306,7 +2306,7 @@ async fn handle_v1_ingest_research(
     State(state): State<ApiServerState>,
     Json(body): Json<IngestResearchWire>,
 ) -> Result<Json<ResearchIngestResult>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.ingest_research_source(
         &body.scope,
         &body.url,
@@ -2323,7 +2323,7 @@ async fn handle_v1_list_decisions(
     Query(q): Query<ScopeQuery>,
 ) -> Result<Json<Vec<DecisionJournalEntry>>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let scope = q.scope.as_deref().unwrap_or("personal");
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.list_decisions(scope)
         .map(Json)
         .map_err(map_error_response)
@@ -2333,7 +2333,7 @@ async fn handle_v1_record_decision(
     State(state): State<ApiServerState>,
     Json(body): Json<RecordDecisionWire>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.record_decision(
         &body.decision_id,
         &body.scope,
@@ -2353,7 +2353,7 @@ async fn handle_v1_period_review(
     Query(q): Query<ScopeQuery>,
 ) -> Result<Json<PeriodReviewSummary>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let scope = q.scope.as_deref().unwrap_or("personal");
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.generate_period_review(scope)
         .map(Json)
         .map_err(map_error_response)
@@ -2370,7 +2370,7 @@ async fn handle_v1_webhook_ingress(
         )));
     }
     let now_ms = clock_or_system_ms(body.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
 
     let mut workflow_result = None;
     let mut replay_deduped = false;
@@ -2566,7 +2566,7 @@ async fn handle_dash_observatory(
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(None);
     let (health, review_count) = {
-        let ctl = state.controller.lock().expect("controller mutex");
+        let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
         let health = ctl.health_snapshot(now_ms).map_err(map_error_response)?;
         let review_count = ctl
             .build_needs_review_view(now_ms)
@@ -2596,12 +2596,15 @@ async fn handle_v1_events_stream(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
 
-    let snapshot_result = {
-        let ctl = state.controller.lock().expect("controller mutex");
-        ctl.health_snapshot(now_ms).and_then(|health| {
+    // H-04: a poisoned controller mutex fails closed here via the `Err`
+    // arm below, which the pre-existing match maps through
+    // `map_error_response` (500 envelope); no state is touched.
+    let snapshot_result = match lock_controller(&state.controller) {
+        Ok(ctl) => ctl.health_snapshot(now_ms).and_then(|health| {
             let review_count = ctl.build_needs_review_view(now_ms)?.items.len();
             Ok((health, review_count))
-        })
+        }),
+        Err(err) => Err(err),
     };
 
     let (health, review_count) = match snapshot_result {
@@ -2728,7 +2731,7 @@ fn render_evolution_page(
 async fn handle_dash_evolution(
     State(state): State<ApiServerState>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     render_evolution_page(ctl.as_ref(), None)
 }
 
@@ -2738,7 +2741,7 @@ async fn handle_dash_evolution_pause(
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let paused = form.paused == "true";
     let now_ms = clock_or_system_ms(form.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.set_evolution_pause(paused, form.reason.as_deref(), now_ms)
         .map_err(map_error_response)?;
     let msg = if paused {
@@ -2763,7 +2766,7 @@ async fn handle_dash_evolution_proposal_decide(
         }
     };
     let now_ms = clock_or_system_ms(form.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let res = ctl
         .decide_learning_proposal(
             &form.proposal_id,
@@ -2783,7 +2786,7 @@ async fn handle_dash_evolution_proposal_decide(
 async fn handle_v1_evolution_status(
     State(state): State<ApiServerState>,
 ) -> Result<Json<EvolutionStatusView>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.evolution_status().map(Json).map_err(map_error_response)
 }
 
@@ -2792,7 +2795,7 @@ async fn handle_v1_evolution_pause(
     Json(body): Json<EvolutionPauseWire>,
 ) -> Result<Json<EvolutionStatusView>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(body.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.set_evolution_pause(body.paused, body.reason.as_deref(), now_ms)
         .map(Json)
         .map_err(map_error_response)
@@ -2802,7 +2805,7 @@ async fn handle_v1_list_episodes(
     State(state): State<ApiServerState>,
     Query(q): Query<ScopeQuery>,
 ) -> Result<Json<Vec<ExperienceEpisodeView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.list_experience_episodes(q.scope.as_deref(), 100)
         .map(Json)
         .map_err(map_error_response)
@@ -2813,7 +2816,7 @@ async fn handle_v1_record_episode(
     Json(body): Json<RecordEpisodeWire>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(body.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let (ep, created) = ctl
         .record_experience_episode(&body.input, now_ms)
         .map_err(map_error_response)?;
@@ -2828,7 +2831,7 @@ async fn handle_v1_delete_episode(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(None);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let invalidated = ctl
         .delete_experience_episode(&id, now_ms)
         .map_err(map_error_response)?;
@@ -2843,7 +2846,7 @@ async fn handle_v1_run_micro_dream(
     Json(body): Json<MicroDreamWire>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(body.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let (run, proposal, created) = ctl
         .run_micro_dream(&body.req, now_ms)
         .map_err(map_error_response)?;
@@ -2859,7 +2862,7 @@ async fn handle_v1_cancel_dream(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<DreamRunView>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(None);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.cancel_dream_run(&id, now_ms)
         .map(Json)
         .map_err(map_error_response)
@@ -2869,7 +2872,7 @@ async fn handle_v1_list_proposals(
     State(state): State<ApiServerState>,
     Query(q): Query<ScopeQuery>,
 ) -> Result<Json<Vec<LearningProposalView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.list_learning_proposals(q.scope.as_deref())
         .map(Json)
         .map_err(map_error_response)
@@ -2880,7 +2883,7 @@ async fn handle_v1_decide_proposal(
     Json(body): Json<DecideProposalWire>,
 ) -> Result<Json<ProposalDecisionResult>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(body.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.decide_learning_proposal(
         &body.proposal_id,
         body.expected_version,
@@ -2920,7 +2923,7 @@ async fn handle_v1_list_candidates(
     State(state): State<ApiServerState>,
     Query(q): Query<ScopeQuery>,
 ) -> Result<Json<Vec<EvolutionCandidateView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.list_evolution_candidates(q.scope.as_deref())
         .map(Json)
         .map_err(map_error_response)
@@ -2931,7 +2934,7 @@ async fn handle_v1_register_candidate(
     Json(body): Json<RegisterCandidateWire>,
 ) -> Result<Json<EvolutionCandidateView>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(body.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.register_evolution_candidate(&body.input, now_ms)
         .map(Json)
         .map_err(map_error_response)
@@ -2943,7 +2946,7 @@ async fn handle_v1_evaluate_candidate(
     Json(body): Json<EvaluateCandidateWire>,
 ) -> Result<Json<EvolutionEvaluationView>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(body.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.evaluate_evolution_candidate(&id, &body.eval, now_ms)
         .map(Json)
         .map_err(map_error_response)
@@ -2952,7 +2955,7 @@ async fn handle_v1_evaluate_candidate(
 async fn handle_v1_list_promotions(
     State(state): State<ApiServerState>,
 ) -> Result<Json<Vec<EvolutionPromotionView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.list_evolution_promotions()
         .map(Json)
         .map_err(map_error_response)
@@ -2963,7 +2966,7 @@ async fn handle_v1_promote_candidate(
     Json(body): Json<PromoteCandidateWire>,
 ) -> Result<Json<EvolutionPromotionView>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(body.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.promote_evolution_candidate(
         &body.candidate_id,
         &body.expected_digest_sha256,
@@ -2981,7 +2984,7 @@ async fn handle_v1_rollback_promotion(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<EvolutionPromotionView>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(None);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.rollback_evolution_promotion(&id, now_ms)
         .map(Json)
         .map_err(map_error_response)
@@ -3000,7 +3003,7 @@ async fn handle_v1_run_autonomous_dream(
     Json(body): Json<AutonomousDreamWire>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(body.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let (run, proposal, created) = ctl
         .run_autonomous_micro_dream(&body.scope, &body.idempotency_key, body.budget_tokens, now_ms)
         .map_err(map_error_response)?;
@@ -3015,7 +3018,7 @@ async fn handle_v1_diagnose_faults(
     State(state): State<ApiServerState>,
     Query(q): Query<ScopeQuery>,
 ) -> Result<Json<Vec<FaultCluster>>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.diagnose_runtime_faults(q.scope.as_deref())
         .map(Json)
         .map_err(map_error_response)
@@ -3025,7 +3028,7 @@ async fn handle_v1_active_candidate(
     State(state): State<ApiServerState>,
     AxumPath((kind, scope, name)): AxumPath<(String, String, String)>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     match ctl
         .get_active_evolution_candidate(&kind, &scope, &name)
         .map_err(map_error_response)?
@@ -3102,7 +3105,7 @@ async fn handle_dash_consolidation_dream(
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(form.now_ms);
     let key = format!("dash-consolidation:{}:{now_ms}", form.scope);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let msg = match ctl.run_consolidation_dream(&form.scope, &key, 256, now_ms) {
         Ok((run, _, _)) => run.summary,
         Err(err) => evolution_denial_message(&err, "Consolidation", &form.scope),
@@ -3116,7 +3119,7 @@ async fn handle_dash_compaction_dream(
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(form.now_ms);
     let key = format!("dash-compaction:{}:{now_ms}", form.scope);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let msg = match ctl.run_forgetting_compaction_dream(&form.scope, &key, form.max_age_ms, now_ms)
     {
         Ok((run, _, _)) => run.summary,
@@ -3130,7 +3133,7 @@ async fn handle_v1_run_consolidation_dream(
     Json(body): Json<AutonomousDreamWire>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(body.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let (run, proposal, created) = ctl
         .run_consolidation_dream(&body.scope, &body.idempotency_key, body.budget_tokens, now_ms)
         .map_err(map_error_response)?;
@@ -3146,7 +3149,7 @@ async fn handle_v1_run_compaction_dream(
     Json(body): Json<CompactionDreamWire>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(body.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let (run, expired, invalidated) = ctl
         .run_forgetting_compaction_dream(&body.scope, &body.idempotency_key, body.max_age_ms, now_ms)
         .map_err(map_error_response)?;
@@ -3162,7 +3165,7 @@ async fn handle_v1_tick_dreams(
     Json(body): Json<TickDreamsWire>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(body.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let runs = ctl
         .tick_scheduled_dreams(now_ms)
         .map_err(map_error_response)?;
@@ -3181,7 +3184,7 @@ struct RecordMetacogWire {
 async fn handle_v1_metacognition_summary(
     State(state): State<ApiServerState>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let summary = ctl
         .metacognition_dashboard_summary()
         .map_err(map_error_response)?;
@@ -3193,7 +3196,7 @@ async fn handle_v1_record_metacognitive_outcome(
     Json(body): Json<RecordMetacogWire>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(body.now_ms);
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let rec = ctl
         .record_metacognitive_outcome(&body.req, now_ms)
         .map_err(map_error_response)?;
@@ -3203,7 +3206,7 @@ async fn handle_v1_record_metacognitive_outcome(
 async fn handle_v1_world_model_summary(
     State(state): State<ApiServerState>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let summary = ctl
         .world_model_dashboard_summary()
         .map_err(map_error_response)?;
@@ -3314,7 +3317,7 @@ async fn handle_v1_worker_capabilities(
     State(state): State<ApiServerState>,
 ) -> Result<Json<WorkerCapabilitiesResponse>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(None);
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let health = ctl.health_snapshot(now_ms).map_err(map_error_response)?;
     let evo = ctl.evolution_status().map_err(map_error_response)?;
     let (asda_registry_revision, registry) = ctl

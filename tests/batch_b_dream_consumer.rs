@@ -7,6 +7,7 @@
 //! 2. Durable failure recording: rejected classical ML dream marks `dream_runs` as `failed`
 //!    with durable failure summary and registers no candidate.
 
+mod common;
 use cognitive_contracts::sha256_hex;
 use cognitive_controller::ControllerService;
 use cognitive_inference::NoLlmInferenceBackend;
@@ -259,6 +260,8 @@ fn batch_b2_queued_classical_dream_end_to_end_and_zero_llm_worker() {
     )
     .expect("open controller");
     let no_llm = NoLlmInferenceBackend;
+    // H-01: No-LLM worker registers before claiming.
+    common::register_test_no_llm_worker(&mut ctl, "w-b2", base_ms);
     let worker = WorkerRuntime::new(WorkerConfig::new("w-b2", sandbox_root), &no_llm)
         .with_classical_classifier(Some(clf));
 

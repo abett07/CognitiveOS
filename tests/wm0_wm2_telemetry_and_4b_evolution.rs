@@ -4,6 +4,7 @@
 //!   `lease_generation`, wrong `worker_id`, forged `artifact_digest_sha256`, negative counters,
 //!   and duplicate verified submissions are ALL rejected fail-closed with `PolicyDenied`.
 
+mod common;
 use cognitive_contracts::ContractError;
 use cognitive_controller::ControllerService;
 use cognitive_inference::InferenceBackend;
@@ -51,6 +52,8 @@ fn wm2_forged_telemetry_on_genuinely_completed_task_is_rejected() {
     ctl.submit_note_goal("req-wm2-1", "owner", "notes.local", &note, 1_000)
         .unwrap();
 
+    // H-01: worker registers before claiming.
+    common::register_test_worker(&mut ctl, "worker-wm2", 1_000);
     let worker = WorkerRuntime::new(WorkerConfig::new("worker-wm2", sandbox_root), &FixedBackend);
     let summary = worker.process_next_task(&mut ctl, 1_010).unwrap().unwrap();
     assert_eq!(summary.goal_status, "completed");

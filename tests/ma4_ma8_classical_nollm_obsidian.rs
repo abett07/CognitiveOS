@@ -6,6 +6,7 @@
 //! - MA7–MA8: Optional Obsidian Markdown export idempotency, scope filter, secret scrubbing,
 //!   owner-edit conflict preservation, deletion propagation, symlink rejection & import prompt-injection flag.
 
+mod common;
 use std::collections::BTreeSet;
 
 use cognitive_cognition::{
@@ -67,6 +68,8 @@ fn ma4_ma6_classical_ml_and_no_llm_mode_resilience() {
         PolicyConfig::strict_local_slice(sandbox_root.clone(), false),
     )
     .unwrap();
+    // H-01: No-LLM worker registers before claiming.
+    common::register_test_no_llm_worker(&mut ctl, "w-nollm", 1_000);
     let worker = WorkerRuntime::new(WorkerConfig::new("w-nollm", sandbox_root), &no_llm)
         .with_metacognitive_control(
             CognitiveSelfModel::new("0.3.0", "no_llm", 1),

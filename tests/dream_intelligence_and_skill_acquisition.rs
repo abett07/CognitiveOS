@@ -8,6 +8,7 @@
 //!   held-out eval -> exact-digest promotion -> **actual `WorkerRuntime` consumes active skill with
 //!   0 LLM calls and records exact skill version + digest in verified artifact** -> rollback!
 
+mod common;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -368,6 +369,9 @@ fn autonomous_skill_acquisition_and_verified_executor_consumption_with_zero_llm_
         PolicyConfig::strict_local_slice(sandbox.clone(), true),
     )
     .expect("open ctl");
+
+    // H-01: worker registers before claiming.
+    common::register_test_worker(&mut ctl, "worker-1", 1_000);
 
     ctl.store_mut()
         .set_evolution_pause(false, Some("skill_acq_test"), 1_000)

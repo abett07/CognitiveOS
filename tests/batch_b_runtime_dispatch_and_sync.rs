@@ -7,6 +7,7 @@
 //! 3. Ordinary `WorkerRuntime::process_next_task` dispatch for deterministic GOAP/symbolic
 //!    plans (`goap:backup_and_verify`) with `NoLlmInferenceBackend` (`0` LLM calls).
 
+mod common;
 use cognitive_api::workspace_api::WorkerCapabilitiesResponse;
 use cognitive_api::{build_authenticated_router, ApiServerState, ExtendedWorkspaceHost};
 use cognitive_cognition::skill_acquisition::{
@@ -248,6 +249,10 @@ fn test2_ordinary_process_next_task_dispatches_asda_offline_and_detects_gap_when
     let policy = PolicyConfig::strict_local_slice(sandbox_root.clone(), false);
     let mut controller = ControllerService::open(&db_path, policy).expect("open controller");
 
+    // H-01: No-LLM workers register before claiming; the gated claim refuses unregistered workers.
+    common::register_test_no_llm_worker(&mut controller, "worker-b1-asda", now_ms);
+    common::register_test_no_llm_worker(&mut controller, "worker-b1-no-asda", now_ms);
+
     let input_path = tmp.path().join("table_task.txt");
     std::fs::write(
         &input_path,
@@ -311,6 +316,7 @@ fn test2_ordinary_process_next_task_dispatches_asda_offline_and_detects_gap_when
     let gaps = reopened.store().list_capability_gaps_durable(Some("notes.local")).unwrap();
     assert_eq!(gaps.len(), 1);
     assert_eq!(gaps[0].originating_task_id, suspended.task_id);
+    common::register_test_worker(&mut reopened, "other-worker", now_ms);
     assert!(reopened.claim_next_task("other-worker", 5_000, now_ms + 15_000).unwrap().is_none());
     use cognitive_memory::asda_store::TableAcquisitionDecision;
     let key = &gaps[0].gap_id;
@@ -324,6 +330,8 @@ fn test2_ordinary_process_next_task_dispatches_asda_offline_and_detects_gap_when
     let stale_worker = WorkerRuntime::new(
         WorkerConfig::new("stale-capability-cache", tmp.path().join("sandbox")), &no_llm,
     ).with_asda_registry(registry);
+    // H-01: the stale-cache worker registers (No-LLM) before claiming.
+    common::register_test_no_llm_worker(&mut reopened, "stale-capability-cache", resume_at);
     let denied = stale_worker.process_next_task_with_pre_dispatch_hook(
         &mut reopened, resume_at + 2, |controller, _, _| {
             let (revision, mut registry) = controller.store().load_asda_registry_with_revision().unwrap();
@@ -347,6 +355,9 @@ fn test3_ordinary_process_next_task_dispatches_goap_backup_and_verify_with_zero_
     let now_ms = 1_772_200_000_000_i64;
     let policy = PolicyConfig::strict_local_slice(sandbox_root.clone(), false);
     let mut controller = ControllerService::open(&db_path, policy).expect("open controller");
+
+    // H-01: No-LLM worker registers before claiming.
+    common::register_test_no_llm_worker(&mut controller, "worker-b1-goap", now_ms);
 
     let input_path = tmp.path().join("goap_task.txt");
     std::fs::write(&input_path, "goap:backup_and_verify").expect("write goap task input");
@@ -388,6 +399,9 @@ fn acquisition_rejects_expired_revoked_and_paused_attempts_without_creating_a_ga
     controller.submit_note_goal("table-gap", "owner", "notes.local", &path, 100).unwrap();
     let report = |controller: &mut ControllerService, lease: &cognitive_contracts::LeasedTask, at|
         controller.defer_table_skill(&lease.task_id, &lease.attempt_id, lease.lease_generation, at);
+    // H-01: workers register before claiming.
+    common::register_test_worker(&mut controller, "expired", 100);
+    common::register_test_worker(&mut controller, "revoked", 100);
     let expired = controller.claim_next_task("expired", 10, 101).unwrap().unwrap();
     assert!(report(&mut controller, &expired, expired.deadline_ms + 1).is_err());
     let live_at = expired.deadline_ms + 2;

@@ -8,6 +8,17 @@ use crate::{sha256_hex, TaskStatus};
 
 pub const ACTIVE_PROTOCOL_VERSION: u32 = 1;
 
+/// Capability a worker registers when it runs with neural inference disabled (`--no-llm`).
+/// Such a worker reports `model_ready == false` by design, yet stays claim-eligible for
+/// tasks it can satisfy classically (M-12 / H-01).
+pub const NO_LLM_CAPABILITY: &str = "inference.no_llm";
+
+/// Default `required_capability` assigned to tasks at submission (see migration 0002).
+/// It records no per-task neural requirement: a No-LLM worker satisfies it classically,
+/// and execution still fails closed (capability-gap detection) if a leased task turns
+/// out to need neural inference (M-12).
+pub const SYSTEM2_CAPABILITY: &str = "inference.system2";
+
 // --- §10.1 Node Health & Degraded Operation ---
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

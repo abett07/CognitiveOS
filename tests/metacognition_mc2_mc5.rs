@@ -5,6 +5,7 @@
 //! - MC5: Deterministic arithmetic correction (`META-T12`), high-confidence wrong output fails verification (`META-T07`), harmful revision blocked (`§8`)
 //! - §13: Trusted execution provenance — `ControllerService::complete_verified` automatically persists verified `metacognitive_records`
 
+mod common;
 use cognitive_cognition::{
     assess_answerability, evaluate_deterministic_arithmetic, evaluate_expected_value_of_computation,
     run_evidence_driven_correction, select_capable_backend, AnswerabilityOutcome,
@@ -216,6 +217,8 @@ fn mc6_trusted_controller_completion_automatically_records_metacognitive_telemet
     }
 
     let backend = StaticBackend;
+    // H-01: worker registers before claiming.
+    common::register_test_worker(&mut ctl, "w-trusted", 1_000);
     let worker = WorkerRuntime::new(WorkerConfig::new("w-trusted", sandbox_root), &backend);
     let summary = worker.process_next_task(&mut ctl, 1_010).unwrap().unwrap();
     assert_eq!(summary.goal_id, goal.goal_id);

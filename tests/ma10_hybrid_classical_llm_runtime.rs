@@ -4,6 +4,7 @@
 //!    exact `classical_nb:<name>:v<ver>:<digest12>` provenance stamped into `GoalSummary.backend_id`).
 //! 2. Automatically escalates uncertain/abstained notes to the Level 4 LLM backend.
 
+mod common;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cognitive_cognition::NaiveBayesTextClassifier;
@@ -68,6 +69,8 @@ fn ma10_worker_runtime_classical_fast_path_and_llm_escalation() {
     let llm = CountingLlm {
         calls: AtomicUsize::new(0),
     };
+    // H-01: worker registers before claiming.
+    common::register_test_worker(&mut ctl, "w-ma10", 1_000);
     let worker = WorkerRuntime::new(WorkerConfig::new("w-ma10", sandbox_root), &llm)
         .with_classical_classifier(Some(clf));
 

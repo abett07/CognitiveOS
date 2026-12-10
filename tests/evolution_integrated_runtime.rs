@@ -7,6 +7,7 @@
 //!    Gen 2 [honest negative held-out failure, rejected] -> Gen 3 [promoted & consumed] ->
 //!    rollback restores Gen 1 cleanly across controller restart).
 
+mod common;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
@@ -82,6 +83,9 @@ fn integrated_auto_capture_fault_clustering_autonomous_dream_and_3gen_recursive_
             PolicyConfig::strict_local_slice(sandbox.clone(), true),
         )
         .expect("open ctl");
+
+        // H-01: worker registers before claiming.
+        common::register_test_worker(&mut ctl, "worker-1", 1_000);
 
         // Disabled by default: complete a goal -> 0 episodes captured
         let g0 = ctl

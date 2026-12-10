@@ -8,6 +8,7 @@
 //!    - Verifies completed task digest, unconsumed pending approval preservation, deleted memory
 //!      non-resurrection (tombstones applied), and strict denial of replaying a completed effect.
 
+mod common;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -47,6 +48,12 @@ fn executor_rejects_malformed_stale_revoked_and_paused_actions_with_zero_side_ef
         PolicyConfig::strict_local_slice(sandbox_root.clone(), true),
     )
     .unwrap();
+
+    // H-01: workers register before claiming; the gated claim refuses unregistered workers.
+    common::register_test_worker(&mut ctl, "worker-bad", 10_000);
+    common::register_test_worker(&mut ctl, "worker-ok", 10_000);
+    common::register_test_worker(&mut ctl, "worker-pause", 10_000);
+    common::register_test_worker(&mut ctl, "worker-stale", 10_000);
 
     // Case 1: Malformed extra-field model output fed through normal WorkerRuntime -> MalformedInference, 0 files
     let g_mal = ctl
@@ -253,6 +260,9 @@ fn backup_and_restore_to_separate_dir_preserves_state_deletions_and_blocks_effec
         PolicyConfig::strict_local_slice(orig_sandbox.clone(), true),
     )
     .unwrap();
+
+    // H-01: worker registers before claiming.
+    common::register_test_worker(&mut ctl, "worker-restore", 3_000);
 
     // 1. Seed a visible record; deletion occurs after the snapshot.
     ctl.store_mut()

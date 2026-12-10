@@ -7,7 +7,7 @@ use std::process::Command;
 
 use cognitive_contracts::ops::{
     BackupHealthView, NodeHealthView, SystemHealthSnapshot, WorkerRegistration,
-    ACTIVE_PROTOCOL_VERSION,
+    ACTIVE_PROTOCOL_VERSION, NO_LLM_CAPABILITY, SYSTEM2_CAPABILITY,
 };
 use cognitive_contracts::{sha256_hex, ContractError, LeasedTask};
 use rusqlite::{params, OptionalExtension};
@@ -224,9 +224,14 @@ impl DurableStore {
         })
     }
 
-    /// Capability- and protocol-gated lease claim (§10.1):
+    /// Capability- and protocol-gated lease claim (§10.1) — the single authoritative
+    /// admission contract for every production lease claim (H-01). The live HTTP claim
+    /// endpoint and the in-process controller both route through here, so authorization is
+    /// revalidated at the effect boundary on every claim, not just at registration.
     /// Refuses dispatch if the worker has not registered an active heartbeat, has an incompatible
-    /// protocol version, has `model_ready == false`, or lacks the queued task's `required_capability`.
+    /// protocol version, has a stale heartbeat, or (unless it is a No-LLM worker, M-12) has
+    /// `model_ready == false`; a worker whose capabilities do not satisfy the next eligible
+    /// task's `required_capability` receives no lease (`Ok(None)`).
     pub fn claim_next_task_for_registered_worker(
         &mut self,
         worker_id: &str,
@@ -277,15 +282,20 @@ impl DurableStore {
                 ),
             });
         }
-        if model_ready == 0 {
+        let caps: Vec<String> = serde_json::from_str(&caps_json)
+            .map_err(|e| ContractError::Serialization(e.to_string()))?;
+
+        // M-12: a No-LLM worker reports `model_ready == false` by design (neural inference
+        // is intentionally disabled), so the model gate must not block it. It stays eligible
+        // for tasks it can satisfy classically; execution still fails closed (capability-gap
+        // detection) if a leased task turns out to need neural inference.
+        let is_no_llm = caps.iter().any(|c| c == NO_LLM_CAPABILITY);
+        if model_ready == 0 && !is_no_llm {
             return Err(ContractError::PolicyDenied {
                 reason: suspended_reason
                     .unwrap_or_else(|| "worker_model_not_ready".to_string()),
             });
         }
-
-        let caps: Vec<String> = serde_json::from_str(&caps_json)
-            .map_err(|e| ContractError::Serialization(e.to_string()))?;
 
         // Ensure next eligible task's required_capability is among the worker's capabilities.
         self.expire_stale_leases(now_ms)?;
@@ -305,7 +315,9 @@ impl DurableStore {
             .map_err(|e| ContractError::Storage(e.to_string()))?;
 
         if let Some(req_cap) = next_req_cap {
-            if !caps.iter().any(|c| c == &req_cap) {
+            let satisfied = caps.iter().any(|c| c == &req_cap)
+                || (is_no_llm && req_cap == SYSTEM2_CAPABILITY);
+            if !satisfied {
                 return Ok(None);
             }
         }

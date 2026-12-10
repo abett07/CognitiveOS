@@ -3,6 +3,7 @@
 //! Exercises the real `ControllerService` + `WorkerRuntime::process_next_task` production path
 //! alongside typed `crates/cognition/src/metacognition.rs` contracts (`META-T01..T28`, `T32`).
 
+mod common;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cognitive_cognition::{
@@ -79,6 +80,10 @@ fn mc1_production_worker_deterministic_escalation_and_loop_stop() {
         PolicyConfig::strict_local_slice(sandbox_root.clone(), true),
     )
     .unwrap();
+
+    // H-01: workers register before claiming.
+    common::register_test_worker(&mut ctl, "worker-mc1", 1_000);
+    common::register_test_worker(&mut ctl, "worker-mc1-broken", 1_000);
 
     let light_backend = CountingBackend::new("light:4b", r#"{"category":"project"}"#);
     let exec_backend = CountingBackend::new("executive:9b", r#"{"category":"project"}"#);
