@@ -296,6 +296,7 @@ dependencies = [
  "cognitive-policy",
  "cognitive-tools",
  "cognitive-worker",
+ "serde",
  "serde_json",
  "tempfile",
 ]

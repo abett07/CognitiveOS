@@ -10,6 +10,8 @@ use cognitive_contracts::ControllerHost;
 use cognitive_controller::ControllerService;
 use cognitive_policy::PolicyConfig;
 
+mod continuous_run;
+
 #[derive(Debug, Parser)]
 #[command(name = "cogctl", about = "CognitiveOS v3 operator control interface")]
 struct Cli {
@@ -42,6 +44,22 @@ enum Subcommands {
     Acquisition {
         #[command(subcommand)]
         command: AcquisitionCommand,
+    },
+    /// Execute one single continuous runtime run: gap -> research -> synthesis ->
+    /// evaluation -> exact-digest approval -> resumption -> artifact -> no-LLM reuse.
+    ContinuousRun {
+        /// Run specification JSON (task, train/holdout/reuse sets, research grant).
+        #[arg(long)]
+        spec: PathBuf,
+        /// Where to write the provenance evidence JSON.
+        #[arg(long)]
+        evidence_out: PathBuf,
+        /// Where to download the verified XLSX artifact.
+        #[arg(long)]
+        artifact_out: PathBuf,
+        /// Worker id for the two worker stages.
+        #[arg(long, default_value = "continuous-run-worker")]
+        worker_id: String,
     },
     /// Inspect and maintain the owner's local memory.
     Memory {
@@ -410,6 +428,12 @@ enum AcquisitionCommand {
     AuthorizeResearch { gap_id: String, contract: PathBuf, digest: String },
     RunResearch { gap_id: String },
     ResearchStatus { gap_id: String },
+    /// Synthesize a bounded program for a suspended gap from a run spec and promote
+    /// it through the durable ASDA registry (quarantine -> independent holdout
+    /// verification). Does not approve or resume the task.
+    Synthesize { gap_id: String, spec: PathBuf },
+    /// Approve a synthesized candidate for a suspended gap by exact program digest.
+    ApproveSynthesized { gap_id: String, candidate_id: String, digest: String },
     DownloadWorkbook {
         artifact_id: String,
         #[arg(long, default_value = "notes.local")]
@@ -541,20 +565,7 @@ fn main() -> Result<()> {
             let mut store = cognitive_memory::DurableStore::open(&cli.database)?;
             let result = match command {
                 AcquisitionCommand::DownloadWorkbook { artifact_id, scope, out } => {
-                    use std::io::Write;
-                    let workbook = store.workspace_workbook(&artifact_id, &scope)?;
-                    let parent = out.parent().filter(|path| !path.as_os_str().is_empty())
-                        .unwrap_or_else(|| std::path::Path::new("."));
-                    let mut staging = tempfile::NamedTempFile::new_in(parent)?;
-                    staging.write_all(&workbook.bytes()?)?;
-                    staging.as_file().sync_all()?;
-                    staging.persist_noclobber(&out)?;
-                    std::fs::File::open(parent)?.sync_all()?;
-                    serde_json::json!({"artifact_id":artifact_id,"scope":scope,
-                        "mime_type":workbook.mime_type,"byte_len":workbook.byte_len,
-                        "sha256":workbook.sha256,"source_sha256":workbook.source_sha256,
-                        "skill_version":workbook.skill_version,"verifier":workbook.verifier,
-                        "verified_cells":workbook.verified_cells,"path":out})
+                    continuous_run::download_workbook_artifact(&store, &artifact_id, &scope, &out)?
                 }
                 AcquisitionCommand::ResearchDigest { gap_id, contract } => {
                     let bound = store.bind_acquisition_research(&gap_id, read_research_grant(&contract)?)?;
@@ -568,33 +579,26 @@ fn main() -> Result<()> {
                     serde_json::to_value(store.acquisition_research(&gap_id)?)?
                 }
                 AcquisitionCommand::RunResearch { gap_id } => {
-                    use cognitive_memory::acquisition_research::ResearchEvidence;
-                    let current = store.acquisition_research(&gap_id)?;
-                    if current.evidence.is_some() {
-                        println!("{}", serde_json::to_string_pretty(&current)?);
-                        return Ok(());
-                    }
-                    let (run, timeout) = store.claim_acquisition_research(&gap_id, now_ms)?;
-                    let grant = &run.contract.grant;
-                    let hosts = [grant.destination.clone()].into_iter().collect();
-                    let fetched = cognitive_tools::public_research::fetch_public_https_pinned(
-                        &grant.url, &hosts, grant.max_response_bytes, timeout,
-                    );
-                    let retrieved_at_ms = now_unix_ms();
-                    let evidence = fetched.as_ref().ok()
-                        .filter(|doc| sha256_hex(doc.body.as_bytes()) == doc.body_sha256
-                            && doc.body.contains(&grant.expected_passage))
-                        .map(|doc| ResearchEvidence {
-                            url: doc.url.clone(), revision_sha256: doc.body_sha256.clone(),
-                            byte_len: doc.bytes_read, retrieved_at_ms,
-                            supporting_passage: grant.expected_passage.clone(),
-                        });
-                    let settled = store.finish_acquisition_research(&gap_id, run.attempts, evidence, retrieved_at_ms)?;
-                    if let Err(error) = fetched {
-                        return Err(error.into());
-                    }
-                    serde_json::to_value(settled)?
+                    serde_json::to_value(continuous_run::run_acquisition_research(&mut store, &gap_id, now_ms)?)?
                 }
+                AcquisitionCommand::Synthesize { gap_id, spec } => {
+                    let (spec, spec_sha256) = continuous_run::load_spec(&spec)?;
+                    let promotion = continuous_run::synthesize_and_promote(&mut store, &gap_id, &spec, now_ms)?;
+                    serde_json::json!({"gap_id":gap_id,"spec_sha256":spec_sha256,
+                        "candidate_id":promotion.candidate_id,"program_digest":promotion.program_digest,
+                        "kind":promotion.kind,"candidates_evaluated":promotion.candidates_evaluated,
+                        "expansions_attempted":promotion.expansions_attempted,
+                        "single_op_refutations":promotion.single_op_refutations,
+                        "composition_refutations":promotion.composition_refutations,
+                        "elapsed_ms":promotion.elapsed_ms,"train_examples":promotion.train_examples,
+                        "train_passed":promotion.train_passed,"holdout":promotion.holdout,
+                        "registry_revision":promotion.registry_revision,
+                        "wrong_digest_activation_denied":promotion.wrong_digest_activation_denied,
+                        "pause_activation_denied":promotion.pause_activation_denied})
+                }
+                AcquisitionCommand::ApproveSynthesized { gap_id, candidate_id, digest } => serde_json::to_value(
+                    store.approve_synthesized_acquisition(&gap_id, &candidate_id, &digest, now_ms)?
+                )?,
                 AcquisitionCommand::List => serde_json::to_value(store.list_capability_gaps_durable(Some("notes.local"))?)?,
                 AcquisitionCommand::Prepare { gap_id } => {
                     let verification = verify_builtin_table_recipe()?;
@@ -616,6 +620,22 @@ fn main() -> Result<()> {
                 }
             };
             println!("{}", serde_json::to_string_pretty(&result)?);
+            return Ok(());
+        }
+
+        Subcommands::ContinuousRun { spec, evidence_out, artifact_out, worker_id } => {
+            if cli.controller_url.is_some() {
+                return Err(anyhow!("continuous runs require the local owner CLI"));
+            }
+            let evidence = continuous_run::run_continuous(
+                &cli.database,
+                &cli.sandbox_root,
+                &spec,
+                &evidence_out,
+                &artifact_out,
+                &worker_id,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&evidence)?);
             return Ok(());
         }
 
