@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 
 use cognitive_contracts::{
     sha256_hex, ContractError, GoalSummary, IssuedApproval, LeasedTask, ProposedAction,
-    SubmitGoalRequest, TaskStatus, VerifiedEffectEvidence,
+    SubmitGoalRequest, TaskCancelOutcome, TaskStatus, VerifiedEffectEvidence,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -1442,6 +1442,98 @@ impl DurableStore {
         self.get_goal_summary(&goal_id)
     }
 
+    /// Owner-initiated task cancellation (RQ-29, Phase 1 slice A). Eligible
+    /// non-terminal tasks (`queued`, `retry_wait`, `leased`, `planning`,
+    /// `awaiting_approval`, `executing`, `verifying`, `blocked`) move to
+    /// `cancelled` with a persisted `task_history` row and the goal moves to
+    /// `cancelled`. Terminal tasks (`completed`, `failed`, `cancelled`,
+    /// `unknown_outcome`) are a safe no-op returning `already_terminal: true`.
+    /// Unknown tasks are `NotFound`. This deliberately does not touch the
+    /// completion paths (`complete_task_with_workbook`) or lease-claim code.
+    pub fn cancel_task(
+        &mut self,
+        task_id: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<TaskCancelOutcome, ContractError> {
+        let (status_raw, lease_generation, goal_id): (String, i64, String) = self
+            .conn
+            .query_row(
+                "SELECT status, lease_generation, goal_id FROM tasks WHERE task_id = ?1",
+                params![task_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| ContractError::Storage(e.to_string()))?
+            .ok_or_else(|| ContractError::NotFound(format!("task '{task_id}'")))?;
+        let prev_status = TaskStatus::parse(&status_raw)?;
+        let terminal = matches!(
+            prev_status,
+            TaskStatus::Completed
+                | TaskStatus::Failed
+                | TaskStatus::Cancelled
+                | TaskStatus::UnknownOutcome
+        );
+        if terminal {
+            return Ok(TaskCancelOutcome {
+                task_id: task_id.to_string(),
+                goal_id,
+                previous_status: prev_status,
+                task_status: prev_status,
+                already_terminal: true,
+            });
+        }
+
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "UPDATE tasks
+             SET status = 'cancelled',
+                 status_reason = ?1,
+                 version = version + 1,
+                 lease_deadline_ms = NULL,
+                 updated_at_ms = ?2
+             WHERE task_id = ?3",
+            params![reason, now_ms, task_id],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "UPDATE goals SET status = 'cancelled', updated_at_ms = ?1 WHERE goal_id = ?2",
+            params![now_ms, goal_id],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "INSERT INTO task_history (
+                task_id, from_status, to_status, lease_generation, reason, correlation_id, recorded_at_ms
+             ) VALUES (?1, ?2, 'cancelled', ?3, ?4, ?5, ?6)",
+            params![
+                task_id,
+                prev_status.as_str(),
+                lease_generation,
+                reason,
+                format!("corr-cancel-{task_id}"),
+                now_ms
+            ],
+        )
+        .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        tx.commit()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        Ok(TaskCancelOutcome {
+            task_id: task_id.to_string(),
+            goal_id,
+            previous_status: prev_status,
+            task_status: TaskStatus::Cancelled,
+            already_terminal: false,
+        })
+    }
+
     pub fn get_goal_summary(&self, goal_id: &str) -> Result<GoalSummary, ContractError> {
         self.conn
             .query_row(
@@ -2301,5 +2393,102 @@ mod tests {
             "unexpected error: {err}"
         );
         assert_eq!(completion_table_counts(&store), counts);
+    }
+    /// RQ-29 (Phase 1 slice A): task cancellation transitions.
+    #[test]
+    fn cancel_task_queued_to_cancelled_and_safe_noop_when_terminal() {
+        let tmp = TempDir::new().expect("tempdir");
+        let db_path = tmp.path().join("controller.db");
+        let mut store = DurableStore::open(&db_path).expect("open store");
+
+        let summary = store
+            .submit_goal(
+                &SubmitGoalRequest {
+                    request_id: "req-cancel-1".into(),
+                    owner: "owner".into(),
+                    scope: "notes.local".into(),
+                    goal_kind: "classify_note".into(),
+                    input_ref: "note-1.md".into(),
+                    input_bytes: b"note body".to_vec(),
+                    priority: 50,
+                },
+                1_000,
+            )
+            .unwrap();
+        assert_eq!(summary.task_status, TaskStatus::Queued);
+
+        // Queued -> cancelled, with persisted record.
+        let out = store
+            .cancel_task(&summary.task_id, "cancelled_by_owner", 2_000)
+            .unwrap();
+        assert!(!out.already_terminal);
+        assert_eq!(out.previous_status, TaskStatus::Queued);
+        assert_eq!(out.task_status, TaskStatus::Cancelled);
+        assert_eq!(out.goal_id, summary.goal_id);
+        let after = store.get_goal_summary(&summary.goal_id).unwrap();
+        assert_eq!(after.task_status, TaskStatus::Cancelled);
+        assert_eq!(after.goal_status, "cancelled");
+
+        // History row records the transition.
+        let history: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM task_history WHERE task_id = ?1 AND to_status = 'cancelled'",
+                [&summary.task_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(history, 1);
+
+        // Second cancel is a safe no-op, not an error, and changes nothing.
+        let again = store
+            .cancel_task(&summary.task_id, "cancelled_by_owner", 3_000)
+            .unwrap();
+        assert!(again.already_terminal);
+        assert_eq!(again.previous_status, TaskStatus::Cancelled);
+        assert_eq!(again.task_status, TaskStatus::Cancelled);
+        let still = store.get_goal_summary(&summary.goal_id).unwrap();
+        assert_eq!(still.task_status, TaskStatus::Cancelled);
+    }
+
+    #[test]
+    fn cancel_task_leased_task_cancels_and_unknown_task_is_not_found() {
+        let tmp = TempDir::new().expect("tempdir");
+        let db_path = tmp.path().join("controller.db");
+        let mut store = DurableStore::open(&db_path).expect("open store");
+
+        let summary = store
+            .submit_goal(
+                &SubmitGoalRequest {
+                    request_id: "req-cancel-2".into(),
+                    owner: "owner".into(),
+                    scope: "notes.local".into(),
+                    goal_kind: "classify_note".into(),
+                    input_ref: "note-2.md".into(),
+                    input_bytes: b"note body".to_vec(),
+                    priority: 50,
+                },
+                1_000,
+            )
+            .unwrap();
+
+        // Claim the task so it is leased, then cancel it.
+        let leased = store
+            .claim_next_task("worker-1", 60_000, 1_500)
+            .unwrap()
+            .expect("task claimed");
+        assert_eq!(leased.task_id, summary.task_id);
+        let out = store
+            .cancel_task(&summary.task_id, "cancelled_by_owner", 2_000)
+            .unwrap();
+        assert!(!out.already_terminal);
+        assert_eq!(out.previous_status, TaskStatus::Leased);
+        assert_eq!(out.task_status, TaskStatus::Cancelled);
+
+        // Unknown task id is NotFound, not a silent no-op.
+        assert!(matches!(
+            store.cancel_task("task-does-not-exist", "x", 2_000),
+            Err(ContractError::NotFound(_))
+        ));
     }
 }

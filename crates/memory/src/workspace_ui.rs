@@ -1,7 +1,7 @@
 //! Scoped Conversation Management (`UI-01`), Versioned Artifact Workspace (`UI-04`),
 //! and Owner-Confirmed Application Answer Library (`JOB-03`).
 
-use cognitive_contracts::{sha256_hex, ContractError};
+use cognitive_contracts::{sha256_hex, ContractError, SubmitGoalRequest, TaskStatus};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +25,24 @@ pub struct ConversationMessageView {
     pub content: String,
     pub model_id: Option<String>,
     pub created_at_ms: i64,
+}
+
+/// Goal kind for tasks created from a thread owner message (Phase 1 slice A).
+/// The worker has no `thread_message` dispatch yet (a later slice owns routing);
+/// until then such tasks stay `queued` and no reply is fabricated.
+pub const THREAD_MESSAGE_GOAL_KIND: &str = "thread_message";
+
+/// Outcome of submitting a thread owner message as a durable cognitive task
+/// (Phase 1 slice A): the persisted message plus the goal/task it created.
+/// `replayed` is true when the idempotency key was already seen, in which case
+/// the original message and task are returned and nothing new is persisted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadMessageTaskOutcome {
+    pub message: ConversationMessageView,
+    pub goal_id: String,
+    pub task_id: String,
+    pub task_status: TaskStatus,
+    pub replayed: bool,
 }
 
 /// Durable record of a conversation branch's origin (`UI-02`, DOT-QA-010).
@@ -168,6 +186,164 @@ impl DurableStore {
             content: content.into(),
             model_id: model_id.map(ToOwned::to_owned),
             created_at_ms: now_ms,
+        })
+    }
+
+    pub fn get_thread_message(
+        &self,
+        message_id: &str,
+    ) -> Result<ConversationMessageView, ContractError> {
+        self.conn
+            .query_row(
+                "SELECT message_id, thread_id, role, content, model_id, created_at_ms
+                 FROM conversation_messages WHERE message_id = ?1",
+                [message_id],
+                |r| {
+                    Ok(ConversationMessageView {
+                        message_id: r.get(0)?,
+                        thread_id: r.get(1)?,
+                        role: r.get(2)?,
+                        content: r.get(3)?,
+                        model_id: r.get(4)?,
+                        created_at_ms: r.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(storage)?
+            .ok_or_else(|| ContractError::NotFound(format!("message {message_id}")))
+    }
+
+    /// Submits a thread owner message as a durable cognitive goal/task (Phase 1
+    /// slice A) reusing the existing executive machinery: the owner message,
+    /// the queued goal/task (+ history + outbox), the idempotency record, and
+    /// the `task_workspace_links` row tying the task back to its thread are all
+    /// committed in ONE transaction. Replaying the same `idempotency_key` for
+    /// the same thread returns the original persisted message and task without
+    /// creating a duplicate. The task is left `queued`; this method never
+    /// generates or fakes an assistant reply.
+    pub fn submit_thread_message_task(
+        &mut self,
+        thread_id: &str,
+        content: &str,
+        idempotency_key: &str,
+        now_ms: i64,
+    ) -> Result<ThreadMessageTaskOutcome, ContractError> {
+        self.ensure_storage_writable()?;
+        if content.trim().is_empty() {
+            return Err(ContractError::InvalidState(
+                "thread message content must not be empty".into(),
+            ));
+        }
+        if idempotency_key.trim().is_empty() {
+            return Err(ContractError::InvalidState(
+                "idempotency_key must not be empty".into(),
+            ));
+        }
+        let thread = self.get_thread(thread_id)?;
+        self.conn
+            .execute(
+                "CREATE TABLE IF NOT EXISTS thread_send_idempotency (
+                    thread_id TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL,
+                    message_id TEXT NOT NULL,
+                    goal_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    created_at_ms INTEGER NOT NULL,
+                    PRIMARY KEY (thread_id, idempotency_key)
+                )",
+                [],
+            )
+            .map_err(storage)?;
+
+        if let Some((message_id, goal_id, task_id)) = self
+            .conn
+            .query_row(
+                "SELECT message_id, goal_id, task_id FROM thread_send_idempotency
+                 WHERE thread_id = ?1 AND idempotency_key = ?2",
+                params![thread_id, idempotency_key],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(storage)?
+        {
+            let message = self.get_thread_message(&message_id)?;
+            let status: String = self
+                .conn
+                .query_row(
+                    "SELECT status FROM tasks WHERE task_id = ?1",
+                    params![task_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(storage)?
+                .ok_or_else(|| ContractError::NotFound(format!("task '{task_id}'")))?;
+            return Ok(ThreadMessageTaskOutcome {
+                message,
+                goal_id,
+                task_id,
+                task_status: TaskStatus::parse(&status)?,
+                replayed: true,
+            });
+        }
+
+        let message_id = self.next_id("msg", now_ms, &format!("{thread_id}:owner"));
+        let req = SubmitGoalRequest {
+            request_id: format!("thread-send:{thread_id}:{idempotency_key}"),
+            owner: "owner".to_string(),
+            scope: thread.scope.clone(),
+            goal_kind: THREAD_MESSAGE_GOAL_KIND.to_string(),
+            input_ref: format!("thread:{thread_id}:{message_id}"),
+            input_bytes: content.as_bytes().to_vec(),
+            priority: 50,
+        };
+        let goal_id = self.next_id("goal", now_ms, &req.request_id);
+        let task_id = self.next_id("task", now_ms, &goal_id);
+        let event_id = self.next_id("evt", now_ms, &task_id);
+        let link_id = self.next_id("link", now_ms, &task_id);
+
+        let tx = self.conn.transaction().map_err(storage)?;
+        tx.execute(
+            "INSERT INTO conversation_messages (message_id, thread_id, role, content, model_id, created_at_ms)
+             VALUES (?1, ?2, 'owner', ?3, NULL, ?4)",
+            params![message_id, thread_id, content, now_ms],
+        )
+        .map_err(storage)?;
+        Self::insert_queued_goal(&tx, &req, &goal_id, &task_id, &event_id, now_ms)?;
+        tx.execute(
+            "INSERT INTO thread_send_idempotency (thread_id, idempotency_key, message_id, goal_id, task_id, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![thread_id, idempotency_key, message_id, goal_id, task_id, now_ms],
+        )
+        .map_err(storage)?;
+        tx.execute(
+            "INSERT INTO task_workspace_links (
+                link_id, task_id, role, scope, artifact_kind, artifact_ref, provenance_ref, created_at_ms
+             ) VALUES (?1, ?2, 'thread_source', ?3, 'conversation_thread', ?4, ?5, ?6)",
+            params![link_id, task_id, thread.scope, thread_id, message_id, now_ms],
+        )
+        .map_err(storage)?;
+        tx.commit().map_err(storage)?;
+
+        Ok(ThreadMessageTaskOutcome {
+            message: ConversationMessageView {
+                message_id,
+                thread_id: thread_id.into(),
+                role: "owner".into(),
+                content: content.into(),
+                model_id: None,
+                created_at_ms: now_ms,
+            },
+            goal_id,
+            task_id,
+            task_status: TaskStatus::Queued,
+            replayed: false,
         })
     }
 
@@ -638,4 +814,107 @@ impl DurableStore {
 
 fn storage(error: rusqlite::Error) -> ContractError {
     ContractError::Storage(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn open_store() -> (TempDir, DurableStore) {
+        let tmp = TempDir::new().expect("tempdir");
+        let db_path = tmp.path().join("controller.db");
+        let store = DurableStore::open(&db_path).expect("open store");
+        (tmp, store)
+    }
+
+    #[test]
+    fn thread_message_task_persists_message_and_queued_task() {
+        let (_tmp, mut store) = open_store();
+        store
+            .create_thread("thread-1", "personal", "Test thread", "model-x", 1_000)
+            .unwrap();
+
+        let out = store
+            .submit_thread_message_task("thread-1", "hello, assistant", "key-1", 2_000)
+            .unwrap();
+        assert!(!out.replayed);
+        assert_eq!(out.task_status, TaskStatus::Queued);
+        assert_eq!(out.message.role, "owner");
+        assert_eq!(out.message.content, "hello, assistant");
+
+        // Persisted message row.
+        let messages = store.get_thread_messages("thread-1").unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].message_id, out.message.message_id);
+
+        // Persisted goal + queued task rows.
+        let summary = store.get_goal_summary(&out.goal_id).unwrap();
+        assert_eq!(summary.task_id, out.task_id);
+        assert_eq!(summary.task_status, TaskStatus::Queued);
+        assert_eq!(summary.goal_status, "active");
+        assert_eq!(summary.scope, "personal");
+
+        // Task links back to its thread.
+        let links = store
+            .list_task_workspace_links(&out.task_id, &["personal"])
+            .unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].role, "thread_source");
+        assert_eq!(links[0].artifact_ref, "thread-1");
+        assert_eq!(links[0].provenance_ref, out.message.message_id);
+    }
+
+    #[test]
+    fn thread_message_task_idempotent_replay_creates_no_duplicate() {
+        let (_tmp, mut store) = open_store();
+        store
+            .create_thread("thread-1", "personal", "Test thread", "model-x", 1_000)
+            .unwrap();
+
+        let first = store
+            .submit_thread_message_task("thread-1", "same content", "key-9", 2_000)
+            .unwrap();
+        let replay = store
+            .submit_thread_message_task("thread-1", "same content", "key-9", 3_000)
+            .unwrap();
+        assert!(replay.replayed);
+        assert_eq!(replay.message.message_id, first.message.message_id);
+        assert_eq!(replay.goal_id, first.goal_id);
+        assert_eq!(replay.task_id, first.task_id);
+        assert_eq!(replay.task_status, TaskStatus::Queued);
+
+        // Still exactly one message and one goal/task.
+        assert_eq!(store.get_thread_messages("thread-1").unwrap().len(), 1);
+        assert_eq!(
+            store.get_goal_summary(&first.goal_id).unwrap().task_id,
+            first.task_id
+        );
+
+        // A different key is a genuinely new send.
+        let second = store
+            .submit_thread_message_task("thread-1", "same content", "key-10", 4_000)
+            .unwrap();
+        assert!(!second.replayed);
+        assert_ne!(second.task_id, first.task_id);
+        assert_ne!(second.message.message_id, first.message.message_id);
+        assert_eq!(store.get_thread_messages("thread-1").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn thread_message_task_rejects_empty_content_and_unknown_thread() {
+        let (_tmp, mut store) = open_store();
+        store
+            .create_thread("thread-1", "personal", "Test thread", "model-x", 1_000)
+            .unwrap();
+
+        assert!(store
+            .submit_thread_message_task("thread-1", "   ", "key-1", 2_000)
+            .is_err());
+        assert!(matches!(
+            store.submit_thread_message_task("missing-thread", "hi", "key-1", 2_000),
+            Err(ContractError::NotFound(_))
+        ));
+        assert_eq!(store.get_thread_messages("thread-1").unwrap().len(), 0);
+    }
 }

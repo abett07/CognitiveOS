@@ -9,7 +9,8 @@ use cognitive_career::{
 use cognitive_contracts::ops::CommitmentRecord;
 use cognitive_contracts::{
     ActionType, ContractError, ControllerEndpoint, ControllerHost, GoalSummary, IssuedApproval,
-    LeasedTask, ProposedAction, SubmitGoalRequest, TaskStatus, VerifiedEffectEvidence,
+    LeasedTask, ProposedAction, SubmitGoalRequest, TaskCancelOutcome, TaskStatus,
+    VerifiedEffectEvidence,
 };
 use cognitive_memory::career_ops::MockDecision;
 use cognitive_memory::classical_dream::ClassicalDreamEvaluation;
@@ -183,6 +184,28 @@ impl ControllerService {
         now_ms: i64,
     ) -> Result<GoalSummary, ContractError> {
         self.store.submit_goal(req, now_ms)
+    }
+
+    /// Phase 1 slice A: thread owner message -> durable cognitive goal/task.
+    pub fn submit_thread_message_task(
+        &mut self,
+        thread_id: &str,
+        content: &str,
+        idempotency_key: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::workspace_ui::ThreadMessageTaskOutcome, ContractError> {
+        self.store
+            .submit_thread_message_task(thread_id, content, idempotency_key, now_ms)
+    }
+
+    /// Phase 1 slice A: owner-initiated task cancellation (RQ-29).
+    pub fn cancel_task(
+        &mut self,
+        task_id: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<TaskCancelOutcome, ContractError> {
+        self.store.cancel_task(task_id, reason, now_ms)
     }
 
     pub fn query_goal(&self, goal_id: &str) -> Result<GoalSummary, ContractError> {
@@ -724,6 +747,15 @@ impl ControllerHost for ControllerService {
         Self::query_goal(self, goal_id)
     }
 
+    fn cancel_task(
+        &mut self,
+        task_id: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<TaskCancelOutcome, ContractError> {
+        Self::cancel_task(self, task_id, reason, now_ms)
+    }
+
     fn set_global_pause(
         &mut self,
         paused: bool,
@@ -1058,6 +1090,17 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
         thread_id: &str,
     ) -> Result<Option<cognitive_memory::workspace_ui::ThreadBranchView>, ContractError> {
         self.store.get_thread_branch(thread_id)
+    }
+
+    fn submit_thread_message_task(
+        &mut self,
+        thread_id: &str,
+        content: &str,
+        idempotency_key: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_memory::workspace_ui::ThreadMessageTaskOutcome, ContractError> {
+        self.store
+            .submit_thread_message_task(thread_id, content, idempotency_key, now_ms)
     }
 
     fn lookup_world_fact(

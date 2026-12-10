@@ -146,6 +146,18 @@ pub struct GoalSummary {
     pub created_at_ms: i64,
 }
 
+/// Outcome of an owner-initiated task cancellation (RQ-29, Phase 1 slice A).
+/// `already_terminal` is true when the task was already in a terminal state
+/// (`completed`, `failed`, `cancelled`, `unknown_outcome`) and nothing changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskCancelOutcome {
+    pub task_id: String,
+    pub goal_id: String,
+    pub previous_status: TaskStatus,
+    pub task_status: TaskStatus,
+    pub already_terminal: bool,
+}
+
 /// Active lease handed to an authenticated worker (§8.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeasedTask {
@@ -440,6 +452,16 @@ pub trait ControllerHost: ControllerEndpoint + Send + 'static {
     ) -> Result<GoalSummary, ContractError>;
 
     fn query_goal(&self, goal_id: &str) -> Result<GoalSummary, ContractError>;
+
+    /// Owner-initiated task cancellation (RQ-29, Phase 1 slice A). Eligible
+    /// non-terminal tasks move to `cancelled` with a persisted history row;
+    /// terminal tasks are a safe no-op (`already_terminal: true`).
+    fn cancel_task(
+        &mut self,
+        task_id: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<TaskCancelOutcome, ContractError>;
 
     fn set_global_pause(
         &mut self,
