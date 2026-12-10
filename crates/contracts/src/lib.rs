@@ -163,6 +163,12 @@ pub struct TaskCancelOutcome {
 /// classification path.
 pub const THREAD_MESSAGE_GOAL_KIND: &str = "thread_message";
 
+/// Metacognitive telemetry category for thread-reply executions
+/// (Phase 1 slice D). Thread replies are recorded under this category, never
+/// under `note_classification`: the two executions have different correctness
+/// semantics and must not share calibration.
+pub const THREAD_REPLY_TASK_CATEGORY: &str = "thread_reply";
+
 /// Request mode for a thread send (Phase 1 slice B, backend only). A mode
 /// maps only to contracts that actually exist: `Ask` / `Research` / `Work` /
 /// `Auto` are executable; `Automate` and `Learn` are honestly unavailable
@@ -593,6 +599,20 @@ pub trait ControllerEndpoint {
         let _ = (task_id, content, backend_id, now_ms);
         Err(ContractError::PolicyDenied {
             reason: "thread reply append is not supported by this controller endpoint".into(),
+        })
+    }
+
+    /// Cooperative cancellation check (Phase 1 slice D): whether `task_id`
+    /// has been owner-cancelled. The worker calls this before/after
+    /// generation so a cancelled task produces no reply and stays
+    /// `cancelled`. Best-effort by design: an endpoint that cannot answer
+    /// (the fail-closed default below) returns `Err`, and the worker
+    /// proceeds -- the store's in-transaction terminal-status guard on
+    /// completion/append remains authoritative and rejects the write.
+    fn is_task_cancelled(&mut self, task_id: &str) -> Result<bool, ContractError> {
+        let _ = task_id;
+        Err(ContractError::PolicyDenied {
+            reason: "task cancellation check is not supported by this controller endpoint".into(),
         })
     }
 

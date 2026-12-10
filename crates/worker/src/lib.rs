@@ -940,6 +940,18 @@ impl<'a> WorkerRuntime<'a> {
         Ok(Some(summary))
     }
 
+    /// Phase 1 slice D: cooperative cancellation probe. Returns true only
+    /// when the endpoint positively reports the task cancelled. Any error
+    /// (an endpoint that cannot answer, e.g. the fail-closed trait default)
+    /// is treated as "unknown" -- the worker proceeds and the store's
+    /// in-transaction terminal-status guard remains authoritative.
+    fn task_was_cancelled<E: ControllerEndpoint>(
+        controller: &mut E,
+        task_id: &str,
+    ) -> bool {
+        controller.is_task_cancelled(task_id).unwrap_or(false)
+    }
+
     /// Answers a `thread_message` task (Phase 1 slice B): resolve the
     /// thread/mode/history/retrieval via the controller, generate a reply
     /// with the chat backend, and persist it to the thread through the
@@ -961,9 +973,23 @@ impl<'a> WorkerRuntime<'a> {
         E: ControllerEndpoint,
         F: FnOnce(&mut E, &LeasedTask, &IssuedApproval),
     {
+        // Phase 1 slice D: cooperative cancellation -- an owner cancel that
+        // landed after the claim stops the reply path before any further
+        // work (no context use, no generation, no budget/heartbeat writes,
+        // no append). The task is already terminal `cancelled` in the
+        // store; returning `Ok(None)` leaves it there instead of failing
+        // it (a `report_malformed_inference` here would flip `cancelled`
+        // to `failed` -- `transition_task_terminal_or_blocked` does not
+        // refuse terminal sources).
+        if Self::task_was_cancelled(controller, &lease.task_id) {
+            return Ok(None);
+        }
         let ctx = match controller.get_thread_reply_context(&lease.task_id, now_ms) {
             Ok(ctx) => ctx,
             Err(err) => {
+                if Self::task_was_cancelled(controller, &lease.task_id) {
+                    return Ok(None);
+                }
                 let reason = format!("thread_reply_context_unavailable: {err}");
                 controller.report_malformed_inference(
                     &lease.task_id,
@@ -976,6 +1002,9 @@ impl<'a> WorkerRuntime<'a> {
         };
 
         if let Some(reason) = ctx.mode.unavailable_reason() {
+            if Self::task_was_cancelled(controller, &lease.task_id) {
+                return Ok(None);
+            }
             controller.report_malformed_inference(
                 &lease.task_id,
                 lease.lease_generation,
@@ -1001,6 +1030,13 @@ impl<'a> WorkerRuntime<'a> {
                     .as_ref()
                     .and_then(|done| done.backend_id.clone())
                     .unwrap_or_else(|| "thread_reply".to_string());
+                // Phase 1 slice D: a cancel that landed while the contract
+                // ran leaves the task `cancelled` (or uncompleted); do not
+                // append an outcome note to it. The store's append guard
+                // backs this check.
+                if Self::task_was_cancelled(controller, &lease.task_id) {
+                    return Ok(summary);
+                }
                 // The task already completed through its own path; a failed
                 // outcome note must not rewrite that, but it is an error the
                 // operator should see rather than a silent loss.
@@ -1019,6 +1055,9 @@ impl<'a> WorkerRuntime<'a> {
         let (mut reply_text, usage) = match self.backend.complete_chat(&history) {
             Ok(ok) => ok,
             Err(err) => {
+                if Self::task_was_cancelled(controller, &lease.task_id) {
+                    return Ok(None);
+                }
                 let reason = format!("inference_unavailable: {err}");
                 controller.report_malformed_inference(
                     &lease.task_id,
@@ -1029,6 +1068,13 @@ impl<'a> WorkerRuntime<'a> {
                 return Err(err);
             }
         };
+        // Phase 1 slice D: the pre-append check -- a cancel that landed
+        // during generation stops the reply here, before budget/heartbeat
+        // writes and before the store's completion guard would reject it.
+        // No assistant message is appended; the task stays `cancelled`.
+        if Self::task_was_cancelled(controller, &lease.task_id) {
+            return Ok(None);
+        }
         if ctx.mode == ThreadMode::Research {
             reply_text.push_str(&research_provenance_footer(&ctx.retrieval));
         }

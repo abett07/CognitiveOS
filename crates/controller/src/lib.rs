@@ -239,6 +239,37 @@ impl ControllerService {
             ),
             now_ms,
         );
+        // Phase 1 slice D: metacognitive telemetry for thread replies in
+        // their own category (`thread_reply`), never `note_classification`.
+        // Uses the strict bound recorder (DEF-010): every binding field is
+        // validated against the completed tasks row (scope, lease
+        // generation, lease worker, backend id, reply digest), and a
+        // lost-ack replay is rejected as a duplicate -- both rejections are
+        // ignored here, mirroring `complete_verified`, because the reply is
+        // already durable and the completion must not fail after the fact.
+        // No bound record is possible when the task was never leased
+        // (`lease_worker_id` is NULL); that case is skipped, not faked.
+        if let Ok(Some(worker_id)) = self.store.task_lease_worker_id(task_id) {
+            let _ = self.store.record_verified_telemetry_bound(
+                &cognitive_memory::metacognition_store::TrustedTelemetryBinding {
+                    task_id: task_id.to_string(),
+                    scope: summary.scope.clone(),
+                    lease_generation,
+                    worker_id,
+                    model_id: completion.backend_id.clone(),
+                    artifact_digest_sha256: cognitive_contracts::sha256_hex(
+                        completion.reply_text.as_bytes(),
+                    ),
+                    task_category: cognitive_contracts::THREAD_REPLY_TASK_CATEGORY.to_string(),
+                    strategy: "chat_reply".to_string(),
+                    predicted_confidence: 0.85,
+                    verified_correct: true,
+                    tokens_used: 0,
+                    latency_ms: 0,
+                },
+                now_ms,
+            );
+        }
         Ok(summary)
     }
 
@@ -264,6 +295,13 @@ impl ControllerService {
         now_ms: i64,
     ) -> Result<TaskCancelOutcome, ContractError> {
         self.store.cancel_task(task_id, reason, now_ms)
+    }
+
+    /// Phase 1 slice D: cooperative-cancellation probe for the worker --
+    /// whether the task has been owner-cancelled. Read-only; unknown tasks
+    /// are `NotFound`.
+    pub fn is_task_cancelled(&mut self, task_id: &str) -> Result<bool, ContractError> {
+        Ok(self.store.task_status(task_id)? == TaskStatus::Cancelled)
     }
 
     pub fn query_goal(&self, goal_id: &str) -> Result<GoalSummary, ContractError> {
@@ -785,6 +823,10 @@ impl ControllerEndpoint for ControllerService {
         now_ms: i64,
     ) -> Result<cognitive_contracts::ThreadReplyMessage, ContractError> {
         Self::append_thread_reply_message(self, task_id, content, backend_id, now_ms)
+    }
+
+    fn is_task_cancelled(&mut self, task_id: &str) -> Result<bool, ContractError> {
+        Self::is_task_cancelled(self, task_id)
     }
 
     fn record_budget_usage(

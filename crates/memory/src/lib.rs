@@ -1534,6 +1534,42 @@ impl DurableStore {
         })
     }
 
+    /// Read-only task status lookup (Phase 1 slice D): backs the worker's
+    /// cooperative-cancellation check (`ControllerService::is_task_cancelled`).
+    /// Unknown tasks are `NotFound`.
+    pub fn task_status(&self, task_id: &str) -> Result<TaskStatus, ContractError> {
+        let status_raw: String = self
+            .conn
+            .query_row(
+                "SELECT status FROM tasks WHERE task_id = ?1",
+                params![task_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| ContractError::Storage(e.to_string()))?
+            .ok_or_else(|| ContractError::NotFound(format!("task '{task_id}'")))?;
+        TaskStatus::parse(&status_raw)
+    }
+
+    /// Read-only lease-owner lookup (Phase 1 slice D): backs the bound
+    /// metacognitive telemetry recorder, which validates the executing
+    /// worker against the authoritative tasks row (`DEF-010`). `None` when
+    /// the task was never leased (no bound telemetry can be recorded).
+    pub fn task_lease_worker_id(
+        &self,
+        task_id: &str,
+    ) -> Result<Option<String>, ContractError> {
+        self.conn
+            .query_row(
+                "SELECT lease_worker_id FROM tasks WHERE task_id = ?1",
+                params![task_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(|e| ContractError::Storage(e.to_string()))?
+            .ok_or_else(|| ContractError::NotFound(format!("task '{task_id}'")))
+    }
+
     pub fn get_goal_summary(&self, goal_id: &str) -> Result<GoalSummary, ContractError> {
         self.conn
             .query_row(

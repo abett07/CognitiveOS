@@ -628,6 +628,15 @@ impl DurableStore {
     /// slice B). Used for the outcome note after a `thread_message` task
     /// that ran an existing executable contract and already completed
     /// through its own path.
+    ///
+    /// Phase 1 slice D: the append is refused when the task is in a
+    /// terminal non-completed status (`cancelled`/`failed`/`blocked`/
+    /// `unknown_outcome`) -- previously an append to a cancelled task's
+    /// thread succeeded unconditionally. The status read and the inserts
+    /// are one `Immediate` transaction, so a cancel racing the append
+    /// cannot interleave (mirrors `complete_thread_reply`'s R3-01 guard).
+    /// Appending to a `completed` task stays allowed: that is the outcome
+    /// note's own path. Non-terminal tasks are unaffected.
     pub fn append_thread_reply_message(
         &mut self,
         task_id: &str,
@@ -646,7 +655,27 @@ impl DurableStore {
         let scope = link.scope.clone();
         let message_id = self.next_id("msg", now_ms, &format!("{thread_id}:assistant:{task_id}"));
         let link_id = self.next_id("link", now_ms, &format!("{task_id}:reply"));
-        let tx = self.conn.transaction().map_err(storage)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        let status: String = tx
+            .query_row(
+                "SELECT status FROM tasks WHERE task_id = ?1",
+                params![task_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(storage)?
+            .ok_or_else(|| ContractError::NotFound(format!("task '{task_id}'")))?;
+        if matches!(
+            status.as_str(),
+            "failed" | "blocked" | "cancelled" | "unknown_outcome"
+        ) {
+            return Err(ContractError::InvalidState(format!(
+                "cannot append thread reply for task '{task_id}' in terminal status '{status}'"
+            )));
+        }
         tx.execute(
             "INSERT INTO conversation_messages (message_id, thread_id, role, content, model_id, created_at_ms)
              VALUES (?1, ?2, 'assistant', ?3, ?4, ?5)",
@@ -1965,5 +1994,46 @@ mod tests {
         // Task itself is untouched (still queued): this only appends.
         let summary = store.get_goal_summary(&out.goal_id).unwrap();
         assert_eq!(summary.task_status, TaskStatus::Queued);
+    }
+
+    #[test]
+    fn append_thread_reply_message_rejects_cancelled_task_and_appends_nothing() {
+        let (_tmp, mut store) = open_store();
+        store
+            .create_thread("thread-1", "personal", "Test thread", "model-x", 1_000)
+            .unwrap();
+        let out = store
+            .submit_thread_message_task("thread-1", "run the plan", "key-note-cancel", "auto", 2_000)
+            .unwrap();
+        // Owner cancels while the task is still queued (the same terminal
+        // state a leased task reaches when cancelled mid-generation).
+        let cancelled = store
+            .cancel_task(&out.task_id, "cancelled_by_owner", 2_500)
+            .unwrap();
+        assert!(!cancelled.already_terminal);
+        assert_eq!(cancelled.task_status, TaskStatus::Cancelled);
+
+        let err = store
+            .append_thread_reply_message(
+                &out.task_id,
+                "This must never appear.",
+                "goap_plan:abc123",
+                3_000,
+            )
+            .expect_err("append to a cancelled task must be refused");
+        assert!(matches!(err, ContractError::InvalidState(_)), "{err}");
+
+        // Nothing appended: still only the owner message, no thread_reply link.
+        let messages = store.get_thread_messages("thread-1").unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].role, "owner");
+        let links = store
+            .list_task_workspace_links(&out.task_id, &["personal"])
+            .unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].role, "thread_source");
+        // The task itself stays cancelled.
+        let summary = store.get_goal_summary(&out.goal_id).unwrap();
+        assert_eq!(summary.task_status, TaskStatus::Cancelled);
     }
 }

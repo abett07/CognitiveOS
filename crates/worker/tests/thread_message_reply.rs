@@ -6,12 +6,15 @@
 //! outcome note in the thread.
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use cognitive_contracts::ops::{WorkerRegistration, ACTIVE_PROTOCOL_VERSION};
-use cognitive_contracts::{ControllerHost, TaskStatus};
+use cognitive_contracts::{ContractError, ControllerHost, TaskStatus, ThreadReplyCompletion};
 use cognitive_controller::ControllerService;
-use cognitive_inference::{LabeledFixtureClassifierBackend, NoLlmInferenceBackend};
-use cognitive_memory::MemoryEntryInput;
+use cognitive_inference::{
+    InferenceBackend, LabeledFixtureClassifierBackend, NoLlmInferenceBackend, TokenUsage,
+};
+use cognitive_memory::{DurableStore, MemoryEntryInput};
 use cognitive_policy::PolicyConfig;
 use cognitive_worker::{WorkerConfig, WorkerRuntime};
 use tempfile::TempDir;
@@ -109,6 +112,59 @@ fn make_thread_in(controller: &mut ControllerService, thread_id: &str, scope: &s
         .store_mut()
         .create_thread(thread_id, scope, "Test thread", "model-x", 1_000)
         .unwrap();
+}
+
+/// Test-only backend (Phase 1 slice D) that simulates an owner cancel
+/// landing while generation is in flight: the moment `complete_chat` is
+/// entered it cancels the task through a second store handle on the same
+/// WAL file (the pattern the controller journey test already uses), then
+/// either answers like the fixture backend or fails generation, so the
+/// worker's cooperative-cancellation path is exercised deterministically.
+struct CancellingChatBackend {
+    inner: LabeledFixtureClassifierBackend,
+    store: Arc<Mutex<DurableStore>>,
+    task_id: String,
+    cancel_at_ms: i64,
+    fail_generation: bool,
+}
+
+impl InferenceBackend for CancellingChatBackend {
+    fn backend_id(&self) -> &str {
+        self.inner.backend_id()
+    }
+
+    fn is_test_fake(&self) -> bool {
+        true
+    }
+
+    fn health_check(&self) -> Result<(), ContractError> {
+        self.inner.health_check()
+    }
+
+    fn complete_structured_note(
+        &self,
+        note_text: &str,
+        repair_hint: Option<&str>,
+    ) -> Result<String, ContractError> {
+        self.inner.complete_structured_note(note_text, repair_hint)
+    }
+
+    fn complete_chat(
+        &self,
+        history: &[(String, String)],
+    ) -> Result<(String, TokenUsage), ContractError> {
+        self.store
+            .lock()
+            .unwrap()
+            .cancel_task(&self.task_id, "owner cancelled mid-generation", self.cancel_at_ms)
+            .expect("cancel task in fixture");
+        if self.fail_generation {
+            return Err(ContractError::PolicyDenied {
+                reason: "simulated generation failure after cancel".into(),
+            });
+        }
+        self.inner.complete_chat(history)
+    }
 }
 
 #[test]
@@ -424,4 +480,168 @@ fn worker_auto_without_contract_match_answers_like_ask() {
             .task_status,
         TaskStatus::Completed
     );
+}
+
+#[test]
+fn worker_cancelled_mid_generation_produces_no_reply_and_stays_cancelled() {
+    let (tmp, mut controller) = open_controller();
+    make_thread(&mut controller);
+
+    let out = controller
+        .submit_thread_message_task(
+            "thread-1",
+            "What is the capital of France?",
+            "key-cancel-mid",
+            "ask",
+            3_000,
+        )
+        .unwrap();
+
+    let cancel_store = Arc::new(Mutex::new(
+        DurableStore::open(&tmp.path().join("controller.db")).expect("open second store handle"),
+    ));
+    let backend = CancellingChatBackend {
+        inner: LabeledFixtureClassifierBackend::with_scripted_chat_responses(["Paris."]),
+        store: Arc::clone(&cancel_store),
+        task_id: out.task_id.clone(),
+        cancel_at_ms: 4_500,
+        fail_generation: false,
+    };
+    register_worker_for_backend(&mut controller, "worker-1", &backend, 3_000);
+    let worker = WorkerRuntime::new(WorkerConfig::new("worker-1", sandbox_root(&tmp)), &backend);
+
+    // The worker stops quietly: no summary is produced for a cancelled task.
+    let ran = worker
+        .process_next_task(&mut controller, 4_000)
+        .expect("worker stops cleanly on cancel");
+    assert!(ran.is_none(), "cancelled task must not produce a completion summary");
+
+    // Persisted outcome: task + goal stay `cancelled`, and no assistant
+    // message was appended to the thread.
+    let summary = controller.store().get_goal_summary(&out.goal_id).unwrap();
+    assert_eq!(summary.task_status, TaskStatus::Cancelled);
+    assert_eq!(summary.goal_status, "cancelled");
+    let messages = controller.store().get_thread_messages("thread-1").unwrap();
+    assert_eq!(
+        messages.len(),
+        1,
+        "only the owner message may exist after a mid-flight cancel"
+    );
+    assert_eq!(messages[0].role, "owner");
+    assert!(controller
+        .store()
+        .list_thread_reply_retrieval(&out.task_id)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn worker_cancelled_mid_generation_that_then_fails_stays_cancelled_not_failed() {
+    let (tmp, mut controller) = open_controller();
+    make_thread(&mut controller);
+
+    let out = controller
+        .submit_thread_message_task(
+            "thread-1",
+            "What is the capital of France?",
+            "key-cancel-mid-fail",
+            "ask",
+            3_000,
+        )
+        .unwrap();
+
+    let cancel_store = Arc::new(Mutex::new(
+        DurableStore::open(&tmp.path().join("controller.db")).expect("open second store handle"),
+    ));
+    let backend = CancellingChatBackend {
+        inner: LabeledFixtureClassifierBackend::with_scripted_chat_responses(["Paris."]),
+        store: Arc::clone(&cancel_store),
+        task_id: out.task_id.clone(),
+        cancel_at_ms: 4_500,
+        fail_generation: true,
+    };
+    register_worker_for_backend(&mut controller, "worker-1", &backend, 3_000);
+    let worker = WorkerRuntime::new(WorkerConfig::new("worker-1", sandbox_root(&tmp)), &backend);
+
+    // A generation failure after the cancel must not flip the task to
+    // `failed`: the cancel is the terminal state.
+    let ran = worker
+        .process_next_task(&mut controller, 4_000)
+        .expect("worker stops cleanly on cancel");
+    assert!(ran.is_none(), "cancelled task must not produce a completion summary");
+
+    let summary = controller.store().get_goal_summary(&out.goal_id).unwrap();
+    assert_eq!(summary.task_status, TaskStatus::Cancelled);
+    assert_eq!(summary.goal_status, "cancelled");
+    let messages = controller.store().get_thread_messages("thread-1").unwrap();
+    assert_eq!(messages.len(), 1, "no assistant message may be appended");
+    assert_eq!(messages[0].role, "owner");
+}
+
+#[test]
+fn completed_thread_reply_records_metacognitive_telemetry_in_thread_reply_category() {
+    let (tmp, mut controller) = open_controller();
+    make_thread(&mut controller);
+
+    let out = controller
+        .submit_thread_message_task(
+            "thread-1",
+            "What is the capital of France?",
+            "key-telemetry",
+            "ask",
+            3_000,
+        )
+        .unwrap();
+    let backend = LabeledFixtureClassifierBackend::with_scripted_chat_responses(["Paris."]);
+    register_worker_for_backend(&mut controller, "worker-1", &backend, 3_000);
+    let worker = WorkerRuntime::new(WorkerConfig::new("worker-1", sandbox_root(&tmp)), &backend);
+    let summary = worker
+        .process_next_task(&mut controller, 4_000)
+        .expect("worker runs")
+        .expect("task claimed");
+    assert_eq!(summary.task_status, TaskStatus::Completed);
+
+    // Exactly one telemetry record for this task, in the thread-reply
+    // category -- never copied from the note-classification path.
+    let records = controller
+        .store()
+        .list_metacognitive_records(Some("personal"), 50)
+        .unwrap();
+    let ours: Vec<_> = records.iter().filter(|r| r.task_id == out.task_id).collect();
+    assert_eq!(
+        ours.len(),
+        1,
+        "one telemetry record per completed thread reply: {records:?}"
+    );
+    assert_eq!(ours[0].task_category, "thread_reply");
+    assert!(ours[0].verified_correct);
+    assert_eq!(ours[0].model_id, "test_fake:deterministic_fixture_v1");
+
+    // An identical lost-ack replay completes from the persisted receipt and
+    // must not duplicate the telemetry record (the bound recorder rejects
+    // the duplicate; the controller ignores that rejection).
+    let generation = controller
+        .store()
+        .get_goal_summary(&out.goal_id)
+        .unwrap()
+        .lease_generation;
+    let replayed = controller
+        .complete_thread_reply(
+            &out.task_id,
+            generation,
+            &ThreadReplyCompletion {
+                reply_text: "Paris.".to_string(),
+                backend_id: "test_fake:deterministic_fixture_v1".to_string(),
+                retrieval: vec![],
+            },
+            5_000,
+        )
+        .expect("identical replay returns the persisted receipt");
+    assert_eq!(replayed.task_status, TaskStatus::Completed);
+    let records = controller
+        .store()
+        .list_metacognitive_records(Some("personal"), 50)
+        .unwrap();
+    let ours: Vec<_> = records.iter().filter(|r| r.task_id == out.task_id).collect();
+    assert_eq!(ours.len(), 1, "replay must not duplicate telemetry: {records:?}");
 }

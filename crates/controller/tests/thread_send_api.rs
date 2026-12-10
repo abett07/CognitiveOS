@@ -663,3 +663,74 @@ async fn thread_reply_http_routes_serve_context_complete_and_append() {
     assert_eq!(status, StatusCode::OK, "list messages after append: {messages}");
     assert_eq!(messages.as_array().unwrap().len(), 3);
 }
+
+async fn get_cancelled(router: Router, task_id: &str) -> (StatusCode, Value) {
+    call(
+        router,
+        Request::builder()
+            .method("GET")
+            .uri(format!("/v1/tasks/{task_id}/cancelled"))
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await
+}
+
+/// Phase 1 slice D: `GET /v1/tasks/{id}/cancelled` reports the
+/// cooperative-cancellation probe remote workers use before appending a
+/// reply -- `false` while the task is queued/leased, `true` after an
+/// owner cancel, 404 for an unknown task.
+#[tokio::test]
+async fn task_cancelled_route_reports_cancel_state() {
+    let (_tmp, router, _state) = test_router();
+
+    // Create the conversation and send a message -> queued task.
+    let (status, _) = call(
+        router.clone(),
+        authed(
+            "POST",
+            "/v1/threads",
+            json!({"thread_id": "thread-cancel-probe", "scope": "personal", "title": "Cancel probe", "model_id": "model-x", "now_ms": 1_000}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, sent) = call(
+        router.clone(),
+        authed(
+            "POST",
+            "/v1/threads/thread-cancel-probe/send",
+            json!({"content": "hello?", "idempotency_key": "cancel-probe-key-1", "mode": "ask", "now_ms": 2_000}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "thread send: {sent}");
+    let task_id = sent["task_id"].as_str().expect("task_id").to_string();
+
+    // Queued (not cancelled) -> false.
+    let (status, probe) = get_cancelled(router.clone(), &task_id).await;
+    assert_eq!(status, StatusCode::OK, "cancelled probe: {probe}");
+    assert_eq!(probe["task_id"], task_id);
+    assert_eq!(probe["cancelled"], false);
+
+    // Owner cancel -> true.
+    let (status, cancelled) = call(
+        router.clone(),
+        authed(
+            "POST",
+            &format!("/v1/tasks/{task_id}/cancel"),
+            json!({"reason": "cancelled_by_owner"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "cancel task: {cancelled}");
+    assert_eq!(cancelled["task_status"], "cancelled");
+    let (status, probe) = get_cancelled(router.clone(), &task_id).await;
+    assert_eq!(status, StatusCode::OK, "cancelled probe after cancel: {probe}");
+    assert_eq!(probe["cancelled"], true);
+
+    // Unknown task -> 404.
+    let (status, _) = get_cancelled(router.clone(), "task-does-not-exist").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

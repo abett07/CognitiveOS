@@ -954,6 +954,7 @@ pub fn build_authenticated_router(state: ApiServerState) -> Router {
         .route("/v1/approvals/revalidate", post(handle_revalidate))
         .route("/v1/tasks/complete", post(handle_complete))
         .route("/v1/tasks/{id}/cancel", post(handle_cancel_task))
+        .route("/v1/tasks/{id}/cancelled", get(handle_task_cancelled))
         .route(
             "/v1/tasks/{id}/thread-reply-context",
             get(handle_get_thread_reply_context),
@@ -1636,6 +1637,25 @@ async fn handle_cancel_task(
     .map_err(map_error_response)
 }
 
+/// `GET /v1/tasks/{id}/cancelled` (Phase 1 slice D): cooperative
+/// cancellation probe for remote workers -- whether the task has been
+/// owner-cancelled. Read-only; unknown tasks are 404. No clock is accepted
+/// or needed (SEC-P2-01: controller time only, and this read needs none).
+#[derive(Debug, Serialize, Deserialize)]
+struct TaskCancelledWire {
+    task_id: String,
+    cancelled: bool,
+}
+
+async fn handle_task_cancelled(
+    State(state): State<ApiServerState>,
+    AxumPath(task_id): AxumPath<String>,
+) -> Result<Json<TaskCancelledWire>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    let cancelled = ctl.is_task_cancelled(&task_id).map_err(map_error_response)?;
+    Ok(Json(TaskCancelledWire { task_id, cancelled }))
+}
+
 /// `POST /v1/tasks/{id}/complete-thread-reply` body (Phase 1 slice C):
 /// the worker-supplied clock is NOT accepted -- lease expiry uses
 /// controller time (SEC-P2-01), mirroring `handle_complete`.
@@ -2239,6 +2259,12 @@ impl ControllerEndpoint for RemoteControllerClient {
                 backend_id: backend_id.to_string(),
             },
         )
+    }
+
+    fn is_task_cancelled(&mut self, task_id: &str) -> Result<bool, ContractError> {
+        let wire: TaskCancelledWire =
+            self.get_json(&format!("/v1/tasks/{task_id}/cancelled"))?;
+        Ok(wire.cancelled)
     }
 }
 
