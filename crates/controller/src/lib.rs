@@ -187,15 +187,73 @@ impl ControllerService {
     }
 
     /// Phase 1 slice A: thread owner message -> durable cognitive goal/task.
+    /// Phase 1 slice B: `mode` is the request mode (`ask` / `research` /
+    /// `work` / `automate` / `learn` / `auto`); unknown modes are rejected
+    /// by the store, `automate`/`learn` are stored and failed closed by the
+    /// worker (the send endpoint rejects them at intake).
     pub fn submit_thread_message_task(
         &mut self,
         thread_id: &str,
         content: &str,
         idempotency_key: &str,
+        mode: &str,
         now_ms: i64,
     ) -> Result<cognitive_memory::workspace_ui::ThreadMessageTaskOutcome, ContractError> {
         self.store
-            .submit_thread_message_task(thread_id, content, idempotency_key, now_ms)
+            .submit_thread_message_task(thread_id, content, idempotency_key, mode, now_ms)
+    }
+
+    /// Phase 1 slice B: resolves the thread, mode, history, and retrieval
+    /// for a `thread_message` task the worker has claimed.
+    pub fn get_thread_reply_context(
+        &mut self,
+        task_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_contracts::ThreadReplyContext, ContractError> {
+        self.store.get_thread_reply_context(task_id, now_ms)
+    }
+
+    /// Phase 1 slice B: persists a worker-generated assistant reply to its
+    /// thread and completes the `thread_message` task (one store
+    /// transaction), then records the experience episode like the other
+    /// completion paths.
+    pub fn complete_thread_reply(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        completion: &cognitive_contracts::ThreadReplyCompletion,
+        now_ms: i64,
+    ) -> Result<GoalSummary, ContractError> {
+        let summary =
+            self.store
+                .complete_thread_reply(task_id, lease_generation, completion, now_ms)?;
+        self.auto_capture_task_episode(
+            &summary,
+            task_id,
+            lease_generation,
+            "verified_success",
+            &completion.backend_id,
+            &format!(
+                "Assistant reply appended to thread ({} chars)",
+                completion.reply_text.chars().count()
+            ),
+            now_ms,
+        );
+        Ok(summary)
+    }
+
+    /// Phase 1 slice B: appends an assistant message to a task's thread
+    /// without completing the task (outcome note after an executable
+    /// contract ran and completed through its own path).
+    pub fn append_thread_reply_message(
+        &mut self,
+        task_id: &str,
+        content: &str,
+        backend_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_contracts::ThreadReplyMessage, ContractError> {
+        self.store
+            .append_thread_reply_message(task_id, content, backend_id, now_ms)
     }
 
     /// Phase 1 slice A: owner-initiated task cancellation (RQ-29).
@@ -701,6 +759,34 @@ impl ControllerEndpoint for ControllerService {
         Self::report_ambiguous_effect(self, task_id, lease_generation, effect_key, reason, now_ms)
     }
 
+    fn get_thread_reply_context(
+        &mut self,
+        task_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_contracts::ThreadReplyContext, ContractError> {
+        Self::get_thread_reply_context(self, task_id, now_ms)
+    }
+
+    fn complete_thread_reply(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        completion: &cognitive_contracts::ThreadReplyCompletion,
+        now_ms: i64,
+    ) -> Result<GoalSummary, ContractError> {
+        Self::complete_thread_reply(self, task_id, lease_generation, completion, now_ms)
+    }
+
+    fn append_thread_reply_message(
+        &mut self,
+        task_id: &str,
+        content: &str,
+        backend_id: &str,
+        now_ms: i64,
+    ) -> Result<cognitive_contracts::ThreadReplyMessage, ContractError> {
+        Self::append_thread_reply_message(self, task_id, content, backend_id, now_ms)
+    }
+
     fn record_budget_usage(
         &mut self,
         task_id: &str,
@@ -1097,10 +1183,11 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
         thread_id: &str,
         content: &str,
         idempotency_key: &str,
+        mode: &str,
         now_ms: i64,
     ) -> Result<cognitive_memory::workspace_ui::ThreadMessageTaskOutcome, ContractError> {
         self.store
-            .submit_thread_message_task(thread_id, content, idempotency_key, now_ms)
+            .submit_thread_message_task(thread_id, content, idempotency_key, mode, now_ms)
     }
 
     fn lookup_world_fact(

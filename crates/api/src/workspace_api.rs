@@ -15,7 +15,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use cognitive_cognition::{WorkflowDefinition, WorkflowDryRunReport};
 use cognitive_contracts::ops::CaptureInboxRequest;
-use cognitive_contracts::{ContractError, TaskStatus};
+use cognitive_contracts::{ContractError, TaskStatus, ThreadMode};
 use cognitive_dashboard::{
     render_connectors_html, render_evolution_html, render_intelligence_html, render_memory_html,
     render_models_html, render_observatory_html, render_projects_html, render_search_html,
@@ -143,11 +143,14 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
     /// slice A). Persists the message and creates the queued task in one
     /// transaction; replays the original outcome for a seen idempotency key.
     /// Never generates or fakes an assistant reply.
+    /// Phase 1 slice B: `mode` is the request mode (`ask` / `research` /
+    /// `work` / `automate` / `learn` / `auto`); unknown modes are rejected.
     fn submit_thread_message_task(
         &mut self,
         thread_id: &str,
         content: &str,
         idempotency_key: &str,
+        mode: &str,
         now_ms: i64,
     ) -> Result<cognitive_memory::workspace_ui::ThreadMessageTaskOutcome, ContractError>;
 
@@ -1921,6 +1924,11 @@ async fn handle_v1_append_thread_message(
 pub struct ThreadSendWire {
     pub content: String,
     pub idempotency_key: Option<String>,
+    /// Request mode (Phase 1 slice B): `ask` / `research` / `work` /
+    /// `automate` / `learn` / `auto`. Defaults to `auto` when absent.
+    /// `automate` and `learn` are rejected (422) — no routines / no
+    /// learning backend exist yet.
+    pub mode: Option<String>,
     pub now_ms: Option<i64>,
 }
 
@@ -1932,6 +1940,8 @@ pub struct ThreadSendResponse {
     pub task_status: TaskStatus,
     pub replayed: bool,
     pub idempotency_key: String,
+    /// The mode recorded for the task (the original mode on replay).
+    pub mode: String,
     pub note: String,
 }
 
@@ -1946,6 +1956,9 @@ static THREAD_SEND_AUTO_KEY_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// client-supplied idempotency key (`Idempotency-Key` header wins over the
 /// `idempotency_key` body field) makes re-POSTs return the original persisted
 /// message + task without duplicating either.
+/// Phase 1 slice B: `mode` selects the reply contract (`ask` / `research` /
+/// `work` / `auto`, default `auto`); `automate` / `learn` are rejected with
+/// an honest unavailable reason (422) and create no task.
 async fn handle_v1_thread_send(
     State(state): State<ApiServerState>,
     AxumPath(id): AxumPath<String>,
@@ -1953,6 +1966,13 @@ async fn handle_v1_thread_send(
     Json(body): Json<ThreadSendWire>,
 ) -> Result<Json<ThreadSendResponse>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(body.now_ms);
+    let mode = body.mode.as_deref().unwrap_or("auto");
+    let mode = ThreadMode::parse(mode).map_err(map_error_response)?;
+    if let Some(reason) = mode.unavailable_reason() {
+        return Err(map_error_response(ContractError::InvalidState(
+            reason.to_string(),
+        )));
+    }
     let idempotency_key = headers
         .get("Idempotency-Key")
         .and_then(|v| v.to_str().ok())
@@ -1971,12 +1991,14 @@ async fn handle_v1_thread_send(
         });
     let mut ctl = state.controller.lock().expect("controller mutex");
     let outcome = ctl
-        .submit_thread_message_task(&id, &body.content, &idempotency_key, now_ms)
+        .submit_thread_message_task(&id, &body.content, &idempotency_key, mode.as_str(), now_ms)
         .map_err(map_error_response)?;
     let note = match outcome.task_status {
         TaskStatus::Queued => {
-            "queued: no worker has claimed this task yet; no assistant reply has been generated"
-                .to_string()
+            format!(
+                "queued (mode: {}): no worker has claimed this task yet; no assistant reply has been generated",
+                outcome.mode
+            )
         }
         other => format!(
             "task is {}; no assistant reply is returned by this endpoint",
@@ -1990,6 +2012,7 @@ async fn handle_v1_thread_send(
         task_status: outcome.task_status,
         replayed: outcome.replayed,
         idempotency_key,
+        mode: outcome.mode,
         note,
     }))
 }
