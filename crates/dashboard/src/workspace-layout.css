@@ -142,6 +142,9 @@
  .app-body .task-choice{grid-template-columns:minmax(0,1fr)}
  .app-body .agenda-row{gap:8px 10px}
 }
+@media(max-width:360px){
+ .app-body .agenda-action,.app-body .agenda-review{grid-column:1/-1}
+}
 @media(max-height:490px) and (max-width:860px){
  .app-body .thread-inspector .thread-side{max-height:25dvh}
  .app-body .composer-dock{padding-block:4px}

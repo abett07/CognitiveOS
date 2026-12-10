@@ -121,7 +121,7 @@ fn render_agenda(html: &mut String, today: &TodayView, tz: &str, overview: bool)
                         "<form class=\"agenda-action\" method=\"post\" action=\"/dashboard/commitments/complete\">\
                          <input type=\"hidden\" name=\"commitment_id\" value=\"{id}\">\
                          <input type=\"hidden\" name=\"tz\" value=\"{tz}\">\
-                         <input type=\"text\" name=\"outcome_note\" placeholder=\"Outcome note (optional)\" aria-label=\"Outcome note for {id}\">\
+                         <input type=\"text\" name=\"outcome_note\" placeholder=\"Optional note\" aria-label=\"Optional outcome note for {title}\">\
                          <button type=\"submit\" aria-label=\"Complete commitment {id}: {title}\">Complete</button></form>")),
                     "open_needs_review" => html.push_str("<a class=\"button-link agenda-review\" href=\"/dashboard?view=review#heading-review\">Open in Needs Review</a>"),
                     "acknowledge_or_snooze" => html.push_str("<p class=\"meta agenda-review\">Reminder actions are not available here.</p>"),

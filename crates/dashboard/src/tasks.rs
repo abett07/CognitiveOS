@@ -51,7 +51,7 @@ pub fn render_tasks_html(goals: &[GoalSummary], selected: Option<&GoalSummary>, 
             "<section class=\"task-inspector\" aria-labelledby=\"task-inspector\">\
              <p class=\"layout-kicker\">Task detail</p><h2 id=\"task-inspector\" tabindex=\"-1\">{}</h2>\
              <p><strong>{state}</strong> · {summary}</p>\
-             <p class=\"meta\">{} worker attempts · Scope: {}</p>",
+             <p class=\"meta\">Worker attempts: {} · Scope: {}</p>",
             task_name(goal), goal.attempt_count, html_escape(&goal.scope)));
         if goal.task_status == TaskStatus::Completed
             && goal.result_artifact_ref.as_deref().is_some_and(|r| r.starts_with("xlsx-task-"))
