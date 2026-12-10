@@ -18,7 +18,7 @@ Sovereign, single-owner, Rust-first distributed personal intelligence across two
 | `docs/` | Architecture, design, test contracts, audit reports, and runbooks |
 | `var/` | Ignored local data, checkpoints, and test output |
 
-Find the requirements in the [master specification](CognitiveOS_v3_Coding_Agent_Master_Prompt%20(1).md), engineering status in the [197-row closure matrix](docs/testing/closure-matrix.json), and independent audit dispositions in the [defect register](docs/testing/defect-register.md). The [consolidation inventory](docs/consolidation/README.md) records source revisions, known gaps, and publication status. See the [architecture](docs/architecture.md), [threat model](docs/threat-model.md), [frontend design](docs/design/workspace-layout-study.md), and [assurance runbook](docs/testing/harness-runbook.md).
+Find the requirements in the [master specification](CognitiveOS_v3_Coding_Agent_Master_Prompt%20%281%29.md), engineering status in the [197-row closure matrix](docs/testing/closure-matrix.json), and independent audit dispositions in the [defect register](docs/testing/defect-register.md). The integrated implementation was tested at `3bdb2e252011b5c8d5fca0ff2df478567a20132e`. The [consolidation inventory](docs/consolidation/README.md) records source revisions, known gaps, and publication status. See the [architecture](docs/architecture.md), [threat model](docs/threat-model.md), [frontend design](docs/design/workspace-layout-study.md), and [assurance runbook](docs/testing/harness-runbook.md).
 
 ## Build and test locally
 

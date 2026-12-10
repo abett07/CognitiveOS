@@ -1,6 +1,6 @@
 # CognitiveOS v3 — Defect & Closure Register (`docs/testing/defect-register.md`)
 
-Tracks reproduced defects (`DEF-001`–`DEF-013`) and closure-program hardening items (`CLOSE-01`–`CLOSE-09`).
+Tracks reproduced defects (`DEF-001`–`DEF-014`) and closure-program hardening items (`CLOSE-01`–`CLOSE-09`).
 
 ---
 
@@ -71,6 +71,6 @@ Tracks reproduced defects (`DEF-001`–`DEF-013`) and closure-program hardening 
 | Claims before admission | H-01 | P0 source integrated through `47d4788` |
 | Poisoned controller lock | H-04 | P0 source integrated through `47d4788` and used by the incoming browser routes |
 | 27B CUDA headroom | DEF-001 | [Host: Ubuntu 26.04.1 Workstation] Historical Muse P3 reruns did not reproduce the prior allocation failure. Remaining headroom was 84–97 MiB in the reported runs. Leave the defect open. |
-| 9B Vulkan candidate and model identity | DEF-001, DEF-008 | [Host: Ubuntu 26.04.1 Workstation] The P3 comparison qualified 9B for further evaluation. The measured 27B MTP file differs from the non-MTP lock entry. Keep the pinned routing policy until identity and qualification are reconciled. |
+| 9B Vulkan candidate and model identity | DEF-001, MA-02 | [Host: Ubuntu 26.04.1 Workstation] The P3 comparison qualified 9B for further evaluation. The measured 27B MTP file differs from the non-MTP lock entry. Keep the pinned routing policy until identity and qualification are reconciled. |
 
 Original Dot captures and Muse P3 raw material are private. Original Muse VM records were unavailable during consolidation. See the [source dispositions](../consolidation/README.md).
