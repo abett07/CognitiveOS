@@ -97,6 +97,23 @@ pub trait InferenceBackend: Send + Sync {
         };
         Ok((raw, usage))
     }
+
+    /// Free-form chat completion over `(role, content)` history (Phase 1
+    /// slice B). The default fails closed: backends that only classify
+    /// (notably `NoLlmInferenceBackend`) cannot be mistaken for a chat
+    /// model, so a worker that needs a reply fails the task honestly
+    /// instead of fabricating one. `LocalHttpLlamaBackend` implements this
+    /// with its loopback chat endpoint; the labeled fixture answers
+    /// deterministically for tests.
+    fn complete_chat(
+        &self,
+        history: &[(String, String)],
+    ) -> Result<(String, TokenUsage), ContractError> {
+        let _ = history;
+        Err(ContractError::PolicyDenied {
+            reason: "chat completion is not supported by this inference backend".into(),
+        })
+    }
 }
 
 /// Validates model output against the closed `NoteClassificationOutput` contract (`deny_unknown_fields`),
@@ -325,6 +342,16 @@ impl InferenceBackend for LocalHttpLlamaBackend {
         Ok(())
     }
 
+    fn complete_chat(
+        &self,
+        history: &[(String, String)],
+    ) -> Result<(String, TokenUsage), ContractError> {
+        // Calls the inherent `LocalHttpLlamaBackend::complete_chat` (the
+        // DOT-QA-005 loopback chat path): inherent methods take precedence
+        // over this trait method in resolution, so this is not recursion.
+        self.complete_chat(history)
+    }
+
     fn complete_structured_note(
         &self,
         note_text: &str,
@@ -428,12 +455,14 @@ impl InferenceBackend for LocalHttpLlamaBackend {
 /// Reports `is_test_fake() == true` so production policy rejects it unless explicitly opted in.
 pub struct LabeledFixtureClassifierBackend {
     scripted_raw_responses: Mutex<VecDeque<String>>,
+    scripted_chat_responses: Mutex<VecDeque<String>>,
 }
 
 impl LabeledFixtureClassifierBackend {
     pub fn new_deterministic() -> Self {
         Self {
             scripted_raw_responses: Mutex::new(VecDeque::new()),
+            scripted_chat_responses: Mutex::new(VecDeque::new()),
         }
     }
 
@@ -444,6 +473,22 @@ impl LabeledFixtureClassifierBackend {
     {
         Self {
             scripted_raw_responses: Mutex::new(responses.into_iter().map(Into::into).collect()),
+            scripted_chat_responses: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    /// Fixture with scripted free-form chat replies (Phase 1 slice B).
+    /// Replies are consumed in order by `complete_chat`; when the queue is
+    /// empty the backend falls back to a deterministic `test_fake` reply
+    /// derived from the last user message, never a real model call.
+    pub fn with_scripted_chat_responses<I, S>(responses: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self {
+            scripted_raw_responses: Mutex::new(VecDeque::new()),
+            scripted_chat_responses: Mutex::new(responses.into_iter().map(Into::into).collect()),
         }
     }
 }
@@ -459,6 +504,50 @@ impl InferenceBackend for LabeledFixtureClassifierBackend {
 
     fn health_check(&self) -> Result<(), ContractError> {
         Ok(())
+    }
+
+    fn complete_chat(
+        &self,
+        history: &[(String, String)],
+    ) -> Result<(String, TokenUsage), ContractError> {
+        if history.is_empty() {
+            return Err(ContractError::InvalidState(
+                "chat completion requires at least one message".into(),
+            ));
+        }
+        if let Some(scripted) = self
+            .scripted_chat_responses
+            .lock()
+            .expect("scripted mutex")
+            .pop_front()
+        {
+            let usage = TokenUsage {
+                prompt_tokens: ((history.iter().map(|(_, c)| c.len()).sum::<usize>() / 4) as u32)
+                    .max(1),
+                completion_tokens: ((scripted.len() / 4) as u32).max(1),
+            };
+            return Ok((scripted, usage));
+        }
+        // Deterministic fallback, clearly labeled as a test fake: echoes the
+        // last user message so tests can assert the reply path end to end
+        // without scripting every reply.
+        let last_user = history
+            .iter()
+            .rev()
+            .find(|(role, _)| role != "assistant" && role != "system")
+            .map(|(_, content)| content.as_str())
+            .unwrap_or("");
+        let mut short: String = last_user.chars().take(200).collect();
+        if last_user.chars().count() > 200 {
+            short.push('…');
+        }
+        let reply = format!("test_fake chat reply to: {short}");
+        let usage = TokenUsage {
+            prompt_tokens: ((history.iter().map(|(_, c)| c.len()).sum::<usize>() / 4) as u32)
+                .max(1),
+            completion_tokens: ((reply.len() / 4) as u32).max(1),
+        };
+        Ok((reply, usage))
     }
 
     fn complete_structured_note(
@@ -522,6 +611,30 @@ impl InferenceBackend for FailoverInferenceBackend {
         self.primary
             .health_check()
             .or_else(|_| self.fallback.health_check())
+    }
+
+    fn complete_chat(
+        &self,
+        history: &[(String, String)],
+    ) -> Result<(String, TokenUsage), ContractError> {
+        match self.primary.complete_chat(history) {
+            Ok(ok) => Ok(ok),
+            Err(primary_err) => {
+                eprintln!(
+                    "{{\"event\":\"inference_failover_chat\",\"primary\":\"{}\",\"fallback\":\"{}\",\"error\":\"{}\"}}",
+                    self.primary.backend_id(),
+                    self.fallback.backend_id(),
+                    primary_err
+                );
+                self.fallback.complete_chat(history).map_err(|fallback_err| {
+                    ContractError::Storage(format!(
+                        "primary '{}' failed ({primary_err}); fallback '{}' failed ({fallback_err})",
+                        self.primary.backend_id(),
+                        self.fallback.backend_id()
+                    ))
+                })
+            }
+        }
     }
 
     fn complete_structured_note(
@@ -589,6 +702,15 @@ impl InferenceBackend for NoLlmInferenceBackend {
         })
     }
 
+    fn complete_chat(
+        &self,
+        _history: &[(String, String)],
+    ) -> Result<(String, TokenUsage), ContractError> {
+        Err(ContractError::PolicyDenied {
+            reason: "no_llm_mode_active: chat reply requires unavailable neural inference".into(),
+        })
+    }
+
     fn complete_structured_note(
         &self,
         _note_text: &str,
@@ -597,5 +719,45 @@ impl InferenceBackend for NoLlmInferenceBackend {
         Err(ContractError::PolicyDenied {
             reason: "no_llm_mode_active: task requires unavailable semantic LLM inference".into(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn history() -> Vec<(String, String)> {
+        vec![
+            ("system".to_string(), "You are a test assistant.".to_string()),
+            ("owner".to_string(), "What is my dog called?".to_string()),
+        ]
+    }
+
+    #[test]
+    fn fixture_chat_returns_scripted_then_deterministic_reply() {
+        let backend = LabeledFixtureClassifierBackend::with_scripted_chat_responses([
+            "Biscuit, per local memory.",
+        ]);
+        let (text, usage) = backend.complete_chat(&history()).unwrap();
+        assert_eq!(text, "Biscuit, per local memory.");
+        assert!(usage.completion_tokens > 0);
+        // Queue exhausted: deterministic labeled fallback, no model call.
+        let (fallback, _) = backend.complete_chat(&history()).unwrap();
+        assert!(fallback.starts_with("test_fake chat reply to: "));
+        assert!(fallback.contains("What is my dog called?"));
+        assert!(backend.is_test_fake());
+    }
+
+    #[test]
+    fn fixture_chat_rejects_empty_history() {
+        let backend = LabeledFixtureClassifierBackend::new_deterministic();
+        assert!(backend.complete_chat(&[]).is_err());
+    }
+
+    #[test]
+    fn no_llm_chat_fails_closed_with_named_reason() {
+        let backend = NoLlmInferenceBackend;
+        let err = backend.complete_chat(&history()).unwrap_err();
+        assert!(err.to_string().contains("no_llm_mode_active"), "{err}");
     }
 }

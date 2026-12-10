@@ -158,6 +158,132 @@ pub struct TaskCancelOutcome {
     pub already_terminal: bool,
 }
 
+/// Goal kind for tasks created from a thread owner message (Phase 1 slice A/B).
+/// The worker dispatches these through the thread-reply path, not the note
+/// classification path.
+pub const THREAD_MESSAGE_GOAL_KIND: &str = "thread_message";
+
+/// Request mode for a thread send (Phase 1 slice B, backend only). A mode
+/// maps only to contracts that actually exist: `Ask` / `Research` / `Work` /
+/// `Auto` are executable; `Automate` and `Learn` are honestly unavailable
+/// (no routines / no learning backend exist yet) and must be rejected at
+/// intake and failed closed by the worker. A mode never grants permissions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadMode {
+    Ask,
+    Research,
+    Work,
+    Automate,
+    Learn,
+    Auto,
+}
+
+impl ThreadMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Research => "research",
+            Self::Work => "work",
+            Self::Automate => "automate",
+            Self::Learn => "learn",
+            Self::Auto => "auto",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, ContractError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "ask" => Ok(Self::Ask),
+            "research" => Ok(Self::Research),
+            "work" => Ok(Self::Work),
+            "automate" => Ok(Self::Automate),
+            "learn" => Ok(Self::Learn),
+            "auto" => Ok(Self::Auto),
+            other => Err(ContractError::InvalidState(format!(
+                "unknown thread mode '{other}' (expected ask, research, work, automate, learn, or auto)"
+            ))),
+        }
+    }
+
+    /// Whether the mode maps to a contract that exists after this slice.
+    pub fn is_available(self) -> bool {
+        !matches!(self, Self::Automate | Self::Learn)
+    }
+
+    /// Honest reason for an unavailable mode; `None` when available.
+    pub fn unavailable_reason(self) -> Option<&'static str> {
+        match self {
+            Self::Automate => Some(
+                "mode 'automate' is not available: routines do not exist yet, so nothing can be scheduled or run on a trigger",
+            ),
+            Self::Learn => Some(
+                "mode 'learn' is not available: no learning backend exists yet, so nothing can be taught or retained as a skill",
+            ),
+            _ => None,
+        }
+    }
+}
+
+/// One message of thread history handed to the reply worker (Phase 1 slice B).
+/// Roles are the stored `owner` / `assistant` / `system` roles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadHistoryMessage {
+    pub role: String,
+    pub content: String,
+}
+
+/// One retrieved context item for a thread reply (Phase 1 slice B).
+/// `provenance` is the honest label shown to the user: `local memory` for
+/// facts the owner stored locally, `imported docs` for owner-imported
+/// documents/artifacts. `source_kind` carries the stored detail
+/// (`owner_confirmed`, `model_inferred`, `tool_verified`,
+/// `untrusted_external`, or the universal-search entity kind).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetrievedContextItem {
+    pub provenance: String,
+    pub source_kind: String,
+    pub source_ref: String,
+    pub snippet: String,
+}
+
+/// Everything the worker needs to answer a `thread_message` task
+/// (Phase 1 slice B): the originating thread, the mode, the thread history
+/// up to and including the source message, and the retrieval hits that were
+/// found for it (possibly empty — never fabricated).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadReplyContext {
+    pub task_id: String,
+    pub goal_id: String,
+    pub thread_id: String,
+    pub scope: String,
+    pub source_message_id: String,
+    pub mode: ThreadMode,
+    pub history: Vec<ThreadHistoryMessage>,
+    pub retrieval: Vec<RetrievedContextItem>,
+}
+
+/// A finished assistant reply ready to be persisted (Phase 1 slice B).
+/// `retrieval` is the exact set of items the reply was generated from, so
+/// the controller can record provenance alongside the reply in one
+/// transaction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadReplyCompletion {
+    pub reply_text: String,
+    pub backend_id: String,
+    pub retrieval: Vec<RetrievedContextItem>,
+}
+
+/// An assistant message appended to a thread for a task (Phase 1 slice B).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadReplyMessage {
+    pub message_id: String,
+    pub thread_id: String,
+    pub role: String,
+    pub content: String,
+    pub model_id: Option<String>,
+    pub created_at_ms: i64,
+}
+
 /// Active lease handed to an authenticated worker (§8.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeasedTask {
@@ -422,6 +548,54 @@ pub trait ControllerEndpoint {
         now_ms: i64,
     ) -> Result<GoalSummary, ContractError>;
 
+    /// Resolves the thread, mode, history, and retrieval for a
+    /// `thread_message` task (Phase 1 slice B). The default fails closed:
+    /// endpoints that do not serve thread state (e.g. the remote HTTP
+    /// client, until routes exist for it) cannot fabricate context.
+    fn get_thread_reply_context(
+        &mut self,
+        task_id: &str,
+        now_ms: i64,
+    ) -> Result<ThreadReplyContext, ContractError> {
+        let _ = (task_id, now_ms);
+        Err(ContractError::PolicyDenied {
+            reason: "thread reply context is not supported by this controller endpoint".into(),
+        })
+    }
+
+    /// Persists an assistant reply to its thread and completes the
+    /// `thread_message` task in one durable step (Phase 1 slice B). The
+    /// default fails closed like `get_thread_reply_context`.
+    fn complete_thread_reply(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        completion: &ThreadReplyCompletion,
+        now_ms: i64,
+    ) -> Result<GoalSummary, ContractError> {
+        let _ = (task_id, lease_generation, completion, now_ms);
+        Err(ContractError::PolicyDenied {
+            reason: "thread reply completion is not supported by this controller endpoint".into(),
+        })
+    }
+
+    /// Appends an assistant message to a task's thread without completing
+    /// the task (Phase 1 slice B): used for the outcome note after a
+    /// `thread_message` task that ran an existing executable contract
+    /// (e.g. `goap:`) and already completed through its own path.
+    fn append_thread_reply_message(
+        &mut self,
+        task_id: &str,
+        content: &str,
+        backend_id: &str,
+        now_ms: i64,
+    ) -> Result<ThreadReplyMessage, ContractError> {
+        let _ = (task_id, content, backend_id, now_ms);
+        Err(ContractError::PolicyDenied {
+            reason: "thread reply append is not supported by this controller endpoint".into(),
+        })
+    }
+
     /// Reports step, token, and wall-clock consumption for per-goal budget enforcement (§8, §13).
     /// Returns `Err(ContractError::PolicyDenied)` and blocks the task if any configured limit is exceeded.
     #[allow(clippy::too_many_arguments)]
@@ -518,4 +692,33 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     hex::encode(hasher.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thread_mode_parses_and_gates_availability() {
+        assert_eq!(ThreadMode::parse("ask").unwrap(), ThreadMode::Ask);
+        assert_eq!(ThreadMode::parse("Research").unwrap(), ThreadMode::Research);
+        assert_eq!(ThreadMode::parse(" AUTO ").unwrap(), ThreadMode::Auto);
+        assert_eq!(ThreadMode::parse("work").unwrap(), ThreadMode::Work);
+        assert!(ThreadMode::parse("bogus").is_err());
+        assert!(ThreadMode::Ask.is_available());
+        assert!(ThreadMode::Research.is_available());
+        assert!(ThreadMode::Work.is_available());
+        assert!(ThreadMode::Auto.is_available());
+        assert!(!ThreadMode::Automate.is_available());
+        assert!(!ThreadMode::Learn.is_available());
+        assert!(ThreadMode::Automate
+            .unavailable_reason()
+            .unwrap()
+            .contains("routines do not exist"));
+        assert!(ThreadMode::Learn
+            .unavailable_reason()
+            .unwrap()
+            .contains("no learning backend"));
+        assert_eq!(ThreadMode::Ask.unavailable_reason(), None);
+    }
 }
