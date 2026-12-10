@@ -1,6 +1,7 @@
 //! §16.3 Actionable Needs Review Queue, concurrent dashboard tab optimistic locking,
 //! and live authenticated `/dashboard` HTML parity tests.
 
+mod common;
 use std::thread;
 use std::time::Duration;
 
@@ -40,6 +41,9 @@ fn needs_review_all_four_situations_concurrent_tabs_and_live_dashboard_parity() 
         PolicyConfig::strict_local_slice(sandbox_root.clone(), true),
     )
     .unwrap();
+
+    // H-01: worker registers before claiming.
+    common::register_test_worker(&mut ctl, "worker-1", 1_000);
 
     // --- Situation 1: Pending application/action draft changed after preview ---
     let g_draft = ctl.submit_goal_request(&goal_req("req-rev-draft"), 1_000).unwrap();

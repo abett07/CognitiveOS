@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cognitive_api::RemoteControllerClient;
-use cognitive_contracts::{ContractError, GoalSummary, SubmitGoalRequest};
+use cognitive_contracts::ops::{
+    WorkerRegistration, ACTIVE_PROTOCOL_VERSION, NO_LLM_CAPABILITY, SYSTEM2_CAPABILITY,
+};
+use cognitive_contracts::{ContractError, ControllerHost, GoalSummary, SubmitGoalRequest};
 use cognitive_controller::ControllerService;
 use cognitive_inference::{
     InferenceBackend, LabeledFixtureClassifierBackend, LocalHttpLlamaBackend,
@@ -33,6 +36,39 @@ pub enum CliCommand {
         inference_endpoint: String,
         model_id: String,
     },
+}
+
+/// Builds the worker registration for a one-shot CLI worker run (H-01): the worker
+/// registers like any other worker, so its claim goes through the gated admission
+/// contract. Mirrors the worker binary's `build_registration`: a healthy local LLM
+/// backend provides System 2 inference; a No-LLM backend reports `model_ready == false`.
+fn build_cli_registration(
+    worker_id: &str,
+    backend: &dyn InferenceBackend,
+    now_ms: i64,
+) -> WorkerRegistration {
+    let model_ready = backend.health_check().is_ok();
+    let mut capabilities = vec!["classify_note".to_string()];
+    if backend.backend_id() == "no_llm_mode" {
+        capabilities.push(NO_LLM_CAPABILITY.to_string());
+    } else {
+        capabilities.push("inference.local_http".to_string());
+        capabilities.push(SYSTEM2_CAPABILITY.to_string());
+    }
+    WorkerRegistration {
+        worker_id: worker_id.to_string(),
+        protocol_version: ACTIVE_PROTOCOL_VERSION,
+        capabilities,
+        model_ready,
+        suspended_reason: if model_ready {
+            None
+        } else {
+            Some("local_inference_unreachable".to_string())
+        },
+        free_storage_bytes: 1024 * 1024 * 1024,
+        sampled_at_ms: now_ms,
+        heartbeat_ttl_ms: 30_000,
+    }
 }
 
 pub fn execute_operator_command(
@@ -78,6 +114,11 @@ pub fn execute_operator_command(
                     Duration::from_secs(30),
                 )?)
             };
+            // H-01: register with the in-process controller before claiming.
+            controller.register_worker_heartbeat(
+                &build_cli_registration(&worker_id, backend.as_ref(), now_ms),
+                now_ms,
+            )?;
             let runtime = WorkerRuntime::new(
                 WorkerConfig::new(worker_id, sandbox_root.to_path_buf()),
                 backend.as_ref(),
@@ -145,6 +186,11 @@ pub fn execute_remote_operator_command(
                     Duration::from_secs(30),
                 )?)
             };
+            // H-01: register with the remote controller before claiming.
+            client.register_worker(
+                build_cli_registration(&worker_id, backend.as_ref(), now_ms),
+                now_ms,
+            )?;
             let runtime = WorkerRuntime::new(
                 WorkerConfig::new(worker_id, sandbox_root.to_path_buf()),
                 backend.as_ref(),

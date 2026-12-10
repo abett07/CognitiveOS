@@ -9,6 +9,7 @@
 //!   multi-step GOAP plan with `0` LLM calls and `0` LLM tokens, and fails closed when
 //!   permissions are missing.
 
+mod common;
 use std::collections::BTreeSet;
 
 use cognitive_cognition::symbolic_planner::{
@@ -208,6 +209,8 @@ fn ma4_non_llm_dream_trains_promotes_and_runs_zero_llm_worker() {
     )
     .unwrap();
     let no_llm = NoLlmInferenceBackend;
+    // H-01: No-LLM worker registers before claiming.
+    common::register_test_no_llm_worker(&mut ctl, "w-ma4", 3_000);
     let worker = WorkerRuntime::new(WorkerConfig::new("w-ma4", sandbox_root), &no_llm)
         .with_classical_classifier(Some(clf));
 

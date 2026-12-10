@@ -1,5 +1,6 @@
 //! [Fixture: Synthetic] Phase 9 per-goal step, token, and wall-clock budget enforcement (T-018).
 
+mod common;
 use cognitive_cognition::{GoalBudget, StandingSchedule};
 use cognitive_contracts::{ContractError, TaskStatus};
 use cognitive_controller::ControllerService;
@@ -20,6 +21,9 @@ fn goal_budget_validation_happy_path_and_restart_persistence() {
         ControllerService::open(&db_path, PolicyConfig::strict_local_slice(sandbox.clone(), true))
             .unwrap();
     assert!(controller.store().current_schema_version().unwrap() >= 6);
+
+    // H-01: worker registers before claiming.
+    common::register_test_worker(&mut controller, "budget-worker", 1_000);
 
     // Closed schema rejects unknown fields and out-of-range limits.
     assert!(serde_json::from_str::<GoalBudget>(
@@ -83,6 +87,10 @@ fn step_and_token_budget_exhaustion_blocks_task_and_withholds_artifact_write() {
     let mut controller =
         ControllerService::open(&db_path, PolicyConfig::strict_local_slice(sandbox.clone(), true))
             .unwrap();
+
+    // H-01: workers register before claiming.
+    common::register_test_worker(&mut controller, "step-cap-worker", 2_000);
+    common::register_test_worker(&mut controller, "token-cap-worker", 2_000);
 
     // Case A: Step budget = 1, but inference requires 2 steps (malformed first response + 1 repair).
     let short_note = temp.path().join("short.txt");
@@ -219,6 +227,8 @@ fn standing_goal_budget_propagates_atomically_to_dispatched_goals() {
     assert_eq!(inherited.steps_used, 0);
 
     let backend = LabeledFixtureClassifierBackend::new_deterministic();
+    // H-01: worker registers before claiming.
+    common::register_test_worker(&mut controller, "standing-worker", 60_000);
     let worker = WorkerRuntime::new(WorkerConfig::new("standing-worker", sandbox), &backend);
     let summary = worker
         .process_next_task(&mut controller, 60_010)

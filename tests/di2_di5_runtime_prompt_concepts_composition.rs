@@ -6,6 +6,8 @@
 //! - Real durable 2-step sandboxed composed execution (`execute_durable_composed_note_pipeline`)
 //!   with real FS I/O, durable controller leases, and idempotent restart recovery (`DI5`, `DI-T13/T14`).
 
+mod common;
+
 use cognitive_cognition::{extract_concept_from_experiences, ExperiencePatternInput};
 use cognitive_contracts::{sha256_hex, ContractError};
 use cognitive_controller::ControllerService;
@@ -128,6 +130,10 @@ fn di2_di5_runtime_active_prompt_concept_persistence_and_durable_composition() {
         PolicyConfig::strict_local_slice(sandbox_root.clone(), true),
     )
     .unwrap();
+    // H-01: the gated lease claim requires a registered worker; the composed
+    // pipeline claims as "w-di5", so register it first (24h TTL covers the
+    // test logical clock at now_ms 2_000).
+    common::register_test_worker(&mut ctl, "w-di5", 2_000);
     let worker = WorkerRuntime::new(WorkerConfig::new("w-di5", sandbox_root), &StubBackend)
         .with_active_prompt(Some(active_prompt.clone()));
 

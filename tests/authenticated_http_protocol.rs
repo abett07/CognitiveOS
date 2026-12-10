@@ -8,6 +8,7 @@ use std::time::Duration;
 use cognitive_os::api::{
     build_authenticated_router, validate_bind_security, ApiServerState, RemoteControllerClient,
 };
+use cognitive_os::contracts::ops::{WorkerRegistration, ACTIVE_PROTOCOL_VERSION};
 use cognitive_os::contracts::{ContractError, SubmitGoalRequest, TaskStatus};
 use cognitive_os::controller::ControllerService;
 use cognitive_os::inference::LabeledFixtureClassifierBackend;
@@ -128,6 +129,28 @@ fn authenticated_http_rpc_rejects_unauthenticated_and_executes_remote_worker_sli
             )
             .unwrap();
         assert_eq!(submitted.task_status, TaskStatus::Queued);
+
+        // H-01: the remote worker registers over HTTP before claiming; the gated claim
+        // refuses unregistered workers.
+        client
+            .register_worker(
+                WorkerRegistration {
+                    worker_id: "workstation-http-worker".into(),
+                    protocol_version: ACTIVE_PROTOCOL_VERSION,
+                    capabilities: vec![
+                        "classify_note".into(),
+                        "inference.local_http".into(),
+                        "inference.system2".into(),
+                    ],
+                    model_ready: true,
+                    suspended_reason: None,
+                    free_storage_bytes: 1024 * 1024 * 1024,
+                    sampled_at_ms: 100_000,
+                    heartbeat_ttl_ms: 86_400_000,
+                },
+                100_000,
+            )
+            .unwrap();
 
         // 4. Remote worker claims task over HTTP, runs local inference, gets deterministic approval,
         //    revalidates, writes & verifies local artifact, and completes task over HTTP.

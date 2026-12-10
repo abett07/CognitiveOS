@@ -34,7 +34,7 @@ use cognitive_contracts::{
     sha256_hex, ContractError, GoalSummary, IssuedApproval, LeasedTask, ProposedAction,
     SubmitGoalRequest, TaskStatus, VerifiedEffectEvidence,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 const MIGRATION_0001: &str = include_str!("../../../migrations/0001_initial_durable_state.sql");
@@ -565,6 +565,10 @@ impl DurableStore {
     }
 
     /// Atomically claims the next eligible queued/retry_wait task and increments `lease_generation`.
+    /// This is the atomic CAS effect at the bottom of the gated admission contract only
+    /// (H-01): production callers must claim via `claim_next_task_for_registered_worker`,
+    /// which enforces registration, protocol, heartbeat, `model_ready`, and capability
+    /// gates before invoking this method. Direct calls are test-only.
     pub fn claim_next_task(
         &mut self,
         worker_id: &str,
@@ -1074,15 +1078,119 @@ impl DurableStore {
         &mut self, task_id: &str, lease_generation: i64, evidence: &VerifiedEffectEvidence,
         workbook: Option<&workbook::Workbook>, now_ms: i64,
     ) -> Result<GoalSummary, ContractError> {
-        let prev_status = self.verify_active_lease(task_id, lease_generation, now_ms)?;
-        let goal_id: String = self
+        // The receipt this completion would persist, computed before touching the
+        // database: the already-completed check below compares a replay against
+        // the stored receipt instead of re-running the inserts (R3-01).
+        let workbook_id = format!("{}{task_id}", workbook::WORKBOOK_PREFIX);
+        let (result_ref, result_digest) = if let Some(output) = workbook {
+            (workbook_id.as_str(), output.sha256.as_str())
+        } else {
+            (evidence.artifact_path.as_str(), evidence.artifact_sha256.as_str())
+        };
+        // Computed before the transaction (next_id needs &mut self while the
+        // transaction borrows self.conn); burning one in-memory sequence number
+        // on a rejected replay is harmless — ids are never reused.
+        let mem_id = self.next_id("mem", now_ms, &evidence.artifact_sha256);
+
+        // Immediate transaction: the status check, the idempotency lookup, and
+        // all inserts below are one atomic unit. A concurrent second completion
+        // blocks on the write lock (busy_timeout = 5 s), then observes
+        // status='completed' and replays instead of inserting duplicates.
+        let tx = self
             .conn
-            .query_row(
-                "SELECT goal_id FROM tasks WHERE task_id = ?1",
-                params![task_id],
-                |r| r.get(0),
-            )
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        let row: (
+            String,
+            i64,
+            Option<i64>,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ) = tx
+            .query_row(
+                "SELECT status, lease_generation, lease_deadline_ms, goal_id,
+                        result_category, result_artifact_ref, result_digest_sha256,
+                        backend_id,
+                        (SELECT artifact_sha256 FROM effects WHERE effect_key = ?2)
+                 FROM tasks WHERE task_id = ?1",
+                params![task_id, evidence.effect_key],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| ContractError::Storage(e.to_string()))?
+            .ok_or_else(|| ContractError::NotFound(format!("task '{task_id}'")))?;
+
+        let (
+            status,
+            stored_generation,
+            stored_deadline,
+            goal_id,
+            stored_category,
+            stored_ref,
+            stored_digest,
+            stored_backend,
+            stored_effect_digest,
+        ) = row;
+
+        if stored_generation != lease_generation {
+            return Err(ContractError::StaleLeaseGeneration {
+                got: lease_generation,
+            });
+        }
+        if let Some(deadline) = stored_deadline {
+            if now_ms > deadline {
+                return Err(ContractError::LeaseExpired {
+                    deadline_ms: deadline,
+                    now_ms,
+                });
+            }
+        }
+        // Idempotent replay: a task already completed with the identical result
+        // returns the persisted receipt and writes nothing. Any difference in
+        // the persisted result — or in the recorded effect artifact digest — is
+        // a conflicting completion and is rejected, never merged or re-executed.
+        if status == "completed" {
+            let identical = stored_category.as_deref() == Some(evidence.category.as_str())
+                && stored_ref.as_deref() == Some(result_ref)
+                && stored_digest.as_deref() == Some(result_digest)
+                && stored_backend.as_deref() == Some(evidence.backend_id.as_str())
+                && stored_effect_digest
+                    .as_deref()
+                    .map_or(true, |digest| digest == evidence.artifact_sha256);
+            if identical {
+                drop(tx);
+                return self.get_goal_summary(&goal_id);
+            }
+            return Err(ContractError::InvalidState(format!(
+                "conflicting completion for already-completed task '{task_id}'"
+            )));
+        }
+        if matches!(
+            status.as_str(),
+            "failed" | "blocked" | "cancelled" | "unknown_outcome"
+        ) {
+            return Err(ContractError::InvalidState(format!(
+                "cannot complete task '{task_id}' in terminal status '{status}'"
+            )));
+        }
+        let prev_status = status;
 
         let effect_state = if evidence.adopted_from_prior_attempt {
             "reconciled_adopted"
@@ -1094,15 +1202,8 @@ impl DurableStore {
         } else {
             "verified_artifact_digest"
         };
-        let mem_id = self.next_id("mem", now_ms, &evidence.artifact_sha256);
 
-        let tx = self
-            .conn
-            .transaction()
-            .map_err(|e| ContractError::Storage(e.to_string()))?;
-
-        let workbook_id = format!("{}{task_id}", workbook::WORKBOOK_PREFIX);
-        let (result_ref, result_digest) = if let Some(output) = workbook {
+        if let Some(output) = workbook {
             let active: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM tasks t JOIN approvals a ON a.task_id=t.task_id
                    JOIN effects e ON e.approval_id=a.approval_id AND e.task_id=t.task_id
@@ -1123,17 +1224,22 @@ impl DurableStore {
             if !active {
                 return Err(ContractError::PolicyDenied { reason: "workbook publication no longer authorized".into() });
             }
+            // Upsert-safe: a replay never reaches this insert (the completed
+            // short-circuit above returns first), but the artifact id is
+            // deterministic per task, so re-inserting the same workbook must
+            // not fail closed on a primary-key conflict (R3-01).
             tx.execute(
                 "INSERT INTO workspace_artifacts(artifact_id,scope,title,format,content,content_sha256,status,updated_at_ms)
-                 VALUES (?1,'notes.local','ExtractedTable.xlsx',?2,?3,?4,'verified',?5)",
+                 VALUES (?1,'notes.local','ExtractedTable.xlsx',?2,?3,?4,'verified',?5)
+                 ON CONFLICT(artifact_id) DO UPDATE SET
+                   title=excluded.title, format=excluded.format, content=excluded.content,
+                   content_sha256=excluded.content_sha256, status=excluded.status,
+                   updated_at_ms=excluded.updated_at_ms",
                 params![workbook_id,output.mime_type,
                     serde_json::to_string(output).map_err(|e| ContractError::Serialization(e.to_string()))?,
                     output.sha256,now_ms],
             ).map_err(world::storage)?;
-            (workbook_id.as_str(),output.sha256.as_str())
-        } else {
-            (evidence.artifact_path.as_str(),evidence.artifact_sha256.as_str())
-        };
+        }
 
         tx.execute(
             "UPDATE effects
@@ -1819,5 +1925,355 @@ mod tests {
             .search_memory_scoped("compensation", &["career.private"], true, 7_001, 10)
             .unwrap();
         assert!(restored_hits.is_empty());
+    }
+
+    use cognitive_contracts::{
+        ActionType, NoteCategory, WriteArtifactArgs, ACTION_SCHEMA_VERSION,
+    };
+    use std::collections::BTreeSet;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct CompletionTableCounts {
+        memory_records: i64,
+        memory_fts: i64,
+        task_history: i64,
+        task_history_completed: i64,
+        experience_episodes: i64,
+        outbox_events: i64,
+        workspace_artifacts: i64,
+    }
+
+    fn completion_table_counts(store: &DurableStore) -> CompletionTableCounts {
+        let count = |sql: &str| -> i64 {
+            store
+                .conn
+                .query_row(sql, [], |r| r.get(0))
+                .unwrap_or_else(|e| panic!("count [{sql}]: {e}"))
+        };
+        CompletionTableCounts {
+            memory_records: count("SELECT COUNT(*) FROM memory_records"),
+            memory_fts: count("SELECT COUNT(*) FROM memory_fts"),
+            task_history: count("SELECT COUNT(*) FROM task_history"),
+            task_history_completed: count(
+                "SELECT COUNT(*) FROM task_history WHERE to_status = 'completed'",
+            ),
+            experience_episodes: count("SELECT COUNT(*) FROM experience_episodes"),
+            outbox_events: count("SELECT COUNT(*) FROM outbox_events"),
+            workspace_artifacts: count("SELECT COUNT(*) FROM workspace_artifacts"),
+        }
+    }
+
+    fn submit_classify_note_goal(
+        store: &mut DurableStore,
+        request_id: &str,
+        input_bytes: &[u8],
+        now_ms: i64,
+    ) -> GoalSummary {
+        store
+            .submit_goal(
+                &SubmitGoalRequest {
+                    request_id: request_id.into(),
+                    owner: "owner".into(),
+                    scope: "notes.local".into(),
+                    goal_kind: "classify_note".into(),
+                    input_ref: format!("fixtures/{request_id}.txt"),
+                    input_bytes: input_bytes.to_vec(),
+                    priority: 50,
+                },
+                now_ms,
+            )
+            .expect("submit goal")
+    }
+
+    /// R3-01 (normal path): completing a task twice with identical evidence
+    /// returns the persisted receipt and writes no duplicate rows; a replay
+    /// with conflicting evidence is rejected; completing from a terminal
+    /// non-completed status is rejected.
+    #[test]
+    fn complete_task_is_idempotent_on_identical_replay_and_rejects_conflicts() {
+        let tmp = TempDir::new().expect("tempdir");
+        let db_path = tmp.path().join("controller.db");
+        let mut store = DurableStore::open(&db_path).expect("open store");
+
+        let now_ms = 1_772_300_000_000_i64;
+        let summary = submit_classify_note_goal(
+            &mut store,
+            "req-r3-01-normal",
+            b"synthetic note payload",
+            now_ms,
+        );
+        let leased = store
+            .claim_next_task("worker-1", 30_000, now_ms + 100)
+            .expect("claim")
+            .expect("leased task");
+        assert_eq!(leased.task_id, summary.task_id);
+
+        let evidence = VerifiedEffectEvidence {
+            effect_key: format!("eff-{}", leased.task_id),
+            approval_id: "appr-none".into(),
+            action_digest_sha256: "b".repeat(64),
+            artifact_path: format!("notes.local/{}/classification.json", leased.task_id),
+            artifact_sha256: "a".repeat(64),
+            category: NoteCategory::Project,
+            backend_id: "test_fake:v1".into(),
+            adopted_from_prior_attempt: false,
+            verifier_version: "v1".into(),
+        };
+
+        let first = store
+            .complete_task_verified(
+                &leased.task_id,
+                leased.lease_generation,
+                &evidence,
+                now_ms + 200,
+            )
+            .expect("first completion");
+        assert_eq!(first.goal_status, "completed");
+        assert_eq!(first.task_status, TaskStatus::Completed);
+        assert_eq!(
+            first.result_digest_sha256.as_deref(),
+            Some(evidence.artifact_sha256.as_str())
+        );
+
+        let counts = completion_table_counts(&store);
+        assert_eq!(counts.memory_records, 1, "one episodic memory row");
+        assert_eq!(counts.memory_fts, 1, "one FTS row");
+        assert_eq!(counts.task_history_completed, 1, "one completed history row");
+
+        // (a) Identical replay: same receipt, no new rows in any table.
+        let replay = store
+            .complete_task_verified(
+                &leased.task_id,
+                leased.lease_generation,
+                &evidence,
+                now_ms + 300,
+            )
+            .expect("identical replay must succeed");
+        assert_eq!(replay, first, "replay must return the persisted receipt");
+        assert_eq!(completion_table_counts(&store), counts);
+
+        // (b) Conflicting replay: a different artifact digest is rejected
+        // and writes nothing.
+        let mut conflicting = evidence.clone();
+        conflicting.artifact_sha256 = "c".repeat(64);
+        let err = store
+            .complete_task_verified(
+                &leased.task_id,
+                leased.lease_generation,
+                &conflicting,
+                now_ms + 400,
+            )
+            .expect_err("conflicting replay must be rejected");
+        assert!(
+            matches!(err, ContractError::InvalidState(_)),
+            "unexpected error: {err}"
+        );
+        assert_eq!(completion_table_counts(&store), counts);
+
+        // Terminal non-completed status: fail a second task, then completion
+        // with its own valid lease is rejected.
+        let summary2 = submit_classify_note_goal(
+            &mut store,
+            "req-r3-01-failed",
+            b"second note payload",
+            now_ms + 1_000,
+        );
+        let leased2 = store
+            .claim_next_task("worker-1", 30_000, now_ms + 1_100)
+            .expect("claim 2")
+            .expect("leased task 2");
+        assert_eq!(leased2.task_id, summary2.task_id);
+        store
+            .transition_task_terminal_or_blocked(
+                &leased2.task_id,
+                leased2.lease_generation,
+                TaskStatus::Failed,
+                "boom",
+                None,
+                now_ms + 1_200,
+            )
+            .expect("fail task 2");
+        let evidence2 = VerifiedEffectEvidence {
+            effect_key: format!("eff-{}", leased2.task_id),
+            approval_id: "appr-none".into(),
+            action_digest_sha256: "b".repeat(64),
+            artifact_path: format!("notes.local/{}/classification.json", leased2.task_id),
+            artifact_sha256: "a".repeat(64),
+            category: NoteCategory::Project,
+            backend_id: "test_fake:v1".into(),
+            adopted_from_prior_attempt: false,
+            verifier_version: "v1".into(),
+        };
+        let err = store
+            .complete_task_verified(
+                &leased2.task_id,
+                leased2.lease_generation,
+                &evidence2,
+                now_ms + 1_300,
+            )
+            .expect_err("completing a failed task must be rejected");
+        assert!(
+            matches!(err, ContractError::InvalidState(_)),
+            "unexpected error: {err}"
+        );
+    }
+
+    /// R3-01 (workbook path): the workbook completion agrees with the normal
+    /// path — identical replay returns the persisted receipt, writes no
+    /// duplicate rows, and does not fail on the workspace_artifacts primary
+    /// key; a different workbook is rejected.
+    #[test]
+    fn complete_task_with_workbook_is_idempotent_on_identical_replay() {
+        let tmp = TempDir::new().expect("tempdir");
+        let db_path = tmp.path().join("controller.db");
+        let mut store = DurableStore::open(&db_path).expect("open store");
+
+        let now_ms = 1_772_300_000_000_i64;
+        let recipe_sha = sha256_hex(cognitive_contracts::TABLE_SKILL_RECIPE.as_bytes());
+        let backend_id = format!(
+            "asda_skill:table_to_xlsx_extractor:builtin-table-v1:{recipe_sha}"
+        );
+
+        let summary = submit_classify_note_goal(
+            &mut store,
+            "req-r3-01-workbook",
+            b"asda:table_to_xlsx\n| Col | Val |\n|---|---|\n| a | 1 |",
+            now_ms,
+        );
+        let leased = store
+            .claim_next_task("worker-1", 30_000, now_ms + 100)
+            .expect("claim")
+            .expect("leased task");
+
+        let target_path = format!("sandbox/{}/ExtractedTable.xlsx", leased.task_id);
+        let proposal = ProposedAction {
+            task_id: leased.task_id.clone(),
+            attempt_id: leased.attempt_id.clone(),
+            lease_generation: leased.lease_generation,
+            scope: "notes.local".into(),
+            action_type: ActionType::WriteClassificationArtifact,
+            schema_version: ACTION_SCHEMA_VERSION,
+            args: WriteArtifactArgs {
+                goal_id: summary.goal_id.clone(),
+                task_id: leased.task_id.clone(),
+                source_ref: "fixtures/req-r3-01-workbook.txt".into(),
+                source_sha256: summary.input_sha256.clone(),
+                category: NoteCategory::Project,
+                backend_id: backend_id.clone(),
+                is_test_fake: true,
+            },
+            target_path: target_path.clone(),
+        };
+        let approval = store
+            .record_issued_approval(&proposal, 30_000, now_ms + 200)
+            .expect("issue approval");
+        // The builtin-table-v1 registry state must exist before the approval
+        // is consumed: revalidate requires it for this backend id.
+        let checkpoint = serde_json::json!({
+            "active_by_capability": {"table_to_xlsx_extractor": "builtin-table-v1"},
+            "candidates": {"builtin-table-v1": {
+                "artifact_digest_sha256": recipe_sha,
+                "state": "active",
+            }},
+        })
+        .to_string();
+        store
+            .conn
+            .execute(
+                "INSERT INTO asda_registry_state(id, revision, checkpoint_json, updated_at_ms)
+                 VALUES (1, 1, ?1, ?2)",
+                params![checkpoint, now_ms + 200],
+            )
+            .expect("seed asda registry");
+        let mut allowed = BTreeSet::new();
+        allowed.insert(ActionType::WriteClassificationArtifact.as_str().to_string());
+        store
+            .revalidate_and_consume_approval(
+                &leased.task_id,
+                leased.lease_generation,
+                &approval.approval_id,
+                &approval.action_digest_sha256,
+                &allowed,
+                now_ms + 300,
+            )
+            .expect("consume approval");
+
+        let workbook = workbook::Workbook::new(
+            b"PK\x03\x04fake-xlsx-bytes-r3-01",
+            summary.input_sha256.clone(),
+            recipe_sha.clone(),
+            3,
+        );
+        let evidence = VerifiedEffectEvidence {
+            effect_key: approval.effect_key.clone(),
+            approval_id: approval.approval_id.clone(),
+            action_digest_sha256: approval.action_digest_sha256.clone(),
+            artifact_path: target_path,
+            artifact_sha256: "d".repeat(64),
+            category: NoteCategory::Project,
+            backend_id: backend_id.clone(),
+            adopted_from_prior_attempt: false,
+            verifier_version: "v1".into(),
+        };
+
+        let first = store
+            .complete_task_with_workbook(
+                &leased.task_id,
+                leased.lease_generation,
+                &evidence,
+                Some(&workbook),
+                now_ms + 400,
+            )
+            .expect("first workbook completion");
+        assert_eq!(first.goal_status, "completed");
+        assert_eq!(
+            first.result_artifact_ref.as_deref(),
+            Some(format!("xlsx-task-{}", leased.task_id).as_str())
+        );
+        assert_eq!(
+            first.result_digest_sha256.as_deref(),
+            Some(workbook.sha256.as_str())
+        );
+        let counts = completion_table_counts(&store);
+        assert_eq!(counts.memory_records, 1, "one episodic memory row");
+        assert_eq!(counts.memory_fts, 1, "one FTS row");
+        assert_eq!(counts.task_history_completed, 1, "one completed history row");
+        assert_eq!(counts.workspace_artifacts, 1, "one workbook artifact row");
+
+        // (a) Identical replay: same receipt, no new rows, no PK conflict.
+        let replay = store
+            .complete_task_with_workbook(
+                &leased.task_id,
+                leased.lease_generation,
+                &evidence,
+                Some(&workbook),
+                now_ms + 500,
+            )
+            .expect("identical workbook replay must succeed");
+        assert_eq!(replay, first, "replay must return the persisted receipt");
+        assert_eq!(completion_table_counts(&store), counts);
+
+        // (b) Conflicting replay: a different workbook is rejected and
+        // writes nothing.
+        let other = workbook::Workbook::new(
+            b"PK\x03\x04different-xlsx-bytes-r3-01",
+            summary.input_sha256.clone(),
+            recipe_sha.clone(),
+            3,
+        );
+        let err = store
+            .complete_task_with_workbook(
+                &leased.task_id,
+                leased.lease_generation,
+                &evidence,
+                Some(&other),
+                now_ms + 600,
+            )
+            .expect_err("conflicting workbook replay must be rejected");
+        assert!(
+            matches!(err, ContractError::InvalidState(_)),
+            "unexpected error: {err}"
+        );
+        assert_eq!(completion_table_counts(&store), counts);
     }
 }

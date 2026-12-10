@@ -189,6 +189,12 @@ impl ControllerService {
         self.store.get_goal_summary(goal_id)
     }
 
+    /// The single production lease-claim entry point (H-01): every claim — live HTTP
+    /// (`POST /v1/leases/claim`), remote worker, and in-process single-node worker — is
+    /// admitted here, through the capability- and protocol-gated contract
+    /// (`claim_next_task_for_registered_worker`), which revalidates registration, protocol
+    /// version, heartbeat freshness, `model_ready` (M-12 No-LLM-aware), revocation, and
+    /// capability matching at claim time. There is no second production claim path.
     pub fn claim_next_task(
         &mut self,
         worker_id: &str,
@@ -196,7 +202,7 @@ impl ControllerService {
         now_ms: i64,
     ) -> Result<Option<LeasedTask>, ContractError> {
         self.store
-            .claim_next_task(worker_id, lease_duration_ms, now_ms)
+            .claim_next_task_for_registered_worker(worker_id, lease_duration_ms, now_ms)
     }
 
     pub fn expire_stale_leases(&mut self, now_ms: i64) -> Result<usize, ContractError> {

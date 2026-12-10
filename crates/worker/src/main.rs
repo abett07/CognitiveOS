@@ -7,10 +7,13 @@ use cognitive_api::workspace_api::{
     split_active_evolution_capabilities, WorkerCapabilitiesResponse,
 };
 use cognitive_api::RemoteControllerClient;
+use cognitive_contracts::ControllerHost;
 use cognitive_cognition::classical_ml::NaiveBayesTextClassifier;
 use cognitive_cognition::metacognition::{CognitiveBudget, CognitiveSelfModel};
 use cognitive_cognition::skill_acquisition::SkillAcquisitionRegistry;
-use cognitive_contracts::ops::{WorkerRegistration, ACTIVE_PROTOCOL_VERSION};
+use cognitive_contracts::ops::{
+    WorkerRegistration, ACTIVE_PROTOCOL_VERSION, NO_LLM_CAPABILITY, SYSTEM2_CAPABILITY,
+};
 use cognitive_controller::ControllerService;
 use cognitive_inference::{
     FailoverInferenceBackend, InferenceBackend, LabeledFixtureClassifierBackend,
@@ -265,9 +268,12 @@ fn build_registration(
     let ttl_ms = ((poll_seconds.max(5) * 4).max(30) * 1_000) as i64;
     let mut capabilities = vec!["classify_note".to_string()];
     if backend.backend_id() == "no_llm_mode" {
-        capabilities.push("inference.no_llm".to_string());
+        capabilities.push(NO_LLM_CAPABILITY.to_string());
     } else {
         capabilities.push("inference.local_http".to_string());
+        // A healthy local LLM backend provides System 2 inference, which is the
+        // capability the gated claim matches against the default task requirement (H-01).
+        capabilities.push(SYSTEM2_CAPABILITY.to_string());
     }
     let suspended_reason = if model_ready {
         None
@@ -445,6 +451,13 @@ fn main() -> Result<()> {
             args.allow_labeled_test_fake,
         );
         let mut controller = ControllerService::open(&args.database, policy)?;
+        // H-01: the in-process single-node worker registers like any remote worker, so
+        // its claim below goes through the same gated admission contract.
+        let now = now_unix_ms();
+        controller.register_worker_heartbeat(
+            &build_registration(&args.worker_id, backend.as_ref(), 0, now),
+            now,
+        )?;
         let global_paused = controller.store().global_pause_reason()?.is_some();
         if global_paused {
             println!(

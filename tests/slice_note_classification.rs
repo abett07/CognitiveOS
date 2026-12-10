@@ -2,6 +2,7 @@
 //! Exercises the exact operator CLI, ControllerService, and WorkerRuntime entry points
 //! against isolated temporary SQLite WAL databases and deterministic synthetic clocks.
 
+mod common;
 use std::path::PathBuf;
 
 use cognitive_os::cli::{execute_operator_command, CliCommand};
@@ -195,6 +196,9 @@ fn case_3_worker_unavailable_queue_and_single_claim_on_reconnect() {
     let worker_a = WorkerRuntime::new(WorkerConfig::new("worker-a", sandbox_root.clone()), &backend);
     let worker_b = WorkerRuntime::new(WorkerConfig::new("worker-b", sandbox_root), &backend);
 
+    // H-01: workers register before claiming.
+    common::register_test_worker(&mut ctl, "worker-a", 7_000);
+    common::register_test_worker(&mut ctl, "worker-b", 7_000);
     let res_a = worker_a.process_next_task(&mut ctl, 7_000).unwrap();
     let res_b = worker_b.process_next_task(&mut ctl, 7_050).unwrap();
 
@@ -226,6 +230,8 @@ fn case_4_malformed_inference_bounded_repair_and_fail_closed() {
         r#"{"category":"urgent_shell_exec"}"#,
         r#"{"category":"project"}"#,
     ]);
+    // H-01: worker registers before claiming.
+    common::register_test_worker(&mut ctl, "worker-1", 1_000);
     let worker_ok = WorkerRuntime::new(
         WorkerConfig::new("worker-1", sandbox_root.clone()),
         &repairable_backend,
@@ -282,6 +288,8 @@ fn case_5_permission_revocation_and_pause_before_dispatch_withhold_effect() {
     )
     .unwrap();
     let backend = LabeledFixtureClassifierBackend::new_deterministic();
+    // H-01: worker registers before claiming.
+    common::register_test_worker(&mut ctl, "worker-1", 1_000);
     let worker = WorkerRuntime::new(WorkerConfig::new("worker-1", sandbox_root.clone()), &backend);
 
     // Subcase 5a: Action revoked in policy before proposal evaluation
@@ -376,6 +384,9 @@ fn case_6_crash_after_write_reconciles_matching_and_flags_conflicting_artifact()
     let g_adopt = ctl
         .submit_note_goal("req-crash-adopt", "owner", "notes.local", &note_path, 10_000)
         .unwrap();
+    // H-01: workers register before claiming.
+    common::register_test_worker(&mut ctl, "worker-crash", 10_000);
+    common::register_test_worker(&mut ctl, "worker-recover", 10_000);
     let crashing_worker = WorkerRuntime::new(
         WorkerConfig::new("worker-crash", sandbox_root.clone()),
         &backend,

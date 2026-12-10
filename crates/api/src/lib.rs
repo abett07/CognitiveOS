@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod workspace_api;
@@ -197,17 +197,110 @@ impl ApiServerState {
                 ),
             });
         }
-        {
-            let mut guard = self.expected_token.write().expect("token rwlock");
-            *guard = new_token.as_bytes().to_vec();
-        }
-        let revoked_sessions = self
-            .sessions
-            .lock()
-            .expect("session mutex")
-            .revoke_all();
-        Ok(revoked_sessions)
+        // H-04: lock the session store first (lock order sessions -> token),
+        // then rotate, then revoke under the held guard, so a poisoned lock
+        // fails closed before either the token or the sessions change.
+        let mut sessions = lock_sessions(&self.sessions)?;
+        let mut guard = write_expected_token(&self.expected_token)?;
+        *guard = new_token.as_bytes().to_vec();
+        drop(guard);
+        Ok(sessions.revoke_all())
     }
+}
+
+// --- H-04 (RQ-06): poisoned-lock handling ---------------------------------
+//
+// Every API handler shares one controller mutex (`ApiServerState::controller`).
+// Before this fix all 133 controller acquisitions used
+// lock().expect("controller mutex"), so a single panic while the lock was
+// held poisoned the mutex and every subsequent handler panicked too -- a full
+// API outage until restart.
+//
+// Strategy: fail closed (strategy (a) from the repair queue) at every site.
+// `lock_controller` maps poisoning to `ContractError::Storage`, which
+// `map_error_response` renders as a well-formed 500 envelope. The handler
+// returns the envelope; the guarded state is never touched and the process
+// stays up so the owner can diagnose and restart it.
+//
+// Recovery via `PoisonError::into_inner()` is deliberately NOT used for the
+// controller mutex: the guarded value is a `Box<dyn FullControllerHost>`
+// whose in-memory invariants (in-flight leases, half-applied decisions,
+// cached registries, DB transaction state) cannot be re-validated from the
+// API layer, so resuming on poisoned state could serve inconsistent data.
+// No call site recovers poisoned controller state; a restart is required.
+// The same fail-closed rule applies to the session store and bearer-token
+// locks: a poisoned session store must not silently drop or keep sessions,
+// and a poisoned token lock must not guess at the credential.
+//
+// Lock order (to avoid AB-BA deadlock): whenever both are held at once, the
+// session lock is acquired before the token lock (`rotate_bearer_token`,
+// `browser_sign_in`, `handle_session_login`).
+//
+// The daemon scheduler (`crates/controller/src/main.rs`) already failed
+// closed on poisoning with `.map_err(|_| anyhow!("controller lock
+// poisoned"))`; these helpers are the same pattern for the API handlers.
+
+/// Error for a poisoned lock: logs once (stderr; this crate has no tracing
+/// dependency) and fails closed as a 500 `Storage` error. The daemon must be
+/// restarted to clear a poisoned mutex; nothing here attempts recovery.
+fn poisoned_lock_error(what: &'static str) -> ContractError {
+    eprintln!("cognitive-api: {what} lock poisoned (a previous holder panicked); failing closed with 500; restart the controller daemon to recover");
+    ContractError::Storage(format!(
+        "{what} lock poisoned; controller state may be inconsistent, restart required"
+    ))
+}
+
+fn map_mutex_lock<'a, T>(
+    result: Result<MutexGuard<'a, T>, PoisonError<MutexGuard<'a, T>>>,
+    what: &'static str,
+) -> Result<MutexGuard<'a, T>, ContractError> {
+    result.map_err(|_| poisoned_lock_error(what))
+}
+
+fn map_rwlock_read<'a, T>(
+    result: Result<RwLockReadGuard<'a, T>, PoisonError<RwLockReadGuard<'a, T>>>,
+    what: &'static str,
+) -> Result<RwLockReadGuard<'a, T>, ContractError> {
+    result.map_err(|_| poisoned_lock_error(what))
+}
+
+fn map_rwlock_write<'a, T>(
+    result: Result<RwLockWriteGuard<'a, T>, PoisonError<RwLockWriteGuard<'a, T>>>,
+    what: &'static str,
+) -> Result<RwLockWriteGuard<'a, T>, ContractError> {
+    result.map_err(|_| poisoned_lock_error(what))
+}
+
+/// Acquire the shared controller mutex, failing closed (500) if it is
+/// poisoned instead of panicking (H-04). See the H-04 note above for why
+/// poisoned state is never recovered via `into_inner()`. Takes `&Mutex<_>`
+/// so it works for both `&state.controller` and the bare `Arc` cloned into
+/// `spawn_blocking` closures (`&Arc<Mutex<_>>` coerces to `&Mutex<_>`).
+pub fn lock_controller(
+    mutex: &Mutex<Box<dyn FullControllerHost>>,
+) -> Result<MutexGuard<'_, Box<dyn FullControllerHost>>, ContractError> {
+    map_mutex_lock(mutex.lock(), "controller mutex")
+}
+
+/// Acquire the owner session-store mutex, failing closed if poisoned.
+fn lock_sessions(
+    mutex: &Mutex<OwnerSessionStore>,
+) -> Result<MutexGuard<'_, OwnerSessionStore>, ContractError> {
+    map_mutex_lock(mutex.lock(), "session mutex")
+}
+
+/// Acquire the bearer-token read lock, failing closed if poisoned.
+fn read_expected_token(
+    token: &std::sync::RwLock<Vec<u8>>,
+) -> Result<RwLockReadGuard<'_, Vec<u8>>, ContractError> {
+    map_rwlock_read(token.read(), "token rwlock")
+}
+
+/// Acquire the bearer-token write lock, failing closed if poisoned.
+fn write_expected_token(
+    token: &std::sync::RwLock<Vec<u8>>,
+) -> Result<RwLockWriteGuard<'_, Vec<u8>>, ContractError> {
+    map_rwlock_write(token.write(), "token rwlock")
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -257,8 +350,16 @@ async fn bearer_auth_middleware(
     req: Request,
     next: Next,
 ) -> Response {
+    // H-04: a poisoned token lock fails closed with a 500 envelope; no
+    // credential is guessed and no request is authenticated on this path.
+    // The guard stays scoped to this block (as before): holding it across
+    // `next.run(req).await` would break axum's Send bound for the
+    // middleware future.
     let bearer_ok = {
-        let expected = state.expected_token.read().expect("token rwlock");
+        let expected = match read_expected_token(&state.expected_token) {
+            Ok(guard) => guard,
+            Err(err) => return map_error_response(err).into_response(),
+        };
         req.headers()
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
@@ -267,15 +368,16 @@ async fn bearer_auth_middleware(
             .unwrap_or(false)
     };
 
+    // H-04: a poisoned session store fails closed with a 500 envelope
+    // instead of panicking; the request is not authenticated.
     let session_ok = if bearer_ok {
         false
     } else if let Some(sess_tok) = extract_session_cookie(&req) {
         let now_ms = clock_or_system_ms(None);
-        state
-            .sessions
-            .lock()
-            .expect("session mutex")
-            .validate(&sess_tok, now_ms)
+        match lock_sessions(&state.sessions) {
+            Ok(mut sessions) => sessions.validate(&sess_tok, now_ms),
+            Err(err) => return map_error_response(err).into_response(),
+        }
     } else {
         false
     };
@@ -428,12 +530,22 @@ async fn browser_sign_in(
     State(state): State<ApiServerState>,
     Form(form): Form<BrowserSignIn>,
 ) -> Response {
-    let result = {
-        let expected = state.expected_token.read().expect("token rwlock");
-        state.sessions.lock().expect("session mutex").login(
-            form.secret.as_bytes(), &expected, clock_or_system_ms(None), None,
-        )
+    // H-04: poisoned token/session locks fail closed with a 500 envelope
+    // (lock order sessions -> token, as in `rotate_bearer_token`).
+    let mut sessions = match lock_sessions(&state.sessions) {
+        Ok(guard) => guard,
+        Err(err) => return map_error_response(err).into_response(),
     };
+    let expected = match read_expected_token(&state.expected_token) {
+        Ok(guard) => guard,
+        Err(err) => return map_error_response(err).into_response(),
+    };
+    let result = sessions.login(
+        form.secret.as_bytes(),
+        &expected,
+        clock_or_system_ms(None),
+        None,
+    );
     match result {
         Ok((token, _)) => browser_session_redirect("/dashboard", &token, false),
         Err((StatusCode::TOO_MANY_REQUESTS, _)) => sign_in_page(
@@ -457,7 +569,15 @@ fn browser_session_redirect(path: &str, token: &str, clear: bool) -> Response {
 
 async fn browser_sign_out(State(state): State<ApiServerState>, req: Request) -> Response {
     if let Some(token) = extract_session_cookie(&req) {
-        state.sessions.lock().expect("session mutex").logout(&token);
+        // H-04: on a poisoned session store, fail closed with a 500 and do
+        // NOT clear the cookie -- the session may still exist server-side,
+        // so the response must not claim the logout succeeded.
+        match lock_sessions(&state.sessions) {
+            Ok(mut sessions) => {
+                sessions.logout(&token);
+            }
+            Err(err) => return map_error_response(err).into_response(),
+        }
     }
     browser_session_redirect("/sign-in", "", true)
 }
@@ -465,30 +585,27 @@ async fn browser_sign_out(State(state): State<ApiServerState>, req: Request) -> 
 #[derive(Debug, Deserialize)]
 struct SessionLoginWire {
     secret: String,
-    now_ms: Option<i64>,
     ttl_ms: Option<i64>,
-}
-
-#[derive(Debug, Deserialize)]
-struct SessionCheckQuery {
-    now_ms: Option<i64>,
 }
 
 async fn handle_session_login(
     State(state): State<ApiServerState>,
     Json(body): Json<SessionLoginWire>,
 ) -> Response {
-    let now_ms = clock_or_system_ms(body.now_ms);
-    let result = {
-        let expected = state.expected_token.read().expect("token rwlock");
-        let mut sessions = state.sessions.lock().expect("session mutex");
-        sessions.login(
-            body.secret.as_bytes(),
-            &expected,
-            now_ms,
-            body.ttl_ms,
-        )
+    // SEC-P2-01: lockout and session expiry use controller time only. The
+    // client-supplied clock is ignored (and no longer accepted) here.
+    let now_ms = clock_or_system_ms(None);
+    // H-04: poisoned token/session locks fail closed with a 500 envelope
+    // (lock order sessions -> token, as in ).
+    let mut sessions = match lock_sessions(&state.sessions) {
+        Ok(guard) => guard,
+        Err(err) => return map_error_response(err).into_response(),
     };
+    let expected = match read_expected_token(&state.expected_token) {
+        Ok(guard) => guard,
+        Err(err) => return map_error_response(err).into_response(),
+    };
+    let result = sessions.login(body.secret.as_bytes(), &expected, now_ms, body.ttl_ms);
     match result {
         Ok((token, expires_at_ms)) => {
             let cookie = format!(
@@ -513,17 +630,20 @@ async fn handle_session_login(
 
 async fn handle_session_status(
     State(state): State<ApiServerState>,
-    Query(q): Query<SessionCheckQuery>,
     req: Request,
 ) -> Response {
-    let now_ms = clock_or_system_ms(q.now_ms);
-    let valid = extract_session_cookie(&req).is_some_and(|tok| {
-        state
-            .sessions
-            .lock()
-            .expect("session mutex")
-            .validate(&tok, now_ms)
-    });
+    // SEC-P2-01: session validity is judged by controller time; a client
+    // clock in the query string is ignored.
+    let now_ms = clock_or_system_ms(None);
+    // H-04: a poisoned session store fails closed with a 500 envelope
+    // rather than silently reporting "not authenticated".
+    let valid = match extract_session_cookie(&req) {
+        Some(tok) => match lock_sessions(&state.sessions) {
+            Ok(mut sessions) => sessions.validate(&tok, now_ms),
+            Err(err) => return map_error_response(err).into_response(),
+        },
+        None => false,
+    };
     if valid {
         (
             StatusCode::OK,
@@ -541,7 +661,14 @@ async fn handle_session_status(
 
 async fn handle_session_logout(State(state): State<ApiServerState>, req: Request) -> Response {
     if let Some(tok) = extract_session_cookie(&req) {
-        state.sessions.lock().expect("session mutex").logout(&tok);
+        // H-04: on a poisoned session store, fail closed with a 500 and do
+        // NOT clear the cookie -- the session may still exist server-side.
+        match lock_sessions(&state.sessions) {
+            Ok(mut sessions) => {
+                sessions.logout(&tok);
+            }
+            Err(err) => return map_error_response(err).into_response(),
+        }
     }
     let mut resp = (
         StatusCode::OK,
@@ -574,6 +701,8 @@ pub struct SetPauseWire {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ClaimLeaseWire {
+    // NB: `now_ms` is accepted for wire compatibility but ignored
+    // server-side: lease/approval deadlines use controller time (H-03).
     pub worker_id: String,
     pub lease_duration_ms: i64,
     pub now_ms: i64,
@@ -581,6 +710,8 @@ pub struct ClaimLeaseWire {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct HeartbeatWire {
+    // NB: `now_ms` is accepted for wire compatibility but ignored
+    // server-side: lease/approval deadlines use controller time (H-03).
     pub task_id: String,
     pub attempt_id: String,
     pub lease_generation: i64,
@@ -591,12 +722,16 @@ pub struct HeartbeatWire {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AuthorizeWire {
+    // NB: `now_ms` is accepted for wire compatibility but ignored
+    // server-side: lease/approval deadlines use controller time (H-03).
     pub proposal: ProposedAction,
     pub now_ms: i64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RevalidateWire {
+    // NB: `now_ms` is accepted for wire compatibility but ignored
+    // server-side: lease/approval deadlines use controller time (H-03).
     pub task_id: String,
     pub lease_generation: i64,
     pub approval_id: String,
@@ -606,6 +741,8 @@ pub struct RevalidateWire {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CompleteWire {
+    // NB: `now_ms` is accepted for wire compatibility but ignored
+    // server-side: lease/approval deadlines use controller time (H-03).
     pub task_id: String,
     pub lease_generation: i64,
     pub evidence: VerifiedEffectEvidence,
@@ -614,6 +751,8 @@ pub struct CompleteWire {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct FailWire {
+    // NB: `now_ms` is accepted for wire compatibility but ignored
+    // server-side: lease/approval deadlines use controller time (H-03).
     pub task_id: String,
     pub lease_generation: i64,
     pub reason: String,
@@ -622,6 +761,8 @@ pub struct FailWire {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AmbiguousWire {
+    // NB: `now_ms` is accepted for wire compatibility but ignored
+    // server-side: lease/approval deadlines use controller time (H-03).
     pub task_id: String,
     pub lease_generation: i64,
     pub effect_key: String,
@@ -638,6 +779,8 @@ pub struct ClockQuery {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RegisterWorkerWire {
+    // NB: `now_ms` is accepted for wire compatibility but ignored
+    // server-side: lease/approval deadlines use controller time (H-03).
     pub registration: WorkerRegistration,
     pub now_ms: i64,
 }
@@ -874,7 +1017,7 @@ async fn handle_dashboard(
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(q.now_ms);
     let tz = q.tz.as_deref().unwrap_or("America/Chicago");
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     render_dashboard_from_controller(ctl.as_ref(), tz, now_ms, q.notice.as_deref(), None)
 }
 
@@ -884,7 +1027,7 @@ async fn handle_dashboard_mobile(
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(q.now_ms);
     let tz = q.tz.as_deref().unwrap_or("America/Chicago");
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let health = ctl.health_snapshot(now_ms).map_err(map_error_response)?;
     let today = ctl
         .build_today_view(tz, now_ms)
@@ -950,7 +1093,7 @@ async fn handle_dashboard_review_decide(
             ))));
         }
     };
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let res = ctl
         .apply_review_decision(&decision, now_ms)
         .map_err(map_error_response)?;
@@ -982,7 +1125,7 @@ async fn handle_dashboard_mock_decide(
             ))));
         }
     };
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let view = ctl
         .decide_mock_application(&form.draft_id, form.expected_version, wire, now_ms)
         .map_err(map_error_response)?;
@@ -1000,7 +1143,7 @@ async fn handle_dashboard_followup(
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(form.now_ms);
     let tz = form.tz.as_deref().unwrap_or("America/Chicago");
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let cmt = ctl
         .record_interview_followup(
             &form.snapshot_id,
@@ -1031,7 +1174,7 @@ async fn handle_dashboard_inbox_capture(
         now_ms,
         cognitive_contracts::sha256_hex(form.raw_text.as_bytes())[..12].to_string()
     );
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let item = ctl
         .capture_inbox_item(
             &CaptureInboxRequest {
@@ -1073,7 +1216,7 @@ async fn handle_dashboard_inbox_confirm(
         is_all_day: true,
         timezone: tz.to_string(),
     };
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let (msg, focus_id) = match ctl.confirm_inbox_commitment(&req, now_ms) {
         Ok(rec) => (
             format!(
@@ -1100,7 +1243,7 @@ async fn handle_dashboard_commitment_complete(
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(form.now_ms);
     let tz = form.tz.as_deref().unwrap_or("America/Chicago");
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let (msg, focus_id) = match ctl.complete_commitment(
         &form.commitment_id,
         form.outcome_note.as_deref().unwrap_or(""),
@@ -1126,10 +1269,11 @@ async fn handle_dashboard_commitment_complete(
 
 async fn handle_system_health(
     State(state): State<ApiServerState>,
-    Query(q): Query<ClockQuery>,
 ) -> Result<Json<SystemHealthSnapshot>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
-    ctl.health_snapshot(clock_or_system_ms(q.now_ms))
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    // Worker reachability in the snapshot is judged by controller time,
+    // not by the caller clock.
+    ctl.health_snapshot(clock_or_system_ms(None))
         .map(Json)
         .map_err(map_error_response)
 }
@@ -1138,8 +1282,10 @@ async fn handle_register_worker(
     State(state): State<ApiServerState>,
     Json(body): Json<RegisterWorkerWire>,
 ) -> Result<Json<NodeHealthView>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
-    ctl.register_worker_heartbeat(&body.registration, body.now_ms)
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    // H-03 / SEC-P2-11: heartbeat expiry is a controller-side deadline; the
+    // worker-supplied clock is ignored.
+    ctl.register_worker_heartbeat(&body.registration, clock_or_system_ms(None))
         .map(Json)
         .map_err(map_error_response)
 }
@@ -1148,7 +1294,7 @@ async fn handle_capture_inbox(
     State(state): State<ApiServerState>,
     Json(body): Json<CaptureInboxWire>,
 ) -> Result<Json<InboxItem>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.capture_inbox_item(&body.request, body.now_ms)
         .map(Json)
         .map_err(map_error_response)
@@ -1157,7 +1303,7 @@ async fn handle_capture_inbox(
 async fn handle_list_inbox(
     State(state): State<ApiServerState>,
 ) -> Result<Json<Vec<InboxItem>>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.list_inbox_items().map(Json).map_err(map_error_response)
 }
 
@@ -1165,7 +1311,7 @@ async fn handle_confirm_commitment(
     State(state): State<ApiServerState>,
     Json(body): Json<ConfirmCommitmentWire>,
 ) -> Result<Json<CommitmentRecord>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.confirm_inbox_commitment(&body.request, body.now_ms)
         .map(Json)
         .map_err(map_error_response)
@@ -1176,7 +1322,7 @@ async fn handle_complete_commitment(
     AxumPath(commitment_id): AxumPath<String>,
     Json(body): Json<CompleteCommitmentWire>,
 ) -> Result<Json<CommitmentRecord>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.complete_commitment(&commitment_id, &body.outcome_note, body.now_ms)
         .map(Json)
         .map_err(map_error_response)
@@ -1187,7 +1333,7 @@ async fn handle_today_view(
     Query(q): Query<ClockQuery>,
 ) -> Result<Json<TodayView>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let tz = q.tz.as_deref().unwrap_or("America/Chicago");
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.build_today_view(tz, clock_or_system_ms(q.now_ms))
         .map(Json)
         .map_err(map_error_response)
@@ -1197,7 +1343,7 @@ async fn handle_needs_review(
     State(state): State<ApiServerState>,
     Query(q): Query<ClockQuery>,
 ) -> Result<Json<NeedsReviewView>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.build_needs_review_view(clock_or_system_ms(q.now_ms))
         .map(Json)
         .map_err(map_error_response)
@@ -1207,7 +1353,7 @@ async fn handle_review_decide(
     State(state): State<ApiServerState>,
     Json(body): Json<ReviewDecisionWire>,
 ) -> Result<Json<ReviewDecisionResult>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.apply_review_decision(&body.decision, body.now_ms)
         .map(Json)
         .map_err(map_error_response)
@@ -1238,7 +1384,7 @@ async fn handle_auth_rotate(
 async fn handle_career_list_profiles(
     State(state): State<ApiServerState>,
 ) -> Result<Json<Vec<CandidateProfileSummary>>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.list_candidate_profiles()
         .map(Json)
         .map_err(map_error_response)
@@ -1247,7 +1393,7 @@ async fn handle_career_list_profiles(
 async fn handle_career_list_snapshots(
     State(state): State<ApiServerState>,
 ) -> Result<Json<Vec<ApplicationSnapshotSummary>>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.list_application_snapshots()
         .map(Json)
         .map_err(map_error_response)
@@ -1256,7 +1402,7 @@ async fn handle_career_list_snapshots(
 async fn handle_career_list_mocks(
     State(state): State<ApiServerState>,
 ) -> Result<Json<Vec<MockApplicationView>>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.list_mock_applications()
         .map(Json)
         .map_err(map_error_response)
@@ -1266,7 +1412,7 @@ async fn handle_career_prepare(
     State(state): State<ApiServerState>,
     Json(body): Json<PrepareCareerWire>,
 ) -> Result<Json<PrepareCareerResponse>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     let prepared = ctl
         .prepare_career_application(&body.profile_id, &body.job, body.now_ms)
         .map_err(map_error_response)?;
@@ -1288,7 +1434,7 @@ async fn handle_career_mock_start(
     State(state): State<ApiServerState>,
     Json(body): Json<StartMockWire>,
 ) -> Result<Json<MockAtsDraft>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.start_mock_application(&body.profile_id, &body.snapshot_id, body.now_ms)
         .map(Json)
         .map_err(map_error_response)
@@ -1298,7 +1444,7 @@ async fn handle_career_mock_inspect(
     State(state): State<ApiServerState>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<MockApplicationView>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.inspect_mock_application(&id)
         .map(Json)
         .map_err(map_error_response)
@@ -1309,7 +1455,7 @@ async fn handle_career_mock_decide(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<DecideMockWire>,
 ) -> Result<Json<MockApplicationView>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.decide_mock_application(&id, body.expected_version, body.decision, body.now_ms)
         .map(Json)
         .map_err(map_error_response)
@@ -1320,7 +1466,7 @@ async fn handle_career_prepare_brief(
     AxumPath(snapshot_id): AxumPath<String>,
     Query(q): Query<ClockQuery>,
 ) -> Result<Json<InterviewBrief>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.prepare_interview_brief(&snapshot_id, clock_or_system_ms(q.now_ms))
         .map(Json)
         .map_err(map_error_response)
@@ -1331,7 +1477,7 @@ async fn handle_career_followup(
     AxumPath(snapshot_id): AxumPath<String>,
     Json(body): Json<InterviewFollowupWire>,
 ) -> Result<Json<CommitmentRecord>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.record_interview_followup(
         &snapshot_id,
         body.title.as_deref(),
@@ -1347,7 +1493,7 @@ async fn handle_submit_goal(
     State(state): State<ApiServerState>,
     Json(body): Json<SubmitGoalWire>,
 ) -> Result<Json<GoalSummary>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.submit_goal_request(&body.request, body.now_ms)
         .map(Json)
         .map_err(map_error_response)
@@ -1357,7 +1503,7 @@ async fn handle_query_goal(
     State(state): State<ApiServerState>,
     AxumPath(goal_id): AxumPath<String>,
 ) -> Result<Json<GoalSummary>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let ctl = state.controller.lock().expect("controller mutex");
+    let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.query_goal(&goal_id)
         .map(Json)
         .map_err(map_error_response)
@@ -1367,7 +1513,7 @@ async fn handle_set_pause(
     State(state): State<ApiServerState>,
     Json(body): Json<SetPauseWire>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.set_global_pause(body.paused, body.reason.as_deref(), body.now_ms)
         .map(|()| Json(serde_json::json!({ "paused": body.paused })))
         .map_err(map_error_response)
@@ -1377,8 +1523,10 @@ async fn handle_claim_lease(
     State(state): State<ApiServerState>,
     Json(body): Json<ClaimLeaseWire>,
 ) -> Result<Json<Option<LeasedTask>>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
-    ctl.claim_next_task(&body.worker_id, body.lease_duration_ms, body.now_ms)
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    // H-03 / SEC-P2-11: the lease deadline is computed from controller time;
+    // the worker-supplied clock is ignored.
+    ctl.claim_next_task(&body.worker_id, body.lease_duration_ms, clock_or_system_ms(None))
         .map(Json)
         .map_err(map_error_response)
 }
@@ -1387,14 +1535,16 @@ async fn handle_heartbeat(
     State(state): State<ApiServerState>,
     Json(body): Json<HeartbeatWire>,
 ) -> Result<Json<i64>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.heartbeat(
         &body.task_id,
         &body.attempt_id,
         body.lease_generation,
         &body.checkpoint,
         body.extend_ms,
-        body.now_ms,
+        // H-03 / SEC-P2-11: lease extension is computed from controller time;
+        // the worker-supplied clock is ignored.
+        clock_or_system_ms(None),
     )
     .map(Json)
     .map_err(map_error_response)
@@ -1404,8 +1554,10 @@ async fn handle_authorize(
     State(state): State<ApiServerState>,
     Json(body): Json<AuthorizeWire>,
 ) -> Result<Json<IssuedApproval>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
-    ctl.authorize_action(&body.proposal, body.now_ms)
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    // H-03 / SEC-P2-11: approval issuance/expiry use controller time; the
+    // worker-supplied clock is ignored.
+    ctl.authorize_action(&body.proposal, clock_or_system_ms(None))
         .map(Json)
         .map_err(map_error_response)
 }
@@ -1414,13 +1566,15 @@ async fn handle_revalidate(
     State(state): State<ApiServerState>,
     Json(body): Json<RevalidateWire>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.revalidate_before_dispatch(
         &body.task_id,
         body.lease_generation,
         &body.approval_id,
         &body.expected_action_digest,
-        body.now_ms,
+        // H-03 / SEC-P2-11: lease and approval expiry are judged by controller
+        // time; the worker-supplied clock is ignored.
+        clock_or_system_ms(None),
     )
     .map(|()| Json(serde_json::json!({ "revalidated": true })))
     .map_err(map_error_response)
@@ -1430,12 +1584,14 @@ async fn handle_complete(
     State(state): State<ApiServerState>,
     Json(body): Json<CompleteWire>,
 ) -> Result<Json<GoalSummary>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
     ctl.complete_verified(
         &body.task_id,
         body.lease_generation,
         &body.evidence,
-        body.now_ms,
+        // H-03 / SEC-P2-11: the lease-expiry check uses controller time; the
+        // worker-supplied clock is ignored.
+        clock_or_system_ms(None),
     )
     .map(Json)
     .map_err(map_error_response)
@@ -1452,7 +1608,7 @@ struct AcquisitionWire {
 async fn handle_acquisition(
     State(state): State<ApiServerState>, Json(body): Json<AcquisitionWire>,
 ) -> Result<Json<GoalSummary>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    state.controller.lock().expect("controller mutex")
+    lock_controller(&state.controller).map_err(map_error_response)?
         .defer_table_skill(&body.task_id, &body.attempt_id, body.generation, clock_or_system_ms(None))
         .map(Json).map_err(map_error_response)
 }
@@ -1461,12 +1617,14 @@ async fn handle_fail(
     State(state): State<ApiServerState>,
     Json(body): Json<FailWire>,
 ) -> Result<Json<GoalSummary>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    // H-03 / SEC-P2-11: the lease-expiry check uses controller time; the
+    // worker-supplied clock is ignored.
     ctl.report_malformed_inference(
         &body.task_id,
         body.lease_generation,
         &body.reason,
-        body.now_ms,
+        clock_or_system_ms(None),
     )
     .map(Json)
     .map_err(map_error_response)
@@ -1476,13 +1634,15 @@ async fn handle_ambiguous(
     State(state): State<ApiServerState>,
     Json(body): Json<AmbiguousWire>,
 ) -> Result<Json<GoalSummary>, (StatusCode, Json<ApiErrorEnvelope>)> {
-    let mut ctl = state.controller.lock().expect("controller mutex");
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    // H-03 / SEC-P2-11: the lease-expiry check uses controller time; the
+    // worker-supplied clock is ignored.
     ctl.report_ambiguous_effect(
         &body.task_id,
         body.lease_generation,
         &body.effect_key,
         &body.reason,
-        body.now_ms,
+        clock_or_system_ms(None),
     )
     .map(Json)
     .map_err(map_error_response)
@@ -1929,5 +2089,75 @@ impl ControllerEndpoint for RemoteControllerClient {
                 now_ms,
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Poison `mutex` by panicking in a thread while holding its guard.
+    fn poison_mutex<T: Send + 'static>(mutex: &Arc<Mutex<T>>) {
+        let mutex = Arc::clone(mutex);
+        let holder = std::thread::spawn(move || {
+            let _guard = mutex.lock().unwrap();
+            panic!("H-04 test: intentional poison");
+        });
+        assert!(holder.join().is_err(), "poisoning thread should panic");
+    }
+
+    /// Poison `lock` by panicking in a thread while holding its write guard.
+    fn poison_rwlock<T: Send + Sync + 'static>(lock: &Arc<std::sync::RwLock<T>>) {
+        let lock = Arc::clone(lock);
+        let holder = std::thread::spawn(move || {
+            let _guard = lock.write().unwrap();
+            panic!("H-04 test: intentional poison");
+        });
+        assert!(holder.join().is_err(), "poisoning thread should panic");
+    }
+
+    #[test]
+    fn poisoned_lock_mapping_fails_closed_without_panicking() {
+        // `lock_controller` delegates to `map_mutex_lock`: poison a plain
+        // mutex the same way and assert the mapping returns a 500-class
+        // Storage error (never a panic, never recovered state) on every
+        // attempt, including a repeat call after the first failure.
+        let mutex = Arc::new(Mutex::new(0u32));
+        assert!(map_mutex_lock(mutex.lock(), "controller mutex").is_ok());
+        poison_mutex(&mutex);
+        for _ in 0..2 {
+            let err = map_mutex_lock(mutex.lock(), "controller mutex").unwrap_err();
+            assert!(matches!(err, ContractError::Storage(_)), "{err}");
+            assert!(err.to_string().contains("poisoned"), "{err}");
+        }
+    }
+
+    #[test]
+    fn poisoned_session_store_fails_closed() {
+        let sessions = Arc::new(Mutex::new(OwnerSessionStore::default()));
+        assert!(lock_sessions(&sessions).is_ok());
+        poison_mutex(&sessions);
+        let err = lock_sessions(&sessions).unwrap_err();
+        assert!(matches!(err, ContractError::Storage(_)), "{err}");
+        assert!(err.to_string().contains("session mutex"), "{err}");
+        // A second attempt still fails closed instead of panicking.
+        assert!(lock_sessions(&sessions).is_err());
+    }
+
+    #[test]
+    fn poisoned_token_rwlock_fails_closed() {
+        let token = Arc::new(std::sync::RwLock::new(
+            b"test-bearer-token-0123456789".to_vec(),
+        ));
+        assert!(read_expected_token(&token).is_ok());
+        assert!(write_expected_token(&token).is_ok());
+        poison_rwlock(&token);
+        for err in [
+            read_expected_token(&token).unwrap_err(),
+            write_expected_token(&token).unwrap_err(),
+        ] {
+            assert!(matches!(err, ContractError::Storage(_)), "{err}");
+            assert!(err.to_string().contains("token rwlock"), "{err}");
+        }
     }
 }
