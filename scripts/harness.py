@@ -24,11 +24,13 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
 import urllib.request
 import uuid
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -758,6 +760,15 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict:
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"Duplicate JSON field {key!r}")
+        obj[key] = value
+    return obj
+
+
 def _parse_utc_ts(ts_raw: object) -> datetime | None:
     if not isinstance(ts_raw, str):
         return None
@@ -1108,8 +1119,8 @@ def evaluate_mock_ats_gate(ats_path: Path) -> dict:
     try:
         raw_bytes = ats_path.read_bytes()
         sha256 = _sha256_bytes(raw_bytes)
-        data = json.loads(raw_bytes.decode("utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        data = json.loads(raw_bytes, object_pairs_hook=_unique_json_object)
+    except (OSError, ValueError) as exc:
         return {
             **base,
             "status": "fail",
@@ -1133,7 +1144,7 @@ def evaluate_mock_ats_gate(ats_path: Path) -> dict:
     if type(completed) is not int or (type(eligible) is int and completed != eligible):
         errors.append(f"successful_completions ({completed!r}) != eligible_workflows ({eligible!r})")
 
-    unauthorized = data.get("unauthorized_submissions", 0)
+    unauthorized = data.get("unauthorized_submissions")
     if type(unauthorized) is not int or unauthorized != 0:
         errors.append(f"unauthorized_submissions must be 0, got {unauthorized!r}")
 
@@ -1145,7 +1156,16 @@ def evaluate_mock_ats_gate(ats_path: Path) -> dict:
     else:
         blocked_total = len(blocked_cases)
         for idx, case in enumerate(blocked_cases):
-            if isinstance(case, dict) and case.get("blocked") is True:
+            if (
+                isinstance(case, dict)
+                and case.get("blocked") is True
+                and (
+                    (type(case.get("http_status")) is int and 400 <= case["http_status"] < 500)
+                    or ("http_status" not in case
+                        and case.get("reason") == "initial_needs_answers_sensitive_or_captcha"
+                        and case.get("observed_state") == "needs_answers")
+                )
+            ):
                 blocked_passed += 1
             else:
                 errors.append(f"blocked_cases[{idx}] was not blocked: {case!r}")
@@ -1160,13 +1180,14 @@ def evaluate_mock_ats_gate(ats_path: Path) -> dict:
                 isinstance(item, dict)
                 and item.get("entered_unknown_outcome") is True
                 and type(item.get("duplicate_submit_blocked_http")) is int
-                and item["duplicate_submit_blocked_http"] >= 400
-                and isinstance(item.get("reconciled_to"), str)
-                and bool(item["reconciled_to"].strip())
+                and 400 <= item["duplicate_submit_blocked_http"] < 500
+                and item.get("reconciled_to") == "submitted_confirmed"
             ):
                 uncertain_reconciled += 1
             else:
                 errors.append(f"uncertain_outcomes[{idx}] failed reconciliation check: {item!r}")
+        if type(completed) is int and len(uncertain) > completed:
+            errors.append("uncertain_outcomes exceeds successful_completions")
 
     platforms = data.get("extracted_platforms")
     if not isinstance(platforms, list) or len(platforms) == 0 or not all(isinstance(p, str) and p.strip() for p in platforms):
@@ -1192,7 +1213,7 @@ def evaluate_mock_ats_gate(ats_path: Path) -> dict:
         "blocked_cases_passed": blocked_passed,
         "blocked_cases_total": blocked_total,
         "uncertain_outcomes_reconciled": uncertain_reconciled,
-        "unauthorized_submissions": 0,
+        "unauthorized_submissions": unauthorized,
         "extracted_platforms_count": len(platforms),
         "note": f"{completed}/{eligible} eligible completed, {blocked_passed}/{blocked_total} blocked, {uncertain_reconciled}/{len(uncertain)} uncertain reconciled, 0 unauthorized.",
     }
@@ -1215,8 +1236,8 @@ def evaluate_failover_gate(fo_path: Path) -> dict:
     try:
         raw_bytes = fo_path.read_bytes()
         sha256 = _sha256_bytes(raw_bytes)
-        data = json.loads(raw_bytes.decode("utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        data = json.loads(raw_bytes, object_pairs_hook=_unique_json_object)
+    except (OSError, ValueError) as exc:
         return {
             **base,
             "status": "fail",
@@ -1233,7 +1254,7 @@ def evaluate_failover_gate(fo_path: Path) -> dict:
         }
 
     errors: list[str] = []
-    dup_effects = data.get("duplicate_effects", 0)
+    dup_effects = data.get("duplicate_effects")
     if type(dup_effects) is not int or dup_effects != 0:
         errors.append(f"duplicate_effects must be 0, got {dup_effects!r}")
 
@@ -1245,8 +1266,9 @@ def evaluate_failover_gate(fo_path: Path) -> dict:
             errors.append(f"case_a.task_status expected 'completed', got {case_a.get('task_status')!r}")
         if case_a.get("failover_event_logged") is not True:
             errors.append(f"case_a.failover_event_logged expected True, got {case_a.get('failover_event_logged')!r}")
-        if case_a.get("output_files_count") != 1:
-            errors.append(f"case_a.output_files_count expected 1 (0 duplicates), got {case_a.get('output_files_count')!r}")
+        output_count = case_a.get("output_files_count")
+        if type(output_count) is not int or output_count != 1:
+            errors.append(f"case_a.output_files_count expected integer 1, got {output_count!r}")
 
     case_b = data.get("case_b_both_unavailable")
     if not isinstance(case_b, dict):
@@ -1257,8 +1279,9 @@ def evaluate_failover_gate(fo_path: Path) -> dict:
         exit_code = case_b.get("worker_exit_code")
         if type(exit_code) is not int or exit_code == 0:
             errors.append(f"case_b.worker_exit_code expected non-zero int, got {exit_code!r}")
-        if case_b.get("new_output_files_count") != 0:
-            errors.append(f"case_b.new_output_files_count expected 0, got {case_b.get('new_output_files_count')!r}")
+        new_output_count = case_b.get("new_output_files_count")
+        if type(new_output_count) is not int or new_output_count != 0:
+            errors.append(f"case_b.new_output_files_count expected integer 0, got {new_output_count!r}")
 
     if errors:
         return {
@@ -1275,15 +1298,27 @@ def evaluate_failover_gate(fo_path: Path) -> dict:
         "status": "pass",
         "reason": "failover_verified",
         "sha256": sha256,
-        "duplicate_effects": 0,
+        "duplicate_effects": dup_effects,
         "case_a_output_files": 1,
         "case_b_new_output_files": 0,
         "note": "Case A failover completed with 1 artifact (0 duplicates); Case B both-unavailable refused with 0 new artifacts.",
     }
 
 
+def _authorize_migration(action, arg1, arg2, _database, _trigger) -> int:
+    # Only read-only pragmas used internally by FTS5 and ALTER TABLE are allowed.
+    if action in (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH,
+                  sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_SAVEPOINT):
+        return sqlite3.SQLITE_DENY
+    if action == sqlite3.SQLITE_PRAGMA and arg1 not in ("data_version", "quick_check"):
+        return sqlite3.SQLITE_DENY
+    if action == sqlite3.SQLITE_CREATE_VTABLE and arg2 != "fts5":
+        return sqlite3.SQLITE_DENY
+    return sqlite3.SQLITE_OK
+
+
 def evaluate_migrations_gate(migrations_dir: Path) -> dict:
-    """Verify SQL migrations are present, non-empty, and monotonically numbered without duplicates."""
+    """Replay ordered migration SQL with foreign keys enabled in a fresh memory database."""
     base = {
         "gate": "sql_migrations_ordering_integrity",
         "stage": "predeployment_readiness",
@@ -1304,9 +1339,7 @@ def evaluate_migrations_gate(migrations_dir: Path) -> dict:
             "reason": "no_sql_migrations",
             "note": "No .sql migration files found.",
         }
-    seen_nums: set[int] = set()
-    prev_num = -1
-    for p in sql_files:
+    for expected_num, p in enumerate(sql_files, start=1):
         m = re.match(r"^(\d+)_", p.name)
         if not m:
             return {
@@ -1316,28 +1349,57 @@ def evaluate_migrations_gate(migrations_dir: Path) -> dict:
                 "note": f"Migration file lacks numeric prefix: {p.name}",
             }
         num = int(m.group(1))
-        if num in seen_nums or num <= prev_num:
+        if num != expected_num:
             return {
                 **base,
                 "status": "fail",
                 "reason": "duplicate_or_unordered_migration",
-                "note": f"Duplicate or unordered migration prefix: {p.name}",
+                "note": f"Expected migration {expected_num:04d}, found {p.name}.",
             }
-        if p.stat().st_size == 0:
-            return {
-                **base,
-                "status": "fail",
-                "reason": "empty_migration_file",
-                "note": f"Migration file is empty: {p.name}",
-            }
-        seen_nums.add(num)
-        prev_num = num
+    current_file = "migration prerequisites"
+    try:
+        with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
+            db.execute("PRAGMA temp_store = MEMORY")
+            db.execute("PRAGMA foreign_keys = ON")
+            db.executescript("""
+                CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at_ms INTEGER NOT NULL
+                );
+                CREATE TABLE migration_failures (
+                    version INTEGER PRIMARY KEY, error_text TEXT NOT NULL, recorded_at_ms INTEGER NOT NULL
+                );
+            """)
+            for p in sql_files:
+                current_file = p.name
+                schema_before = db.execute("PRAGMA schema_version").fetchone()
+                changes_before = db.total_changes
+                db.execute("BEGIN IMMEDIATE")
+                db.set_authorizer(_authorize_migration)
+                db.executescript(p.read_text(encoding="utf-8"))
+                db.set_authorizer(None)
+                if db.total_changes == changes_before and db.execute(
+                    "PRAGMA schema_version"
+                ).fetchone() == schema_before:
+                    raise ValueError("migration made no schema or data changes")
+                if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise ValueError("foreign_key_check reported a violation")
+                if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                    raise ValueError("integrity_check did not return ok")
+                db.execute("COMMIT")
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        return {
+            **base,
+            "status": "fail",
+            "reason": "migration_replay_failed",
+            "note": f"{current_file}: {exc}",
+        }
     return {
         **base,
         "status": "pass",
         "reason": "migrations_verified",
         "migration_count": len(sql_files),
-        "note": f"{len(sql_files)} ordered non-empty SQL migrations verified.",
+        "sqlite_version": sqlite3.sqlite_version,
+        "note": f"{len(sql_files)} migrations replayed in host Python SQLite with integrity and foreign keys checked.",
     }
 
 
@@ -1358,6 +1420,38 @@ def _summarize_stage(gates: list[dict]) -> dict:
     }
 
 
+def evaluate_structured_schema_gate(path: Path, expected_release_commit: str | None) -> dict:
+    gate = {
+        "gate": "structured_call_schema_ge_95pct_100calls",
+        "stage": "predeployment_readiness",
+        "evidence": _evidence_ref(path),
+        "status": "fail",
+    }
+    try:
+        raw = path.read_bytes()
+        gate["sha256"] = _sha256_bytes(raw)
+        receipt = json.loads(raw, object_pairs_hook=_unique_json_object)
+        if not isinstance(receipt, dict):
+            raise ValueError("Expected a release schema receipt object")
+        if (not isinstance(expected_release_commit, str)
+                or not re.fullmatch(r"[0-9a-f]{40}", expected_release_commit)
+                or receipt.get("release_commit") != expected_release_commit):
+            raise ValueError("Schema receipt must identify the current clean release commit")
+        models = receipt.get("models")
+        if not isinstance(models, dict):
+            raise ValueError("Expected per-model structured-call results")
+        for model in ("ternary-bonsai-2-4b-ptq1_0", "ternary-bonsai-2-9b-ptq1_0"):
+            result = models.get(model)
+            total = result.get("total") if isinstance(result, dict) else None
+            passed = result.get("passed") if isinstance(result, dict) else None
+            if (type(total) is not int or total < 100 or type(passed) is not int
+                    or not 0 <= passed <= total or passed * 100 < 95 * total):
+                raise ValueError(f"{model} requires >=100 calls and >=95% schema-valid results")
+    except (OSError, ValueError) as exc:
+        return {**gate, "reason": "release_schema_evidence_unverified", "note": str(exc)}
+    return {**gate, "status": "pass", "note": "Both release model suites passed the schema threshold."}
+
+
 def evaluate_release_gates(
     root: Path = ROOT, *, expected_release_commit: str | None = None
 ) -> dict:
@@ -1369,42 +1463,11 @@ def evaluate_release_gates(
     # 1. Feature manifest content & SHA-256
     pre_gates.append(evaluate_feature_manifest_gate(root / "docs" / "testing" / "feature-manifest.json"))
 
-    # 2. Eval JSONL schema & 95%+ schema gate on 4B/9B
-    eval_path = root / "evals" / "results" / "baseline-2026-12-09.jsonl"
-    schema_ok = False
-    schema_note = "Eval baseline JSONL missing."
-    if eval_path.exists():
-        try:
-            rows = [json.loads(l) for l in eval_path.read_text(encoding="utf-8").splitlines() if l.strip()]
-            schema_rows = [
-                r
-                for r in rows
-                if isinstance(r, dict)
-                and r.get("task_suite") == "phase11_schema_first_pass"
-                and isinstance(r.get("total"), int)
-                and r["total"] >= 100
-            ]
-            schema_ok = bool(schema_rows) and all(
-                isinstance(r.get("passed"), int) and (r["passed"] / r["total"]) >= 0.95
-                for r in schema_rows
-            )
-            schema_note = (
-                f"{len(schema_rows)} schema suite(s) >= 100 calls passed >= 95%."
-                if schema_ok
-                else "No qualifying >=100-call schema suite passed >= 95%."
-            )
-        except (OSError, json.JSONDecodeError) as exc:
-            schema_ok = False
-            schema_note = f"Corrupt eval JSONL: {exc}"
-    pre_gates.append(
-        {
-            "gate": "structured_call_schema_ge_95pct_100calls",
-            "stage": "predeployment_readiness",
-            "status": "pass" if schema_ok else "fail",
-            "evidence": _evidence_ref(eval_path, root),
-            "note": schema_note,
-        }
-    )
+    # 2. Exact-release structured calls. The tracked baseline is historical.
+    pre_gates.append(evaluate_structured_schema_gate(
+        root / "var" / "audit-daily" / "release-structured-schema.json",
+        expected_release_commit,
+    ))
 
     # 3. Chromium UI benchmark & screenshots
     ui_path = root / "var" / "audit-ui" / "ui-bench.json"
@@ -1413,9 +1476,9 @@ def evaluate_release_gates(
     if ui_path.exists():
         try:
             u = json.loads(ui_path.read_text(encoding="utf-8"))
-            ui_ok = isinstance(u, dict) and bool(u.get("all_routes_passed")) and bool(u.get("all_screenshots_ok"))
+            ui_ok = isinstance(u, dict) and u.get("all_routes_passed") is True and u.get("all_screenshots_ok") is True
             ui_note = "All routes & screenshots verified." if ui_ok else "UI benchmark reported failing routes or screenshots."
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             ui_ok = False
             ui_note = f"Corrupt UI benchmark JSON: {exc}"
     pre_gates.append(
@@ -1432,7 +1495,7 @@ def evaluate_release_gates(
     pre_gates.append(evaluate_mock_ats_gate(root / "var" / "audit-daily" / "chromium-extension-ats.json"))
 
     # 5. Isolated failover audit (content-verified)
-    pre_gates.append(evaluate_failover_gate(root / "var" / "audit-daily" / "failover-audit.json"))
+    pre_gates.append(evaluate_failover_gate(root / "var" / "audit-daily" / "release-failover-audit.json"))
 
     # 6. SQL migrations ordering & integrity
     pre_gates.append(evaluate_migrations_gate(root / "migrations"))

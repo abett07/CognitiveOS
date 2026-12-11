@@ -50,3 +50,7 @@ Reusable, confirmed repository lessons across **Antigravity** and **Codex**. Upd
 - Direct Chromium Snap launch can fail at `snap-confine` in the command runner even when the ordinary desktop user can run Chromium. Reproduce with the exact binary and a throwaway profile. The same headless browser passed from a temporary user-manager unit, with its sandbox active and its DevTools socket on loopback. Keep this distinction in browser test receipts.
 
 - A table skill report used to mark an eligible missing capability as malformed inference. The regression test now exercises the worker's normal dispatch and store reopen. Persist the ASDA gap and outbox intent in the same transaction as the parent suspension and generation fence. A returned worker error alone cannot resume the parent or distinguish a retransmission from a new acquisition.
+
+- Clean worktrees omit the raw December 9 benchmark inputs under ignored `var/`. Replay them with `python3 evals/run_eval.py --verify --evidence-root <historical-var-directory>` or set `COGOS_EVAL_EVIDENCE_ROOT` for the harness. All four pinned originals are required. The verifier compares both tracked tables without writing them.
+
+- The release verifier requires current receipts with explicit typed safety counters. Historical benchmark replay uses the preserved December 9 inputs. Keep new failover evidence at `var/audit-daily/release-failover-audit.json` and use the synthetic release-oracle suite to check that missing counters and stale schema receipts block readiness.

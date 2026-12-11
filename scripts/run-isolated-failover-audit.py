@@ -230,7 +230,7 @@ def main():
                 )
             )
             artifacts_after_case_b = [str(p) for p in wrk_sbx.rglob("*") if p.is_file()]
-            assert len(artifacts_after_case_b) == 1, artifacts_after_case_b
+            assert set(artifacts_after_case_b) == set(artifacts_after_case_a), artifacts_after_case_b
             assert st2["task_status"] == "failed", st2
             assert wrk2.stderr.count('"event":"inference_failover"') == 1, wrk2.stderr
 
@@ -251,6 +251,10 @@ def main():
                 batch.append({"fixture_id":case["id"],"category":completed["category"],"expected":case["expected_category"],
                     "latency_ms":ms,"fallback_rss_mib":round(rss_kib(int(fb_pid))/1024,1)})
             report = {
+                "duplicate_effects": (
+                    len(artifacts_after_case_a) - 1
+                    + len(set(artifacts_after_case_b) - set(artifacts_after_case_a))
+                ),
                 "primary_route_state_at_submit":"healthy; dropped after queued response",
                 "sequential_golden_notes":batch,
                 "case_a_failover_to_4b_cpu": {
@@ -273,7 +277,7 @@ def main():
                     "new_output_files_count": len(set(artifacts_after_case_b) - set(artifacts_after_case_a)),
                 },
             }
-            out_path = ROOT / "var/audit-daily/failover-audit.json"
+            out_path = ROOT / "var/audit-daily/release-failover-audit.json"
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_text(json.dumps(report, indent=2) + "\n")
             print(json.dumps(report, indent=2))

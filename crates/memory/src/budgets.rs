@@ -2,7 +2,7 @@
 
 use cognitive_cognition::{GoalBudget, GoalBudgetUsage};
 use cognitive_contracts::{ContractError, TaskStatus};
-use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::DurableStore;
 
@@ -155,25 +155,68 @@ impl DurableStore {
         wall_ms_delta: u64,
         now_ms: i64,
     ) -> Result<Option<GoalBudgetUsage>, ContractError> {
+        self.apply_goal_budget_consumption(
+            task_id, lease_generation, steps_delta, prompt_tokens_delta, completion_tokens_delta,
+            wall_ms_delta, now_ms, false,
+        )
+    }
+
+    /// Debits a dispatched inference allowance only if the live goal can cover it.
+    pub fn reserve_goal_inference_budget(
+        &mut self,
+        lease: &cognitive_contracts::LeasedTask,
+        prompt_tokens: u32,
+        completion_tokens: u32,
+        wall_ms: u64,
+        now_ms: i64,
+    ) -> Result<(), ContractError> {
+        self.apply_goal_budget_consumption(
+            &lease.task_id, lease.lease_generation, 1, prompt_tokens, completion_tokens,
+            wall_ms, now_ms, true,
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_goal_budget_consumption(
+        &mut self,
+        task_id: &str,
+        lease_generation: i64,
+        steps_delta: u32,
+        prompt_tokens_delta: u32,
+        completion_tokens_delta: u32,
+        wall_ms_delta: u64,
+        now_ms: i64,
+        reservation: bool,
+    ) -> Result<Option<GoalBudgetUsage>, ContractError> {
         self.ensure_storage_writable()?;
-        let (goal_id, current_gen, current_status): (String, i64, String) = self
-            .conn
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        if reservation {
+            if let Some(reason) = self.global_pause_reason()? {
+                return Err(ContractError::GlobalPauseActive { reason });
+            }
+        }
+        let (goal_id, current_gen, current_status, deadline): (String, i64, String, Option<i64>) = tx
             .query_row(
-                "SELECT goal_id, lease_generation, status FROM tasks WHERE task_id = ?1",
+                "SELECT goal_id, lease_generation, status, lease_deadline_ms
+                 FROM tasks WHERE task_id = ?1",
                 [task_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
             .map_err(storage)?
             .ok_or_else(|| ContractError::NotFound(format!("task {task_id}")))?;
 
-        if current_gen != lease_generation {
-            return Err(ContractError::StaleLeaseGeneration {
-                got: lease_generation,
-            });
-        }
+        Self::verify_lease_generation(current_gen, lease_generation)?;
+        Self::verify_lease_status_and_deadline(task_id, &current_status, deadline, now_ms)?;
 
         let Some(existing) = self.goal_budget_usage(&goal_id)? else {
+            if reservation {
+                return Err(ContractError::PolicyDenied {
+                    reason: "Strata requires an explicitly budgeted goal".into(),
+                });
+            }
             return Ok(None);
         };
 
@@ -191,12 +234,13 @@ impl DurableStore {
             .exhausted_reason
             .clone()
             .or_else(|| updated.evaluate_exhaustion());
+        if reservation {
+            if let Some(reason) = exhausted {
+                return Err(ContractError::PolicyDenied { reason });
+            }
+        }
         updated.exhausted_reason = exhausted.clone();
 
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(storage)?;
         tx.execute(
             "UPDATE goal_budgets
              SET steps_used = ?1,

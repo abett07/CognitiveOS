@@ -201,6 +201,8 @@ def validate_matrix(matrix_data: dict[str, Any], repo_root: Path) -> list[str]:
     rows = matrix_data.get("rows")
     if not isinstance(rows, list):
         return errors + ["missing_rows: top-level 'rows' must be a list"]
+    if len(rows) != 197:
+        errors.append(f"matrix_row_count_mismatch: expected 197 rows, found {len(rows)}")
 
     seen_ids: set[str] = set()
     rows_by_id: dict[str, dict[str, Any]] = {}
@@ -360,6 +362,10 @@ def validate_matrix(matrix_data: dict[str, Any], repo_root: Path) -> list[str]:
             errors.append(
                 f"missing_{group_name.lower()}_ids: missing {len(missing_ext)} {group_name} IDs: {missing_ext}"
             )
+
+    unexpected_ids = sorted(seen_ids - (set(canonical_s21) | set(EXPECTED_EXTENDED_IDS)))
+    if unexpected_ids:
+        errors.append(f"unexpected_requirement_ids: {unexpected_ids}")
 
     # Denominator consistency check
     computed = compute_denominators(rows, set(canonical_s21.keys()))

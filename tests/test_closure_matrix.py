@@ -83,6 +83,36 @@ class TestClosureMatrix(unittest.TestCase):
             f"Expected duplicate_id: MEM-01 error, got: {errors}",
         )
 
+    def test_extra_id_rejected_even_with_correct_totals(self) -> None:
+        for extra in ("LOCAL-73", "CLOSE-73"):
+            with self.subTest(extra=extra):
+                data = copy.deepcopy(self.data)
+                original = next(row for row in data["rows"] if row["id"] == "CLOSE-09")
+                data["rows"].append(dict(original, id=extra))
+                increments = {
+                    "total_rows": 1,
+                    f"{original['applicability']}_rows": 1,
+                    f"{original['verdict'].lower()}_rows": 1,
+                    **{f"{field}_rows": int(original[field]) for field in (
+                        "runtime_integrated", "production_enabled", "live_external_verified"
+                    )},
+                }
+                for name in ("denominators", "extended_denominators"):
+                    for key, increment in increments.items():
+                        data[name][key] += increment
+                data["denominators"]["extended_rows"] += 1
+                self.assertEqual(validate_matrix(data, ROOT), [
+                    "matrix_row_count_mismatch: expected 197 rows, found 198",
+                    f"unexpected_requirement_ids: {[extra]}",
+                ])
+
+    def test_balanced_extended_id_replacement_is_rejected(self) -> None:
+        data = copy.deepcopy(self.data)
+        next(row for row in data["rows"] if row["id"] == "CLOSE-09")["id"] = "CLOSE-22"
+        errors = validate_matrix(data, ROOT)
+        self.assertTrue(any(e.startswith("missing_close_ids:") and "CLOSE-09" in e for e in errors))
+        self.assertIn("unexpected_requirement_ids: ['CLOSE-22']", errors)
+
     def test_adversarial_4_pass_with_nonexistent_evidence_path_rejected(self) -> None:
         mutated = copy.deepcopy(self.data)
         for row in mutated["rows"]:

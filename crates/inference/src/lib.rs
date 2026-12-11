@@ -7,6 +7,9 @@ use std::time::{Duration, Instant};
 use cognitive_contracts::{ContractError, NoteCategory, NoteClassificationOutput};
 use serde::{Deserialize, Serialize};
 
+mod strata;
+pub use strata::{STRATA_COMPLETION_TOKENS, STRATA_CONTEXT_TOKENS, STRATA_MAX_NOTE_BYTES};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelLockFile {
     pub schema_version: u32,
@@ -173,6 +176,7 @@ pub struct LocalHttpLlamaBackend {
     max_tokens: u32,
     system_prompt_override: Option<String>,
     client: reqwest::blocking::Client,
+    strata: Option<strata::Profile>,
 }
 
 impl LocalHttpLlamaBackend {
@@ -202,6 +206,7 @@ impl LocalHttpLlamaBackend {
             max_tokens,
             system_prompt_override: None,
             client,
+            strata: None,
         })
     }
 
@@ -223,6 +228,9 @@ impl LocalHttpLlamaBackend {
         &self,
         history: &[(String, String)],
     ) -> Result<(String, TokenUsage), ContractError> {
+        if self.strata.is_some() {
+            return Err(strata::denied("Strata supports only metered note classification"));
+        }
         if history.is_empty() {
             return Err(ContractError::InvalidState(
                 "chat completion requires at least one message".into(),
@@ -322,6 +330,9 @@ impl InferenceBackend for LocalHttpLlamaBackend {
     }
 
     fn health_check(&self) -> Result<(), ContractError> {
+        if let Some(profile) = &self.strata {
+            return self.check_strata_ready(profile, Instant::now() + profile.timeout);
+        }
         let base = self
             .endpoint
             .split("/v1/")
@@ -366,50 +377,10 @@ impl InferenceBackend for LocalHttpLlamaBackend {
         note_text: &str,
         repair_hint: Option<&str>,
     ) -> Result<(String, TokenUsage), ContractError> {
-        let mut system_prompt = self.system_prompt_override.clone().unwrap_or_else(|| {
-            String::from(
-                "Classify the user note into exactly one JSON object matching \
-                 {\"category\":\"project\"|\"reminder\"|\"other\"} with no extra keys.",
-            )
-        });
-        if let Some(hint) = repair_hint {
-            system_prompt.push_str(" Previous output failed validation (");
-            system_prompt.push_str(hint);
-            system_prompt.push_str("). Output ONLY valid JSON with key 'category'.");
+        if self.strata.is_some() {
+            return Err(strata::denied("Strata requires a local budget reservation before generation"));
         }
-
-        // Reasoning-capable models (e.g. Bonsai 2 / Qwen-family templates) otherwise spend the
-        // completion budget in `reasoning_content` and return empty `content` (observed T-007).
-        // Disable template thinking and grammar-constrain output to the closed schema.
-        let payload = serde_json::json!({
-            "model": self.model_id,
-            "temperature": 0.0,
-            "max_tokens": self.max_tokens,
-            "chat_template_kwargs": { "enable_thinking": false },
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "note_classification",
-                    "strict": true,
-                    "schema": {
-                        "type": "object",
-                        "properties": {
-                            "category": {
-                                "type": "string",
-                                "enum": ["project", "reminder", "other"]
-                            }
-                        },
-                        "required": ["category"],
-                        "additionalProperties": false
-                    }
-                }
-            },
-            "messages": [
-                { "role": "system", "content": system_prompt },
-                { "role": "user", "content": note_text }
-            ]
-        });
-
+        let payload = self.note_payload(note_text, repair_hint);
         let resp: serde_json::Value = self
             .client
             .post(&self.endpoint)
@@ -442,15 +413,56 @@ impl InferenceBackend for LocalHttpLlamaBackend {
             .map(|n| n.min(u32::MAX as u64) as u32)
             .unwrap_or_else(|| ((content.len() / 4) as u32).max(1));
 
-        Ok((
-            content,
-            TokenUsage {
-                prompt_tokens,
-                completion_tokens,
-            },
-        ))
+        Ok((content, TokenUsage { prompt_tokens, completion_tokens }))
     }
+}
 
+impl LocalHttpLlamaBackend {
+    fn note_payload(&self, note_text: &str, repair_hint: Option<&str>) -> serde_json::Value {
+        let mut system_prompt = self.system_prompt_override.clone().unwrap_or_else(|| {
+            String::from(
+                "Classify the user note into exactly one JSON object matching \
+                 {\"category\":\"project\"|\"reminder\"|\"other\"} with no extra keys.",
+            )
+        });
+        if let Some(hint) = repair_hint {
+            system_prompt.push_str(" Previous output failed validation (");
+            system_prompt.push_str(hint);
+            system_prompt.push_str("). Output ONLY valid JSON with key 'category'.");
+        }
+
+        // Reasoning-capable models (e.g. Bonsai 2 / Qwen-family templates) otherwise spend the
+        // completion budget in `reasoning_content` and return empty `content` (observed T-007).
+        // Disable template thinking and grammar-constrain output to the closed schema.
+        serde_json::json!({
+            "model": self.model_id,
+            "temperature": 0.0,
+            "max_tokens": self.max_tokens,
+            "chat_template_kwargs": { "enable_thinking": false },
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "note_classification",
+                    "strict": true,
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "category": {
+                                "type": "string",
+                                "enum": ["project", "reminder", "other"]
+                            }
+                        },
+                        "required": ["category"],
+                        "additionalProperties": false
+                    }
+                }
+            },
+            "messages": [
+                { "role": "system", "content": system_prompt },
+                { "role": "user", "content": note_text }
+            ]
+        })
+    }
 }
 /// Reports `is_test_fake() == true` so production policy rejects it unless explicitly opted in.
 pub struct LabeledFixtureClassifierBackend {

@@ -588,10 +588,10 @@ impl DurableStore {
         Ok((link, goal_id))
     }
 
-    fn ensure_thread_reply_retrieval_table(&self) -> Result<(), ContractError> {
+    fn ensure_thread_reply_retrieval_table(conn: &rusqlite::Connection) -> Result<(), ContractError> {
         // Lazily created so pre-existing databases gain the table without a
         // migration edit to the shared store bootstrap.
-        self.conn
+        conn
             .execute(
                 "CREATE TABLE IF NOT EXISTS thread_reply_retrieval (
                     task_id TEXT NOT NULL,
@@ -615,7 +615,7 @@ impl DurableStore {
         &self,
         task_id: &str,
     ) -> Result<Vec<RetrievedContextItem>, ContractError> {
-        self.ensure_thread_reply_retrieval_table()?;
+        Self::ensure_thread_reply_retrieval_table(&self.conn)?;
         let mut stmt = self
             .conn
             .prepare(
@@ -768,7 +768,6 @@ impl DurableStore {
         let (link, goal_id) = self.thread_source_link(task_id)?;
         let thread_id = link.artifact_ref.clone();
         let scope = link.scope.clone();
-        self.ensure_thread_reply_retrieval_table()?;
         // Candidate ids are minted before the transaction opens (`next_id`
         // needs `&mut self` and cannot run while the tx borrows the conn).
         let candidate_message_id =
@@ -828,18 +827,9 @@ impl DurableStore {
             stored_backend,
         ) = row;
 
-        if stored_generation != lease_generation {
-            return Err(ContractError::StaleLeaseGeneration {
-                got: lease_generation,
-            });
-        }
-        if let Some(deadline) = stored_deadline {
-            if now_ms > deadline {
-                return Err(ContractError::LeaseExpired {
-                    deadline_ms: deadline,
-                    now_ms,
-                });
-            }
+        Self::verify_lease_generation(stored_generation, lease_generation)?;
+        if status != "completed" {
+            Self::verify_lease_status_and_deadline(task_id, &status, stored_deadline, now_ms)?;
         }
 
         // Reuse an already-persisted reply instead of appending a second one.
@@ -893,14 +883,7 @@ impl DurableStore {
                 "conflicting completion for already-completed task '{task_id}'"
             )));
         }
-        if matches!(
-            status.as_str(),
-            "failed" | "blocked" | "cancelled" | "unknown_outcome"
-        ) {
-            return Err(ContractError::InvalidState(format!(
-                "cannot complete task '{task_id}' in terminal status '{status}'"
-            )));
-        }
+        Self::ensure_thread_reply_retrieval_table(&tx)?;
         let prev_status = status;
 
         let (reply_message_id, reply_content) = match (existing, existing_content) {

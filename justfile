@@ -140,7 +140,7 @@ verify-release:
 test:
     cargo test --workspace --offline
 
-# Regenerate and strictly validate Section-9 JSONL + CSV benchmark artifacts
+# Verify historical evidence and compare the Section-9 JSONL and CSV baselines
 eval:
     python3 evals/run_eval.py --verify
 

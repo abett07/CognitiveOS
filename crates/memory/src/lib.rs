@@ -35,8 +35,10 @@ use cognitive_contracts::{
     sha256_hex, ContractError, GoalSummary, IssuedApproval, LeasedTask, ProposedAction,
     SubmitGoalRequest, TaskCancelOutcome, TaskStatus, VerifiedEffectEvidence,
 };
-use cognitive_contracts::ops::{TaskEventSummary, TaskListItem};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use cognitive_contracts::ops::{
+    TaskEventSummary, TaskListItem, NO_LLM_CAPABILITY, SYSTEM2_CAPABILITY,
+};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 const MIGRATION_0001: &str = include_str!("../../../migrations/0001_initial_durable_state.sql");
@@ -437,8 +439,12 @@ impl DurableStore {
     }
 
     pub(crate) fn next_id(&mut self, prefix: &str, now_ms: i64, entropy: &str) -> String {
-        self.seq = self.seq.wrapping_add(1);
-        let raw = format!("{prefix}:{now_ms}:{}:{entropy}", self.seq);
+        Self::next_id_with_seq(&mut self.seq, prefix, now_ms, entropy)
+    }
+
+    fn next_id_with_seq(seq: &mut u64, prefix: &str, now_ms: i64, entropy: &str) -> String {
+        *seq = seq.wrapping_add(1);
+        let raw = format!("{prefix}:{now_ms}:{seq}:{entropy}");
         let digest = sha256_hex(raw.as_bytes());
         format!("{prefix}-{}", &digest[..16])
     }
@@ -608,9 +614,18 @@ impl DurableStore {
     /// Requeues tasks whose active worker lease expired without completion, preserving prior
     /// effect records so the next worker reconciles before re-executing (§8.2).
     pub fn expire_stale_leases(&mut self, now_ms: i64) -> Result<usize, ContractError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(world::storage)?;
+        let count = Self::expire_stale_leases_in(&tx, now_ms)?;
+        tx.commit().map_err(world::storage)?;
+        Ok(count)
+    }
+
+    fn expire_stale_leases_in(tx: &Transaction<'_>, now_ms: i64) -> Result<usize, ContractError> {
         let stale: Vec<(String, String, i64)> = {
-            let mut stmt = self
-                .conn
+            let mut stmt = tx
                 .prepare(
                     "SELECT task_id, status, lease_generation
                      FROM tasks
@@ -631,14 +646,6 @@ impl DurableStore {
             out
         };
 
-        if stale.is_empty() {
-            return Ok(0);
-        }
-
-        let tx = self
-            .conn
-            .transaction()
-            .map_err(|e| ContractError::Storage(e.to_string()))?;
         for (task_id, old_status, gen) in &stale {
             tx.execute(
                 "UPDATE tasks
@@ -663,9 +670,6 @@ impl DurableStore {
             )
             .map_err(|e| ContractError::Storage(e.to_string()))?;
         }
-        tx.commit()
-            .map_err(|e| ContractError::Storage(e.to_string()))?;
-
         Ok(stale.len())
     }
 
@@ -673,19 +677,44 @@ impl DurableStore {
     /// This is the atomic CAS effect at the bottom of the gated admission contract only
     /// (H-01): production callers must claim via `claim_next_task_for_registered_worker`,
     /// which enforces registration, protocol, heartbeat, `model_ready`, and capability
-    /// gates before invoking this method. Direct calls are test-only.
+    /// gates in the claim transaction. Direct calls are test-only.
     pub fn claim_next_task(
         &mut self,
         worker_id: &str,
         lease_duration_ms: i64,
         now_ms: i64,
     ) -> Result<Option<LeasedTask>, ContractError> {
+        self.claim_next_task_inner(worker_id, lease_duration_ms, now_ms, false, None)
+    }
+
+    fn claim_next_task_inner(
+        &mut self,
+        worker_id: &str,
+        lease_duration_ms: i64,
+        now_ms: i64,
+        require_registration: bool,
+        selected_note_goal: Option<&str>,
+    ) -> Result<Option<LeasedTask>, ContractError> {
+        // The gate helpers read through this same connection. Acquire the write lock
+        // before those reads so pause, revocation, registration and routing cannot
+        // change between admission and the lease write on another connection.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(world::storage)?;
         self.ensure_worker_not_revoked(worker_id)?;
-        if self.global_pause_reason()?.is_some() {
+        let capabilities = if require_registration {
+            Some(self.registered_worker_capabilities(worker_id, now_ms)?)
+        } else {
+            None
+        };
+        let paused = self.global_pause_reason()?.is_some();
+        // As before, registered polls reconcile expired leases while dispatch is paused.
+        if require_registration || !paused {
+            Self::expire_stale_leases_in(&tx, now_ms)?;
+        }
+        if paused {
+            tx.commit().map_err(world::storage)?;
             return Ok(None);
         }
-
-        self.expire_stale_leases(now_ms)?;
 
         let candidate: Option<(
             String,
@@ -699,8 +728,7 @@ impl DurableStore {
             i64,
             i64,
             i64,
-        )> = self
-            .conn
+        )> = tx
             .query_row(
                 "SELECT t.task_id, t.goal_id, t.task_kind, t.scope, t.input_ref, t.input_sha256,
                         g.input_payload, t.status, t.lease_generation, t.attempt_count, t.max_attempts
@@ -746,29 +774,52 @@ impl DurableStore {
             max_attempts,
         )) = candidate
         else {
+            tx.commit().map_err(world::storage)?;
             return Ok(None);
         };
 
-        if attempt_count >= max_attempts {
-            self.conn
-                .execute(
-                    "UPDATE tasks
-                     SET status = 'failed', status_reason = 'max_attempts_exhausted', updated_at_ms = ?1
-                     WHERE task_id = ?2",
-                    params![now_ms, task_id],
+        if selected_note_goal.is_some_and(|selected| {
+            selected != goal_id || task_kind != "classify_note" || scope != "notes.local"
+        }) {
+            tx.commit().map_err(world::storage)?;
+            return Ok(None);
+        }
+
+        if let Some(caps) = capabilities {
+            // Look up the requirement on the selected row. The test-only path also
+            // supports schema v1, which predates required_capability.
+            let required: String = tx
+                .query_row(
+                    "SELECT required_capability FROM tasks WHERE task_id = ?1",
+                    [&task_id],
+                    |r| r.get(0),
                 )
-                .map_err(|e| ContractError::Storage(e.to_string()))?;
+                .map_err(world::storage)?;
+            let satisfied = caps.contains(&required)
+                || (required == SYSTEM2_CAPABILITY
+                    && caps.iter().any(|cap| cap == NO_LLM_CAPABILITY));
+            if !satisfied {
+                tx.commit().map_err(world::storage)?;
+                return Ok(None);
+            }
+        }
+
+        if attempt_count >= max_attempts {
+            tx.execute(
+                "UPDATE tasks
+                 SET status = 'failed', status_reason = 'max_attempts_exhausted', updated_at_ms = ?1
+                 WHERE task_id = ?2",
+                params![now_ms, task_id],
+            )
+            .map_err(world::storage)?;
+            tx.commit().map_err(world::storage)?;
             return Ok(None);
         }
 
         let new_gen = prev_gen + 1;
         let deadline_ms = now_ms + lease_duration_ms;
-        let attempt_id = self.next_id("att", now_ms, &format!("{task_id}:{new_gen}"));
-
-        let tx = self
-            .conn
-            .transaction()
-            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        let attempt_id =
+            Self::next_id_with_seq(&mut self.seq, "att", now_ms, &format!("{task_id}:{new_gen}"));
 
         let updated = tx
             .execute(
@@ -833,13 +884,12 @@ impl DurableStore {
     }
 
     fn verify_active_lease(
-        &self,
+        conn: &Connection,
         task_id: &str,
         lease_generation: i64,
         now_ms: i64,
     ) -> Result<String, ContractError> {
-        let row: (String, i64, Option<i64>) = self
-            .conn
+        let (status, stored_generation, deadline): (String, i64, Option<i64>) = conn
             .query_row(
                 "SELECT status, lease_generation, lease_deadline_ms
                  FROM tasks WHERE task_id = ?1",
@@ -850,20 +900,44 @@ impl DurableStore {
             .map_err(|e| ContractError::Storage(e.to_string()))?
             .ok_or_else(|| ContractError::NotFound(format!("task '{task_id}'")))?;
 
-        if row.1 != lease_generation {
+        Self::verify_lease_generation(stored_generation, lease_generation)?;
+        Self::verify_lease_status_and_deadline(task_id, &status, deadline, now_ms)?;
+        Ok(status)
+    }
+
+    fn verify_lease_generation(
+        stored_generation: i64,
+        lease_generation: i64,
+    ) -> Result<(), ContractError> {
+        if lease_generation <= 0 || stored_generation != lease_generation {
             return Err(ContractError::StaleLeaseGeneration {
                 got: lease_generation,
             });
         }
-        if let Some(deadline) = row.2 {
-            if now_ms > deadline {
-                return Err(ContractError::LeaseExpired {
-                    deadline_ms: deadline,
-                    now_ms,
-                });
-            }
+        Ok(())
+    }
+
+    fn verify_lease_status_and_deadline(
+        task_id: &str,
+        status: &str,
+        deadline: Option<i64>,
+        now_ms: i64,
+    ) -> Result<(), ContractError> {
+        if !matches!(
+            status,
+            "leased" | "planning" | "awaiting_approval" | "executing" | "verifying"
+        ) {
+            return Err(ContractError::InvalidState(format!(
+                "task '{task_id}' has no active lease in status '{status}'"
+            )));
         }
-        Ok(row.0)
+        let deadline_ms = deadline.ok_or_else(|| {
+            ContractError::InvalidState(format!("task '{task_id}' has no lease deadline"))
+        })?;
+        if now_ms > deadline_ms {
+            return Err(ContractError::LeaseExpired { deadline_ms, now_ms });
+        }
+        Ok(())
     }
 
     pub fn heartbeat(
@@ -875,9 +949,10 @@ impl DurableStore {
         extend_ms: i64,
         now_ms: i64,
     ) -> Result<i64, ContractError> {
-        self.verify_active_lease(task_id, lease_generation, now_ms)?;
-        let owner_worker: Option<String> = self
-            .conn
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(world::storage)?;
+        Self::verify_active_lease(&tx, task_id, lease_generation, now_ms)?;
+        let owner_worker: Option<String> = tx
             .query_row(
                 "SELECT lease_worker_id FROM tasks WHERE task_id = ?1",
                 [task_id],
@@ -890,22 +965,33 @@ impl DurableStore {
             self.ensure_worker_not_revoked(&worker_id)?;
         }
         let new_deadline = now_ms + extend_ms;
-        self.conn
+        let updated = tx
             .execute(
                 "UPDATE tasks
                  SET lease_deadline_ms = ?1, last_checkpoint = ?2, updated_at_ms = ?3
-                 WHERE task_id = ?4 AND lease_generation = ?5",
-                params![new_deadline, checkpoint, now_ms, task_id, lease_generation],
+                 WHERE task_id = ?4 AND lease_generation = ?5 AND active_attempt_id = ?6",
+                params![new_deadline, checkpoint, now_ms, task_id, lease_generation, attempt_id],
             )
             .map_err(|e| ContractError::Storage(e.to_string()))?;
-        self.conn
+        if updated != 1 {
+            return Err(ContractError::InvalidState(format!(
+                "attempt '{attempt_id}' is not active for task '{task_id}'"
+            )));
+        }
+        let updated = tx
             .execute(
                 "UPDATE task_attempts
                  SET heartbeat_at_ms = ?1, deadline_ms = ?2, last_checkpoint = ?3
-                 WHERE attempt_id = ?4 AND lease_generation = ?5",
-                params![now_ms, new_deadline, checkpoint, attempt_id, lease_generation],
+                 WHERE attempt_id = ?4 AND lease_generation = ?5 AND task_id = ?6",
+                params![now_ms, new_deadline, checkpoint, attempt_id, lease_generation, task_id],
             )
             .map_err(|e| ContractError::Storage(e.to_string()))?;
+        if updated != 1 {
+            return Err(ContractError::InvalidState(format!(
+                "active attempt '{attempt_id}' is missing for task '{task_id}'"
+            )));
+        }
+        tx.commit().map_err(world::storage)?;
         Ok(new_deadline)
     }
 
@@ -916,8 +1002,6 @@ impl DurableStore {
         ttl_ms: i64,
         now_ms: i64,
     ) -> Result<IssuedApproval, ContractError> {
-        let prev_status =
-            self.verify_active_lease(&proposal.task_id, proposal.lease_generation, now_ms)?;
         let digest = proposal.action_digest_sha256()?;
         let args_json = proposal.normalized_args_json()?;
         let effect_key = proposal.stable_effect_key();
@@ -926,8 +1010,10 @@ impl DurableStore {
 
         let tx = self
             .conn
-            .transaction()
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| ContractError::Storage(e.to_string()))?;
+        let prev_status =
+            Self::verify_active_lease(&tx, &proposal.task_id, proposal.lease_generation, now_ms)?;
 
         tx.execute(
             "INSERT INTO approvals (
@@ -1038,16 +1124,24 @@ impl DurableStore {
         allowed_actions: &std::collections::BTreeSet<String>,
         now_ms: i64,
     ) -> Result<(), ContractError> {
-        let status = self.verify_active_lease(task_id, lease_generation, now_ms)?;
-        if matches!(status.as_str(), "completed" | "cancelled" | "awaiting_approval" | "unknown_outcome") {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(world::storage)?;
+        let status = Self::verify_active_lease(&tx, task_id, lease_generation, now_ms)
+            .map_err(|err| match err {
+                ContractError::InvalidState(reason) => ContractError::ApprovalInvalid {
+                    approval_id: approval_id.into(),
+                    reason,
+                },
+                other => other,
+            })?;
+        if status == "awaiting_approval" {
             return Err(ContractError::InvalidState(format!("cannot dispatch a task in {status}")));
         }
         if let Some(reason) = self.global_pause_reason()? {
             return Err(ContractError::GlobalPauseActive { reason });
         }
 
-        let row: (String, i64, i64, i64, Option<i64>, Option<String>, String) = self
-            .conn
+        let row: (String, i64, i64, i64, Option<i64>, Option<String>, String) = tx
             .query_row(
                 "SELECT action_digest_sha256, allowed_effects, consumed_effects,
                         expires_at_ms, revoked_at_ms, revocation_reason, action_type
@@ -1103,7 +1197,7 @@ impl DurableStore {
             });
         }
 
-        let consumed = self.conn
+        let consumed = tx
             .execute(
                 "UPDATE approvals
                  SET consumed_effects = consumed_effects + 1
@@ -1133,6 +1227,7 @@ impl DurableStore {
             return Err(ContractError::ApprovalInvalid { approval_id: approval_id.into(),
                 reason: "approval or task no longer dispatchable".into() });
         }
+        tx.commit().map_err(world::storage)?;
         Ok(())
     }
 
@@ -1268,19 +1363,7 @@ impl DurableStore {
             stored_effect_digest,
         ) = row;
 
-        if stored_generation != lease_generation {
-            return Err(ContractError::StaleLeaseGeneration {
-                got: lease_generation,
-            });
-        }
-        if let Some(deadline) = stored_deadline {
-            if now_ms > deadline {
-                return Err(ContractError::LeaseExpired {
-                    deadline_ms: deadline,
-                    now_ms,
-                });
-            }
-        }
+        Self::verify_lease_generation(stored_generation, lease_generation)?;
         // Idempotent replay: a task already completed with the identical result
         // returns the persisted receipt and writes nothing. Any difference in
         // the persisted result — or in the recorded effect artifact digest — is
@@ -1301,14 +1384,7 @@ impl DurableStore {
                 "conflicting completion for already-completed task '{task_id}'"
             )));
         }
-        if matches!(
-            status.as_str(),
-            "failed" | "blocked" | "cancelled" | "unknown_outcome"
-        ) {
-            return Err(ContractError::InvalidState(format!(
-                "cannot complete task '{task_id}' in terminal status '{status}'"
-            )));
-        }
+        Self::verify_lease_status_and_deadline(task_id, &status, stored_deadline, now_ms)?;
         let prev_status = status;
 
         let effect_state = if evidence.adopted_from_prior_attempt {
@@ -1467,9 +1543,12 @@ impl DurableStore {
         effect_key_if_ambiguous: Option<&str>,
         now_ms: i64,
     ) -> Result<GoalSummary, ContractError> {
-        let prev_status = self.verify_active_lease(task_id, lease_generation, now_ms)?;
-        let goal_id: String = self
+        let tx = self
             .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(world::storage)?;
+        let prev_status = Self::verify_active_lease(&tx, task_id, lease_generation, now_ms)?;
+        let goal_id: String = tx
             .query_row(
                 "SELECT goal_id FROM tasks WHERE task_id = ?1",
                 params![task_id],
@@ -1482,11 +1561,6 @@ impl DurableStore {
             TaskStatus::Blocked | TaskStatus::UnknownOutcome => "suspended",
             _ => "active",
         };
-
-        let tx = self
-            .conn
-            .transaction()
-            .map_err(|e| ContractError::Storage(e.to_string()))?;
 
         if let Some(effect_key) = effect_key_if_ambiguous {
             tx.execute(
@@ -1552,8 +1626,11 @@ impl DurableStore {
         reason: &str,
         now_ms: i64,
     ) -> Result<TaskCancelOutcome, ContractError> {
-        let (status_raw, lease_generation, goal_id): (String, i64, String) = self
+        let tx = self
             .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(world::storage)?;
+        let (status_raw, lease_generation, goal_id): (String, i64, String) = tx
             .query_row(
                 "SELECT status, lease_generation, goal_id FROM tasks WHERE task_id = ?1",
                 params![task_id],
@@ -1579,11 +1656,6 @@ impl DurableStore {
                 already_terminal: true,
             });
         }
-
-        let tx = self
-            .conn
-            .transaction()
-            .map_err(|e| ContractError::Storage(e.to_string()))?;
 
         tx.execute(
             "UPDATE tasks

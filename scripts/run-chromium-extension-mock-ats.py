@@ -347,6 +347,7 @@ def main():
                 "extension_name": "CognitiveOS Career Companion",
                 "eligible_workflows": 0,
                 "successful_completions": 0,
+                "unauthorized_submissions": 0,
                 "blocked_cases": [],
                 "uncertain_outcomes": [],
                 "extracted_platforms": [],
@@ -379,7 +380,8 @@ def main():
                 # All 3 start blocked in needs_answers (unknown sensitive fields / CAPTCHA)
                 assert draft["state"] == "needs_answers", draft
                 browser_results["blocked_cases"].append(
-                    {"platform": platform, "reason": "initial_needs_answers_sensitive_or_captcha", "blocked": True}
+                    {"platform": platform, "reason": "initial_needs_answers_sensitive_or_captcha",
+                     "observed_state": draft["state"], "blocked": True}
                 )
 
                 if platform == "ashby":
@@ -410,7 +412,7 @@ def main():
                             "now_ms": now_ms + 20,
                         },
                     )
-                    assert st_blk >= 400
+                    assert 400 <= st_blk < 500
                     browser_results["blocked_cases"].append(
                         {"platform": "ashby", "reason": "captcha_blocks_approval", "http_status": st_blk, "blocked": True}
                     )
@@ -447,7 +449,13 @@ def main():
                     "POST",
                     {"expected_version": 2, "decision": {"action": "submit", "lose_receipt": False}, "now_ms": now_ms + 35},
                 )
-                assert st_unauth >= 400
+                inspect_code, after_denial = api_json(opener, ctl_url, token, f"/v1/career/mock/{draft_id}")
+                assert inspect_code == 200, after_denial
+                browser_results["unauthorized_submissions"] += int(
+                    after_denial["draft"]["state"] in ("unknown_outcome", "submitted_confirmed")
+                )
+                assert after_denial["draft"] == ready["draft"], after_denial
+                assert 400 <= st_unauth < 500
                 browser_results["blocked_cases"].append(
                     {"platform": platform, "reason": "unapproved_submit_rejected", "http_status": st_unauth, "blocked": True}
                 )
@@ -486,7 +494,7 @@ def main():
                         "POST",
                         {"expected_version": 4, "decision": {"action": "submit", "lose_receipt": False}, "now_ms": now_ms + 55},
                     )
-                    assert st_dup >= 400
+                    assert 400 <= st_dup < 500
                     st, rec = api_json(
                         opener,
                         ctl_url,

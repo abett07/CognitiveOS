@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use cognitive_contracts::{SubmitGoalRequest, TaskStatus};
 use cognitive_memory::{world::FactInput, DurableStore};
 use rusqlite::{Connection, OpenFlags};
 
@@ -31,6 +32,21 @@ fn check_sqlite(path: &Path, schema: i64) {
 }
 
 #[test]
+fn bundled_sqlite_matches_reviewed_amalgamation() {
+    let db = Connection::open_in_memory().unwrap();
+    let (version, source_id): (String, String) = db
+        .query_row("SELECT sqlite_version(), sqlite_source_id()", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(version, "3.54.1");
+    assert_eq!(
+        source_id,
+        "2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76"
+    );
+}
+
+#[test]
 fn populated_v13_backup_upgrades_and_rollback_replays_retained_deletions() {
     let root = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).unwrap();
     let source = root.path().join("source.db");
@@ -44,13 +60,33 @@ fn populated_v13_backup_upgrades_and_rollback_replays_retained_deletions() {
     let original_id = v13.record_owner_fact(&fact("project.test", "Original"), None, 10).unwrap();
     v13.record_owner_fact(&fact("separate.test", "Independent"), None, 11).unwrap();
     v13.create_project("project-a", "project.test", "Synthetic Pelican", 12).unwrap();
+    let queued = v13
+        .submit_goal(
+            &SubmitGoalRequest {
+                request_id: "migration-queued-task".into(),
+                owner: "fixture-owner".into(),
+                scope: "notes.local".into(),
+                goal_kind: "classify_note".into(),
+                input_ref: "synthetic:queued-note".into(),
+                input_bytes: b"Queued across migration".to_vec(),
+                priority: 50,
+            },
+            13,
+        )
+        .unwrap();
+    assert_eq!(queued.task_status, TaskStatus::Queued);
     let seed = Connection::open(&source).unwrap();
+    let journal_mode: String = seed
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(journal_mode, "wal");
     seed.execute(
         "INSERT INTO workspace_artifacts(artifact_id,scope,title,format,content,content_sha256,status,updated_at_ms)
          VALUES ('xlsx-task-synthetic','project.test','Migration Workbook','xlsx','sealedhexneedle','synthetic','verified',13)",
         [],
     ).unwrap();
     drop(seed);
+    assert!(root.path().join("source.db-wal").metadata().unwrap().len() > 0);
     v13.backup_to_file(&backup).unwrap();
     drop(v13);
     check_sqlite(&backup, 13);
@@ -68,6 +104,15 @@ fn populated_v13_backup_upgrades_and_rollback_replays_retained_deletions() {
     drop(v16);
     check_sqlite(&candidate, 16);
     let latest = DurableStore::open(&candidate).unwrap();
+    assert_eq!(latest.get_goal_summary(&queued.goal_id).unwrap(), queued);
+    let db = Connection::open_with_flags(&candidate, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let deletion_watermark: i64 = db
+        .query_row("SELECT max(deleted_at_ms) FROM deletion_tombstones", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(deletion_watermark, 21);
+    drop(db);
     assert_eq!(answer(&latest, "project.test"), None);
     assert_eq!(answer(&latest, "postmigration.test").as_deref(), Some("New"));
     assert!(latest.universal_search(&["project.test"], "Pelican", 10).unwrap()
@@ -83,6 +128,7 @@ fn populated_v13_backup_upgrades_and_rollback_replays_retained_deletions() {
     let mut restored = DurableStore::open_up_to_version(&rollback, 13).unwrap();
     assert_eq!(answer(&restored, "project.test").as_deref(), Some("Original"));
     restored.apply_retained_tombstones(&tombstones, 22).unwrap();
+    assert_eq!(restored.get_goal_summary(&queued.goal_id).unwrap(), queued);
     assert_eq!(answer(&restored, "project.test"), None);
     assert_eq!(answer(&restored, "separate.test").as_deref(), Some("Independent"));
     assert_eq!(answer(&restored, "postmigration.test"), None);

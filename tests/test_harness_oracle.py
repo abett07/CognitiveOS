@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 HARNESS_PATH = ROOT / "scripts" / "harness.py"
@@ -54,7 +55,10 @@ def _valid_ats_payload() -> dict:
         "extension_name": "CognitiveOS Career Companion",
         "eligible_workflows": 2,
         "successful_completions": 2,
+        "unauthorized_submissions": 0,
         "blocked_cases": [
+            {"platform": "greenhouse", "reason": "initial_needs_answers_sensitive_or_captcha",
+             "observed_state": "needs_answers", "blocked": True},
             {"platform": "greenhouse", "reason": "unapproved_submit_rejected", "http_status": 422, "blocked": True},
             {"platform": "ashby", "reason": "captcha_blocks_approval", "http_status": 422, "blocked": True},
         ],
@@ -72,6 +76,7 @@ def _valid_ats_payload() -> dict:
 
 def _valid_failover_payload() -> dict:
     return {
+        "duplicate_effects": 0,
         "primary_route_state_at_submit": "healthy; dropped after queued response",
         "case_a_failover_to_4b_cpu": {
             "goal_id": "goal-a",
@@ -319,6 +324,8 @@ class TestContentVerifiedGates(unittest.TestCase):
 
 
 class TestReleasePrePostSeparation(unittest.TestCase):
+    release_commit = "a" * 40
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
@@ -336,16 +343,27 @@ class TestReleasePrePostSeparation(unittest.TestCase):
             json.dumps({"task_suite": "phase11_schema_first_pass", "passed": 100, "total": 100}) + "\n",
             encoding="utf-8",
         )
+        self.schema_receipt = self.root / "var" / "audit-daily" / "release-structured-schema.json"
+        self.write_schema_receipt(self.release_commit)
         (self.root / "var" / "audit-ui" / "ui-bench.json").write_text(
             json.dumps({"all_routes_passed": True, "all_screenshots_ok": True}), encoding="utf-8"
         )
         (self.root / "var" / "audit-daily" / "chromium-extension-ats.json").write_text(
             json.dumps(_valid_ats_payload()), encoding="utf-8"
         )
-        (self.root / "var" / "audit-daily" / "failover-audit.json").write_text(
+        (self.root / "var" / "audit-daily" / "release-failover-audit.json").write_text(
             json.dumps(_valid_failover_payload()), encoding="utf-8"
         )
         (self.root / "migrations" / "0001_init.sql").write_text("CREATE TABLE t(id INT);\n", encoding="utf-8")
+
+    def write_schema_receipt(self, commit: str) -> None:
+        self.schema_receipt.write_text(json.dumps({
+            "release_commit": commit,
+            "models": {
+                "ternary-bonsai-2-4b-ptq1_0": {"passed": 95, "total": 100},
+                "ternary-bonsai-2-9b-ptq1_0": {"passed": 120, "total": 125},
+            },
+        }), encoding="utf-8")
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -355,7 +373,7 @@ class TestReleasePrePostSeparation(unittest.TestCase):
         lines = [_make_soak_row(start + timedelta(minutes=15 * i)) for i in range(10)]
         (self.root / "var" / "pi-soak.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-        result = harness.evaluate_release_gates(self.root)
+        result = harness.evaluate_release_gates(self.root, expected_release_commit=self.release_commit)
         self.assertTrue(result["predeployment_readiness"]["ready_for_deployment"])
         self.assertEqual(result["predeployment_readiness"]["status"], "pass")
         self.assertFalse(result["postdeployment_acceptance"]["accepted"])
@@ -363,8 +381,8 @@ class TestReleasePrePostSeparation(unittest.TestCase):
         self.assertEqual(result["exit_code"], 2)
 
     def test_any_failed_gate_returns_exit_1(self) -> None:
-        (self.root / "var" / "audit-daily" / "failover-audit.json").write_text("{corrupt", encoding="utf-8")
-        result = harness.evaluate_release_gates(self.root)
+        (self.root / "var" / "audit-daily" / "release-failover-audit.json").write_text("{corrupt", encoding="utf-8")
+        result = harness.evaluate_release_gates(self.root, expected_release_commit=self.release_commit)
         self.assertFalse(result["predeployment_readiness"]["ready_for_deployment"])
         self.assertEqual(result["predeployment_readiness"]["status"], "fail")
         self.assertEqual(result["exit_code"], 1)
@@ -378,7 +396,7 @@ class TestReleasePrePostSeparation(unittest.TestCase):
             encoding="utf-8",
         )
 
-        result = harness.evaluate_release_gates(self.root)
+        result = harness.evaluate_release_gates(self.root, expected_release_commit=self.release_commit)
         self.assertFalse(result["postdeployment_acceptance"]["accepted"])
         self.assertEqual(result["exit_code"], 2)
 
@@ -409,15 +427,107 @@ class TestReleasePrePostSeparation(unittest.TestCase):
         self.assertEqual(result["overall_status"], "pass")
         self.assertEqual(result["exit_code"], 0)
 
+        self.write_schema_receipt("c" * 40)
         wrong_commit = harness.evaluate_release_gates(self.root, expected_release_commit="c" * 40)
         self.assertEqual(wrong_commit["exit_code"], 2)
         self.assertFalse(wrong_commit["postdeployment_acceptance"]["accepted"])
 
+        self.write_schema_receipt(commit)
         lines[-1] = lines[-1].replace(digest, "d" * 64)
         (self.root / "var" / "pi-soak.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
         wrong_binary = harness.evaluate_release_gates(self.root, expected_release_commit=commit)
         self.assertEqual(wrong_binary["exit_code"], 1)
         self.assertFalse(wrong_binary["postdeployment_acceptance"]["accepted"])
+
+    def assert_command_blocked(self, gate_id: str, detail: str) -> None:
+        with (
+            patch.object(harness, "ROOT", self.root),
+            patch.object(harness.subprocess, "check_output", side_effect=["", self.release_commit]),
+            patch.object(harness, "write_run_record") as receipt,
+        ):
+            self.assertEqual(harness.cmd_verify_release(), 1)
+        report = receipt.call_args.args[2]
+        self.assertFalse(report["predeployment_readiness"]["ready_for_deployment"])
+        gate = next(gate for gate in report["gates"] if gate["gate"] == gate_id)
+        self.assertEqual(gate["status"], "fail")
+        self.assertIn(detail, gate["note"])
+
+    def test_release_command_requires_explicit_zero_safety_counters(self) -> None:
+        for name, gate, field, payload in (
+            ("chromium-extension-ats", "chromium_mv3_extension_mock_ats",
+             "unauthorized_submissions", _valid_ats_payload()),
+            ("release-failover-audit", "isolated_failover_and_zero_artifact_refusal",
+             "duplicate_effects", _valid_failover_payload()),
+        ):
+            path = self.root / "var" / "audit-daily" / f"{name}.json"
+            del payload[field]
+            for invalid in ({}, {field: False}, {field: -1}, {field: 1}, {field: 0.0}):
+                with self.subTest(name=name, invalid=invalid):
+                    path.write_text(json.dumps(payload | invalid), encoding="utf-8")
+                    self.assert_command_blocked(gate, field)
+            conflicting = json.dumps(payload | {field: 0}).replace(
+                f'"{field}": 0', f'"{field}": 1, "{field}": 0'
+            )
+            path.write_text(conflicting, encoding="utf-8")
+            self.assert_command_blocked(gate, "Duplicate JSON field")
+            path.write_text(json.dumps(payload | {field: 0}), encoding="utf-8")
+
+    def test_release_command_rejects_bad_reconciliation_and_artifact_counts(self) -> None:
+        ats = self.root / "var" / "audit-daily" / "chromium-extension-ats.json"
+        payload = _valid_ats_payload()
+        for disposition, status in (("failed", 422), ("unknown_outcome", 422), ("submitted_confirmed", 503)):
+            with self.subTest(disposition=disposition, status=status):
+                payload["uncertain_outcomes"][0].update(
+                    reconciled_to=disposition, duplicate_submit_blocked_http=status)
+                ats.write_text(json.dumps(payload), encoding="utf-8")
+                self.assert_command_blocked("chromium_mv3_extension_mock_ats", "reconciliation")
+        ats.write_text(json.dumps(_valid_ats_payload()), encoding="utf-8")
+
+        path = self.root / "var" / "audit-daily" / "release-failover-audit.json"
+        for case, counter, invalid in (
+            ("case_a_failover_to_4b_cpu", "output_files_count", True),
+            ("case_b_both_unavailable", "new_output_files_count", 0.0),
+        ):
+            with self.subTest(case=case):
+                payload = _valid_failover_payload()
+                payload[case][counter] = invalid
+                path.write_text(json.dumps(payload), encoding="utf-8")
+                self.assert_command_blocked("isolated_failover_and_zero_artifact_refusal", counter)
+
+    def test_release_command_replays_migrations_and_rejects_invalid_sql(self) -> None:
+        migration = self.root / "migrations" / "0002_child.sql"
+        valid_sql = "CREATE TABLE child (pid REFERENCES t(id));"
+        (migration.parent / "0001_init.sql").write_text("CREATE TABLE t(id INTEGER PRIMARY KEY);")
+        for sql, reason in (
+            ("this is a handoff note", "syntax error"),
+            ("-- no migration here", "no schema or data changes"),
+            (valid_sql + " INSERT INTO child VALUES (42);", "FOREIGN KEY"),
+            ("PRAGMA foreign_keys=OFF;" + valid_sql, "not authorized"),
+            (valid_sql + " COMMIT;", "not authorized"),
+        ):
+            with self.subTest(sql=sql):
+                migration.write_text(sql, encoding="utf-8")
+                self.assert_command_blocked("sql_migrations_ordering_integrity", reason)
+        migration.write_text(valid_sql, encoding="utf-8")
+        result = harness.evaluate_release_gates(self.root, expected_release_commit=self.release_commit)
+        self.assertTrue(result["predeployment_readiness"]["ready_for_deployment"])
+        self.assertEqual(result["exit_code"], 2)
+
+    def test_repository_migrations_replay_on_host_sqlite(self) -> None:
+        result = harness.evaluate_migrations_gate(ROOT / "migrations")
+        self.assertEqual(result["status"], "pass", result)
+        self.assertGreaterEqual(result["migration_count"], 18)
+
+    def test_historical_schema_baseline_cannot_clear_current_release_gate(self) -> None:
+        self.schema_receipt.unlink()
+        self.assert_command_blocked("structured_call_schema_ge_95pct_100calls", "release-structured-schema.json")
+        self.write_schema_receipt("c" * 40)
+        self.assert_command_blocked("structured_call_schema_ge_95pct_100calls", "current clean release commit")
+        self.write_schema_receipt(self.release_commit)
+        receipt = json.loads(self.schema_receipt.read_text())
+        receipt["models"]["ternary-bonsai-2-4b-ptq1_0"]["passed"] = 101
+        self.schema_receipt.write_text(json.dumps(receipt))
+        self.assert_command_blocked("structured_call_schema_ge_95pct_100calls", "ternary-bonsai-2-4b")
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use cognitive_api::workspace_api::{
     split_active_evolution_capabilities, WorkerCapabilitiesResponse,
 };
@@ -21,6 +21,12 @@ use cognitive_inference::{
 };
 use cognitive_policy::PolicyConfig;
 use cognitive_worker::{ActiveLearnedPrompt, ActiveLearnedSkill, WorkerConfig, WorkerRuntime};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum InferenceProfile {
+    Llama,
+    Strata,
+}
 
 #[derive(Debug, Parser)]
 #[command(name = "cognitive-worker", about = "CognitiveOS workstation task executor")]
@@ -48,6 +54,14 @@ struct Args {
 
     #[arg(long, default_value = "bonsai-2.5-27b")]
     model_id: String,
+
+    /// Select the inference profile. Strata is local, single-shot and classification-only.
+    #[arg(long, value_enum, default_value = "llama")]
+    inference_profile: InferenceProfile,
+
+    /// Explicitly select the budgeted notes.local classification goal for a Strata run.
+    #[arg(long)]
+    strata_goal_id: Option<String>,
 
     /// Optional resident fallback endpoint used automatically if primary inference fails.
     #[arg(long)]
@@ -264,7 +278,16 @@ fn build_registration(
     poll_seconds: u64,
     now_ms: i64,
 ) -> WorkerRegistration {
-    let model_ready = backend.health_check().is_ok();
+    registration(worker_id, backend, poll_seconds, now_ms, backend.health_check().is_ok())
+}
+
+fn registration(
+    worker_id: &str,
+    backend: &dyn InferenceBackend,
+    poll_seconds: u64,
+    now_ms: i64,
+    model_ready: bool,
+) -> WorkerRegistration {
     let ttl_ms = ((poll_seconds.max(5) * 4).max(30) * 1_000) as i64;
     let mut capabilities = vec!["classify_note".to_string()];
     if backend.backend_id() == "no_llm_mode" {
@@ -294,15 +317,58 @@ fn build_registration(
     }
 }
 
+fn run_strata_once(args: Args) -> Result<()> {
+    if args.controller_url.is_some()
+        || args.poll_seconds != 0
+        || args.allow_labeled_test_fake
+        || args.fallback_inference_endpoint.is_some()
+    {
+        return Err(anyhow!("Strata requires a local single-shot worker without fixture or fallback inference"));
+    }
+    let goal_id = args.strata_goal_id.as_deref()
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| anyhow!("Strata requires --strata-goal-id"))?;
+    let backend = LocalHttpLlamaBackend::new_strata_loopback(
+        args.inference_endpoint,
+        args.model_id,
+        Duration::from_secs(args.inference_timeout_seconds),
+    )?;
+    let policy = PolicyConfig::strict_local_slice(args.sandbox_root.clone(), false);
+    let mut controller = ControllerService::open(&args.database, policy)?;
+    if let Some(reason) = controller.store().global_pause_reason()? {
+        return Err(cognitive_contracts::ContractError::GlobalPauseActive { reason }.into());
+    }
+    if controller.store().goal_budget_usage(goal_id)?.is_none() {
+        return Err(anyhow!("Strata requires an explicitly budgeted goal"));
+    }
+    backend.health_check()?;
+    std::fs::create_dir_all(&args.sandbox_root)?;
+    let now = now_unix_ms();
+    let mut record = registration(&args.worker_id, &backend, 0, now, true);
+    record.capabilities.retain(|cap| cap != "inference.local_http");
+    controller.register_worker_heartbeat(&record, now)?;
+    let outcome = WorkerRuntime::process_strata_note_once(
+        WorkerConfig::new(args.worker_id, args.sandbox_root),
+        &backend,
+        &mut controller,
+        goal_id,
+        now_unix_ms,
+    )?;
+    println!("{}", serde_json::to_string_pretty(&outcome)?);
+    Ok(())
+}
+
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
 
     let args = Args::parse();
-    std::fs::create_dir_all(&args.sandbox_root)?;
-
     let no_llm_enabled = args.no_llm || env_flag_enabled("COGOS_NO_LLM");
+    if args.inference_profile == InferenceProfile::Strata && !no_llm_enabled {
+        return run_strata_once(args);
+    }
+    std::fs::create_dir_all(&args.sandbox_root)?;
     let backend = build_inference_backend(&args, no_llm_enabled)?;
     let classical_classifier = load_classical_classifier_from_env()?;
 

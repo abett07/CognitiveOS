@@ -316,6 +316,9 @@ impl DurableStore {
     ) -> Result<cognitive_contracts::GoalSummary, ContractError> {
         use cognitive_cognition::skill_acquisition::{detect_capability_gap, CapabilityInventory};
         use crate::world::storage;
+        if generation <= 0 {
+            return Err(ContractError::StaleLeaseGeneration { got: generation });
+        }
         self.ensure_storage_writable()?;
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(storage)?;
         let event_id = format!("asda-acquire:{attempt_id}");

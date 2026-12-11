@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use cognitive_cognition::{
     assess_task,
@@ -18,11 +19,15 @@ use cognitive_cognition::{
 };
 use cognitive_contracts::{
     sha256_hex, ActionType, ContractError, ControllerEndpoint, GoalSummary, IssuedApproval,
-    LeasedTask, NoteCategory, ProposedAction, RetrievedContextItem, ThreadMode,
+    LeasedTask, NoteCategory, NoteClassificationOutput, ProposedAction, RetrievedContextItem, ThreadMode,
     ThreadReplyCompletion, ThreadReplyContext, WriteArtifactArgs,
     ACTION_SCHEMA_VERSION, THREAD_MESSAGE_GOAL_KIND,
 };
-use cognitive_inference::{classify_note_bounded, InferenceBackend, TokenUsage, ValidatedClassification};
+use cognitive_controller::ControllerService;
+use cognitive_inference::{
+    classify_note_bounded, InferenceBackend, LocalHttpLlamaBackend, TokenUsage,
+    ValidatedClassification, STRATA_COMPLETION_TOKENS, STRATA_CONTEXT_TOKENS, STRATA_MAX_NOTE_BYTES,
+};
 use cognitive_policy::{PolicyConfig, PolicyEngine};
 use cognitive_tools::{
     asda_vertical_slice::{
@@ -336,6 +341,26 @@ impl WorkerConfig {
     }
 }
 
+fn check_strata_lease(
+    controller: &mut ControllerService,
+    lease: &LeasedTask,
+    now_ms: i64,
+) -> Result<(), ContractError> {
+    if let Some(reason) = controller.store().global_pause_reason()? {
+        return Err(ContractError::GlobalPauseActive { reason });
+    }
+    // Check the active attempt, generation and worker revocation without extending the lease.
+    controller.heartbeat(
+        &lease.task_id,
+        &lease.attempt_id,
+        lease.lease_generation,
+        "strata_lease_checked",
+        lease.deadline_ms.saturating_sub(now_ms),
+        now_ms,
+    )?;
+    Ok(())
+}
+
 pub struct WorkerRuntime<'a> {
     config: WorkerConfig,
     backend: &'a dyn InferenceBackend,
@@ -363,6 +388,104 @@ impl<'a> WorkerRuntime<'a> {
             meta_self_model: None,
             meta_budget: CognitiveBudget::default(),
         }
+    }
+
+    /// Runs the local, single-shot Strata profile for one explicitly selected goal.
+    pub fn process_strata_note_once(
+        config: WorkerConfig,
+        backend: &'a LocalHttpLlamaBackend,
+        controller: &mut ControllerService,
+        goal_id: &str,
+        now_ms: impl Fn() -> i64,
+    ) -> Result<Option<GoalSummary>, ContractError> {
+        let started = Instant::now();
+        let claimed_at = now_ms();
+        let wall_clock = now_ms;
+        let now_ms = || wall_clock().max(claimed_at.saturating_add(started.elapsed().as_millis() as i64));
+        let deadline = started + Duration::from_secs(24);
+        let runtime = Self::new(config, backend);
+        let Some(lease) = controller.store_mut().claim_selected_note_for_registered_worker(
+            &runtime.config.worker_id, goal_id, runtime.config.lease_duration_ms, now_ms(),
+        )? else {
+            return Ok(None);
+        };
+        let denied = |reason: &str| ContractError::PolicyDenied { reason: reason.into() };
+        let input = lease.input_payload.as_deref()
+            .filter(|bytes| bytes.len() <= STRATA_MAX_NOTE_BYTES && sha256_hex(bytes) == lease.input_sha256)
+            .ok_or_else(|| denied("Strata requires bounded, digest-verified inline input"))?;
+        let note = std::str::from_utf8(input).map_err(|_| denied("Strata note must be UTF-8"))?;
+        let assessment = assess_task("note_classification", note, false, false, Vec::new(), true);
+        if assessment.prompt_injection_detected
+            || assessment.expected_tokens == 0
+            || note.starts_with("asda:table_to_xlsx")
+            || note.starts_with("goap:")
+        {
+            return Err(denied("Strata requires an ordinary note eligible for inference"));
+        }
+
+        let mut attempts_used = 0;
+        let mut observed = TokenUsage::default();
+        let classified = loop {
+            check_strata_lease(controller, &lease, now_ms())?;
+            let mut reserved = false;
+            let response = backend.complete_strata_note(note, attempts_used > 0, deadline, |timeout| {
+                check_strata_lease(controller, &lease, now_ms())?;
+                // Reserve the entire verified 8K window, including all generated tokens.
+                // A missing or rejected response cannot erase the cost of the attempt.
+                controller.store_mut().reserve_goal_inference_budget(
+                    &lease,
+                    STRATA_CONTEXT_TOKENS - STRATA_COMPLETION_TOKENS,
+                    STRATA_COMPLETION_TOKENS,
+                    timeout.as_millis() as u64,
+                    now_ms(),
+                )?;
+                check_strata_lease(controller, &lease, now_ms())?;
+                reserved = true;
+                Ok(())
+            });
+            if !reserved {
+                return response.and(Err(denied("Strata charge was not recorded")));
+            }
+            attempts_used += 1;
+            check_strata_lease(controller, &lease, now_ms())?;
+            let parsed = response.and_then(|(text, usage)| {
+                observed.prompt_tokens += usage.prompt_tokens;
+                observed.completion_tokens += usage.completion_tokens;
+                serde_json::from_str::<NoteClassificationOutput>(&text).map_err(|_| {
+                    ContractError::MalformedInference {
+                        attempts: attempts_used,
+                        reason: "Strata classification did not match the closed schema".into(),
+                    }
+                })
+            });
+            match parsed {
+                Ok(output) => break ValidatedClassification {
+                    output,
+                    backend_id: backend.backend_id().to_owned(),
+                    is_test_fake: false,
+                    attempts_used,
+                    elapsed_micros: started.elapsed().as_micros(),
+                    token_usage: observed,
+                },
+                Err(ContractError::MalformedInference { .. })
+                    if attempts_used <= runtime.config.max_schema_repair_attempts.min(1) => {}
+                Err(err) => {
+                    controller.report_malformed_inference(
+                        &lease.task_id, lease.lease_generation, &err.to_string(), now_ms(),
+                    )?;
+                    return Err(err);
+                }
+            }
+        };
+
+        tracing::info!(
+            task_id = %lease.task_id,
+            attempts = classified.attempts_used,
+            observed_prompt_tokens = observed.prompt_tokens,
+            observed_completion_tokens = observed.completion_tokens,
+            "Strata classification validated"
+        );
+        runtime.complete_note_classification(controller, &lease, classified, |_| now_ms(), |_, _, _| {})
     }
 
     pub fn with_execution_fault(mut self, fault: ExecutionFault) -> Self {
@@ -856,6 +979,23 @@ impl<'a> WorkerRuntime<'a> {
             now_ms + 3,
         )?;
 
+        self.complete_note_classification(
+            controller, lease, classified, |offset| now_ms + offset, before_dispatch,
+        )
+    }
+
+    fn complete_note_classification<E, F>(
+        &self,
+        controller: &mut E,
+        lease: &LeasedTask,
+        classified: ValidatedClassification,
+        timestamp: impl Fn(i64) -> i64,
+        before_dispatch: F,
+    ) -> Result<Option<GoalSummary>, ContractError>
+    where
+        E: ControllerEndpoint,
+        F: FnOnce(&mut E, &LeasedTask, &IssuedApproval),
+    {
         let canonical_root = self
             .config
             .sandbox_root
@@ -893,7 +1033,7 @@ impl<'a> WorkerRuntime<'a> {
             target_path: target_path.to_string_lossy().into_owned(),
         };
 
-        let approval = controller.authorize_action(&proposal, now_ms + 4)?;
+        let approval = controller.authorize_action(&proposal, timestamp(4))?;
 
         before_dispatch(controller, &lease, &approval);
 
@@ -902,7 +1042,7 @@ impl<'a> WorkerRuntime<'a> {
             lease.lease_generation,
             &approval.approval_id,
             &approval.action_digest_sha256,
-            now_ms + 5,
+            timestamp(5),
         )?;
 
         // Local sandbox boundary check on the worker's physical filesystem (defense in depth).
@@ -924,7 +1064,7 @@ impl<'a> WorkerRuntime<'a> {
                     lease.lease_generation,
                     &effect_key,
                     &reason,
-                    now_ms + 6,
+                    timestamp(6),
                 )?;
                 return Err(ContractError::AmbiguousEffect { effect_key, reason });
             }
@@ -935,7 +1075,7 @@ impl<'a> WorkerRuntime<'a> {
             &lease.task_id,
             lease.lease_generation,
             &evidence,
-            now_ms + 7,
+            timestamp(7),
         )?;
         Ok(Some(summary))
     }

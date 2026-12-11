@@ -7,7 +7,7 @@ use std::process::Command;
 
 use cognitive_contracts::ops::{
     BackupHealthView, NodeHealthView, SystemHealthSnapshot, WorkerRegistration,
-    ACTIVE_PROTOCOL_VERSION, NO_LLM_CAPABILITY, SYSTEM2_CAPABILITY,
+    ACTIVE_PROTOCOL_VERSION, NO_LLM_CAPABILITY,
 };
 use cognitive_contracts::{sha256_hex, ContractError, LeasedTask};
 use rusqlite::{params, OptionalExtension};
@@ -238,7 +238,25 @@ impl DurableStore {
         lease_duration_ms: i64,
         now_ms: i64,
     ) -> Result<Option<LeasedTask>, ContractError> {
-        self.ensure_worker_not_revoked(worker_id)?;
+        self.claim_next_task_inner(worker_id, lease_duration_ms, now_ms, true, None)
+    }
+
+    /// Claims only when the ordinary queue winner is the selected local note goal.
+    pub fn claim_selected_note_for_registered_worker(
+        &mut self,
+        worker_id: &str,
+        goal_id: &str,
+        lease_duration_ms: i64,
+        now_ms: i64,
+    ) -> Result<Option<LeasedTask>, ContractError> {
+        self.claim_next_task_inner(worker_id, lease_duration_ms, now_ms, true, Some(goal_id))
+    }
+
+    pub(super) fn registered_worker_capabilities(
+        &self,
+        worker_id: &str,
+        now_ms: i64,
+    ) -> Result<Vec<String>, ContractError> {
         let row: Option<(i32, Option<String>, String, i32, Option<String>, i64)> = self
             .conn
             .query_row(
@@ -297,32 +315,7 @@ impl DurableStore {
             });
         }
 
-        // Ensure next eligible task's required_capability is among the worker's capabilities.
-        self.expire_stale_leases(now_ms)?;
-        let next_req_cap: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT required_capability
-                 FROM tasks
-                 WHERE status IN ('queued', 'retry_wait')
-                   AND next_eligible_at_ms <= ?1
-                 ORDER BY next_eligible_at_ms ASC, created_at_ms ASC
-                 LIMIT 1",
-                params![now_ms],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| ContractError::Storage(e.to_string()))?;
-
-        if let Some(req_cap) = next_req_cap {
-            let satisfied = caps.iter().any(|c| c == &req_cap)
-                || (is_no_llm && req_cap == SYSTEM2_CAPABILITY);
-            if !satisfied {
-                return Ok(None);
-            }
-        }
-
-        self.claim_next_task(worker_id, lease_duration_ms, now_ms)
+        Ok(caps)
     }
 
     /// Produces the read-only §10.1 health snapshot usable by both CLI and Dashboard with inference disabled.
