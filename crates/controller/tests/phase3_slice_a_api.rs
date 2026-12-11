@@ -295,7 +295,7 @@ async fn routines_full_lifecycle_persists() {
     assert!(run["outcome_note"]
         .as_str()
         .unwrap()
-        .contains("executor (Phase 3 slice B) is not wired yet"));
+        .contains("manual occurrences have no execution grant"));
     let manual_run_id = run["run_id"].as_str().unwrap().to_string();
     let (status, runs) = call(
         router.clone(),
@@ -1179,4 +1179,33 @@ async fn period_review_selects_calendar_and_shows_scoped_source_ids_after_reopen
         let (status, _) = call(router.clone(), authed_empty("GET", &path)).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     }
+}
+
+#[tokio::test]
+async fn task_briefing_requires_authenticated_exact_tested_definition() {
+    let (_tmp, router) = test_router();
+    let definition = routine_def_with(json!({
+        "allowed_sources":["tasks"], "requires_approval_for":[],
+        "expected_output":"local_task_briefing_v1",
+        "approval_boundary":"read-only tasks; local notification only"
+    }));
+    let (status, created) = call(router.clone(), authed("POST", "/v1/routines", definition)).await;
+    assert_eq!(status, StatusCode::OK);
+    let path = format!("/v1/routines/{}", created["routine_id"].as_str().unwrap());
+    let activate = format!("{path}/activate-task-briefing");
+    let grant = json!({"expected_version":1,"scope":"personal","quiet_start_hour":22,"quiet_end_hour":7});
+    assert_eq!(call(router.clone(), unauthed("POST", &activate)).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(call(router.clone(), authed("POST", &activate, grant.clone())).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(call(router.clone(), authed_empty("POST", &format!("{path}/test"))).await.0,
+        StatusCode::OK);
+    for (key,value) in [("scope",json!("other")),("expected_version",json!(2)),("quiet_end_hour",json!(24))] {
+        let mut denied = grant.clone();
+        denied[key] = value;
+        assert_eq!(call(router.clone(), authed("POST", &activate, denied)).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let (status, activated) = call(router, authed("POST", &activate, grant)).await;
+    assert_eq!(status, StatusCode::OK, "{activated}");
+    assert_eq!(activated["state"], "scheduled");
 }

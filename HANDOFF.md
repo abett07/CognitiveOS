@@ -2,6 +2,31 @@
 
 The canonical checkout is the repository root. Read [AGENTS.md](AGENTS.md), the [task board](docs/task-board.md), and the [master specification](CognitiveOS_v3_Coding_Agent_Master_Prompt%20%281%29.md). Use one writer per worktree.
 
+## Isolated routine scheduler · 2026-12-11
+
+[Host: Ubuntu 26.04.1 Workstation] Branch `lab/routines-next-20261211` began clean at `fd9b595`. Owner-selected Slice B is the first execution slice. The canonical Dot repair queue was inspected read-only. The integrated regression job is outside the visible PID namespace. This session reserves the build window for that job.
+
+The authenticated `POST /v1/routines/{id}/activate-task-briefing` accepts `expected_version`, `scope`, `quiet_start_hour` and `quiet_end_hour` in JSON. It requires a tested owner schedule with sole source `tasks`, output `local_task_briefing_v1`, approval boundary `read-only tasks; local notification only`, an empty consequential-action list and a positive action budget. Equal quiet endpoints disable quiet hours. The owner grant pins the recipe, definition, version, scope and quiet hours by SHA-256. Ordinary activation and legacy manual runs confer no scheduler authority.
+
+The existing optional controller timer runs the consumer. Each tick admits up to eight due occurrences and considers up to eight pending deliveries. The scheduler keys each occurrence by routine, revision, scope and scheduled UTC instant (both distinct instants of a DST fold may run). It collapses overdue work into a single report or catch-up according to the definition. A tick at least one minute past due counts as late. Quiet hours follow the schedule timezone. A queued run stays visible in Today. Delivery counts at most 101 ordinary queued tasks in scope and displays at most `100+`. The run, task history, parent goal and notification receipt settle together. Global pause and lifecycle gates are checked inside the SQLite write reservation. Editing or disabling retires outstanding work. Responsibilities remain a separate slice.
+
+Workflow evidence: Napkin supplied the ext4 WAL and reopen requirements. Ponytail selected the standing timer, durable queue insertion and existing cron, TZif and quiet-hours helpers. Karpathy limited authority to one fixed local read and one local notification. 100x follows the tested owner definition through queued task, deferred Today row and reopened receipt. Verification before completion ran `git diff --check` and `RUSTC_BOOTSTRAP=1 rustc -Z parse-crate-root-only --edition=2021 <file>` for each of the 13 changed Rust files. Both checks exited 0. [Fixture: Synthetic] A disposable ext4 WAL database containing a v18 legacy manual run upgraded to v19. Python's SQLite driver prepared the 18 embedded scheduler SQL statement sites, exercised queue insertion, replay, deferred eligibility, worker lease rejection, injected history-write rollback and two independent write contenders after reopen (one delivered, one observed no eligible row). Edit, disable, delete, run cancellation and task cancellation retired their pending run. Integrity and foreign keys passed. Python zoneinfo independently resolved both Chicago fall-back fixture instants. These checks exercised storage and the time oracle. Rust type checking, the Rust tests, the authenticated router and the timer remain unverified.
+
+[Host: Ubuntu 26.04.1 Workstation] The source includes four store regressions and one authenticated router regression. The isolated branch uses an earlier worker-claim implementation than the integrated checkout. When integrating, retain the controller-owned task exclusion in every ordinary or goal-specific claim selector as well as the migration's fail-closed lease trigger. No merge or deployment was performed.
+
+Git staging is blocked. The linked worktree index resides under the canonical checkout's read-only Git metadata. The explicit file-list `git add` failed to create `index.lock` (exit 128), and the approval system rejected the request for an escalated retry with “approval request failed”. The source, migration, tests and this handoff are present in the isolated working tree. The index is empty of changes.
+
+After the integrated job releases the build window, run in this worktree on ext4:
+
+```sh
+export TMPDIR="$PWD"
+cargo test --locked --offline -p cognitive-memory --lib routines::task_briefing::tests
+cargo test --locked --offline -p cognitive-controller --test phase3_slice_a_api
+cargo test --locked --offline -p cognitive-controller --test phase2_slice_b_api
+cargo test --locked --offline --test close01_close02_daemon_wiring
+cargo test --locked --offline --test next_level_ui_and_sse
+```
+
 ## Agent features lab · 2026-12-10
 
 ### 2026-12-11 post-restart acceptance

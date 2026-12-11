@@ -925,6 +925,29 @@ impl DurableStore {
             }
         }
 
+        if self.current_schema_version()? >= 19 {
+            let mut stmt = self.conn.prepare(
+                "SELECT u.run_id,r.title,u.due_ms,u.outcome_note,u.created_at_ms
+                 FROM routine_runs u JOIN routines r USING(routine_id)
+                 WHERE u.state='queued' AND u.due_ms IS NOT NULL
+                 ORDER BY u.due_ms,u.run_id LIMIT 100"
+            ).map_err(|e| ContractError::Storage(e.to_string()))?;
+            let entries = stmt.query_map([], |row| Ok(TodayEntry {
+                item_id: row.get(0)?,
+                item_kind: "routine_run".into(),
+                title: row.get(1)?,
+                due_sort_ms: row.get(2)?,
+                due_display: None,
+                reason_shown: row.get(3)?,
+                next_action: "view_routine_runs".into(),
+                source_refreshed_at_ms: row.get(4)?,
+                origin_inbox_id: None,
+            })).map_err(|e| ContractError::Storage(e.to_string()))?;
+            for entry in entries {
+                scheduled_items.push(entry.map_err(|e| ContractError::Storage(e.to_string()))?);
+            }
+        }
+
         scheduled_items.sort_by_key(|e| (e.due_sort_ms.unwrap_or(i64::MAX), e.item_id.clone()));
         undated_items.sort_by_key(|e| e.item_id.clone());
 

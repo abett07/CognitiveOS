@@ -4,7 +4,7 @@
 //! Verifies:
 //! 1. `GET /v1/worker/capabilities` fails closed with `401 Unauthorized` without a bearer token.
 //! 2. With a valid bearer token, `GET /v1/worker/capabilities` returns `200 OK` with
-//!    `schema_version: 18`, `asda_registry_revision: 1`, `active_asda_skills`, and
+//!    `schema_version: 19`, `asda_registry_revision: 1`, `active_asda_skills`, and
 //!    `asda_checkpoint_json` from the controller's authoritative SQLite store.
 //! 3. A worker deserializes `SkillAcquisitionRegistry::from_checkpoint_json` purely from the
 //!    HTTP response (zero direct SQLite access), builds `WorkerRuntime` with
@@ -129,7 +129,7 @@ async fn close01_close02_controller_capability_sync_no_llm_execution_and_revocat
         .json()
         .await
         .expect("decode WorkerCapabilitiesResponse");
-    assert_eq!(caps.schema_version, 18);
+    assert_eq!(caps.schema_version, 19);
     assert!(!caps.global_paused);
     assert!(caps.evolution_paused);
     assert_eq!(caps.asda_registry_revision, 1);
@@ -237,7 +237,7 @@ async fn close01_close02_controller_capability_sync_no_llm_execution_and_revocat
         .json()
         .await
         .expect("decode refreshed capabilities");
-    assert_eq!(refreshed_caps.schema_version, 18);
+    assert_eq!(refreshed_caps.schema_version, 19);
     assert_eq!(refreshed_caps.asda_registry_revision, 2);
     assert!(refreshed_caps.active_asda_skills.is_empty());
 

@@ -162,7 +162,7 @@ fn map_task_list_row(row: RawTaskListRow) -> Result<TaskListItem, ContractError>
 
 impl DurableStore {
     pub fn open(path: &Path) -> Result<Self, ContractError> {
-        Self::open_up_to_version(path, 18)
+        Self::open_up_to_version(path, 19)
     }
 
     pub fn open_up_to_version(path: &Path, max_version: i64) -> Result<Self, ContractError> {
@@ -428,6 +428,22 @@ impl DurableStore {
             tx.commit().map_err(world::storage)?;
         }
 
+        if current_ver < 19 && max_version >= 19 {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(world::storage)?;
+            // A second opener may have finished the ALTERs while we waited
+            // for this write reservation.
+            let applied: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=19)",
+                [], |row| row.get(0),
+            ).map_err(world::storage)?;
+            if !applied {
+                tx.execute_batch(include_str!("../../../migrations/0019_routine_task_briefings.sql"))
+                    .map_err(world::storage)?;
+            }
+            tx.commit().map_err(world::storage)?;
+        }
+
         Ok(Self {
             conn,
             db_path: path.to_path_buf(),
@@ -494,6 +510,9 @@ impl DurableStore {
     ) -> Result<GoalSummary, ContractError> {
         if req.request_id.starts_with(standing::REQUEST_PREFIX) {
             return Err(ContractError::InvalidState("standing goal request IDs are reserved".into()));
+        }
+        if req.request_id.starts_with("routine-briefing:") {
+            return Err(ContractError::InvalidState("routine briefing request IDs are reserved".into()));
         }
         let req_sha = req.canonical_request_sha256();
 
@@ -735,6 +754,7 @@ impl DurableStore {
                  FROM tasks t
                  JOIN goals g ON g.goal_id = t.goal_id
                  WHERE t.status IN ('queued', 'retry_wait')
+                   AND t.task_id NOT GLOB 'task-briefing-*'
                    AND t.next_eligible_at_ms <= ?1
                  ORDER BY (g.priority + MIN(50, MAX(0, (?1 - t.created_at_ms) / 60000))) DESC,
                           t.next_eligible_at_ms ASC,

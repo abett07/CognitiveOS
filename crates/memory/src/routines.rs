@@ -33,10 +33,9 @@
 //!   test honestly). A fixture test records a run and moves `draft -> tested`
 //!   only on a full pass. No side effects: no notifications, no artifacts,
 //!   no external calls.
-//! * `run-now` records a `queued` manual run. No executor exists in this
-//!   slice (the routine scheduler/executor is Phase 3 slice B), so a queued
-//!   run means "recorded, no work performed". `cancel` is eligible only for
-//!   `queued` runs: there is no executor to stop a running run yet.
+//! * Manual runs stay queued. Scheduled task briefings require a separate
+//!   version-bound activation and a local delivery receipt. Only queued
+//!   runs can be cancelled.
 //! * Responsibilities execute NOTHING in this slice. Their views carry
 //!   `execution_wired: false` and activation only records the owner-approved
 //!   `active` state; scheduling/execution wiring is a later slice.
@@ -46,6 +45,9 @@
 //!   (dependency-free: no chrono/cron crate in the lockfile) and steps
 //!   minute-by-minute in local time, so DST is honoured. Search is bounded
 //!   to 366 days; a schedule with no run inside that window is rejected.
+
+mod task_briefing;
+pub use task_briefing::TaskBriefingActivation;
 
 use cognitive_contracts::{sha256_hex, ContractError};
 use rusqlite::{params, OptionalExtension, Row, Transaction, TransactionBehavior};
@@ -1362,6 +1364,9 @@ impl DurableStore {
         now_ms: i64,
     ) -> Result<FixtureTestReport, ContractError> {
         self.ensure_storage_writable()?;
+        let run_id = self.next_id("run", now_ms, &format!("{routine_id}:fixture_test"));
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(storage)?;
         let view = self.get_routine(routine_id)?;
         if view.state != "draft" && view.state != "tested" {
             return Err(invalid(format!(
@@ -1393,6 +1398,7 @@ impl DurableStore {
             )
         };
         let run = self.record_routine_run(
+            &run_id,
             routine_id,
             "fixture_test",
             if passed { "succeeded" } else { "failed" },
@@ -1417,6 +1423,7 @@ impl DurableStore {
                 .map_err(storage)?;
         }
         let routine = self.get_routine(routine_id)?;
+        tx.commit().map_err(storage)?;
         Ok(FixtureTestReport {
             routine,
             passed,
@@ -1435,6 +1442,8 @@ impl DurableStore {
         now_ms: i64,
     ) -> Result<RoutineView, ContractError> {
         self.ensure_storage_writable()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(storage)?;
         let view = self.get_routine(routine_id)?;
         if view.state != "tested" {
             return Err(invalid(format!(
@@ -1454,7 +1463,9 @@ impl DurableStore {
                 params![next_run_ms, now_ms, routine_id],
             )
             .map_err(storage)?;
-        self.get_routine(routine_id)
+        let result = self.get_routine(routine_id)?;
+        tx.commit().map_err(storage)?;
+        Ok(result)
     }
 
     pub fn pause_routine(
@@ -1463,6 +1474,8 @@ impl DurableStore {
         now_ms: i64,
     ) -> Result<RoutineView, ContractError> {
         self.ensure_storage_writable()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(storage)?;
         let view = self.get_routine(routine_id)?;
         if view.state != "tested" && view.state != "scheduled" {
             return Err(invalid(format!(
@@ -1476,7 +1489,9 @@ impl DurableStore {
                 params![view.state, now_ms, routine_id],
             )
             .map_err(storage)?;
-        self.get_routine(routine_id)
+        let result = self.get_routine(routine_id)?;
+        tx.commit().map_err(storage)?;
+        Ok(result)
     }
 
     pub fn resume_routine(
@@ -1485,6 +1500,8 @@ impl DurableStore {
         now_ms: i64,
     ) -> Result<RoutineView, ContractError> {
         self.ensure_storage_writable()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(storage)?;
         let view = self.get_routine(routine_id)?;
         if view.state != "paused" {
             return Err(invalid(format!(
@@ -1503,7 +1520,13 @@ impl DurableStore {
                 }
             }
         };
-        let next_run_ms = if target == "scheduled" {
+        // A granted scheduler owns its persisted cursor, including an overdue
+        // occurrence. Resume lets the tick apply the owner's missed-run policy.
+        let has_cursor = self.current_schema_version()? >= 19 && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM routine_task_briefings WHERE routine_id=?1 AND version=?2)",
+            params![routine_id,view.version], |r| r.get::<_,bool>(0),
+        ).map_err(storage)?;
+        let next_run_ms = if target == "scheduled" && !has_cursor {
             routine_next_run_ms(&view.definition(), now_ms)?
         } else {
             view.next_run_ms
@@ -1514,7 +1537,9 @@ impl DurableStore {
                 params![target, next_run_ms, now_ms, routine_id],
             )
             .map_err(storage)?;
-        self.get_routine(routine_id)
+        let result = self.get_routine(routine_id)?;
+        tx.commit().map_err(storage)?;
+        Ok(result)
     }
 
     /// Edit replaces the definition wholesale: the prior version is
@@ -1668,12 +1693,14 @@ impl DurableStore {
                 view.state
             )));
         }
+        let run_id = self.next_id("run", now_ms, &format!("{routine_id}:manual"));
         let run = self.record_routine_run(
+            &run_id,
             routine_id,
             "manual",
             "queued",
             &[],
-            "manual run recorded; the routine executor (Phase 3 slice B) is not wired yet, so no work was performed",
+            "manual run recorded; manual occurrences have no execution grant",
             now_ms,
         )?;
         self.conn
@@ -1709,9 +1736,8 @@ impl DurableStore {
         Ok(rows)
     }
 
-    /// Cancel is eligible only for `queued` runs: with no executor in this
-    /// slice there is nothing that could stop a `running` run, so cancelling
-    /// one is honestly refused instead of pretended.
+    /// Cancel only before delivery. The write reservation serializes with
+    /// the local consumer so a late cancellation cannot rewrite its receipt.
     pub fn cancel_routine_run(
         &mut self,
         routine_id: &str,
@@ -1719,6 +1745,8 @@ impl DurableStore {
         now_ms: i64,
     ) -> Result<RoutineRunView, ContractError> {
         self.ensure_storage_writable()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(storage)?;
         let run = self
             .conn
             .query_row(
@@ -1740,18 +1768,20 @@ impl DurableStore {
         }
         self.conn
             .execute(
-                "UPDATE routine_runs SET state = 'cancelled', finished_at_ms = ?1 WHERE run_id = ?2",
+                "UPDATE routine_runs SET state = 'cancelled', outcome_note='Cancelled by owner', finished_at_ms = ?1 WHERE run_id = ?2",
                 params![now_ms, run_id],
             )
             .map_err(storage)?;
-        self.conn
+        let result = self.conn
             .query_row(
                 "SELECT run_id, routine_id, trigger, state, checklist_json, outcome_note, started_at_ms, finished_at_ms, created_at_ms
                  FROM routine_runs WHERE run_id = ?1",
                 [run_id],
                 routine_run_from_row,
             )
-            .map_err(storage)
+            .map_err(storage)?;
+        tx.commit().map_err(storage)?;
+        Ok(result)
     }
 
     pub fn disable_routine(
@@ -1823,7 +1853,8 @@ impl DurableStore {
     }
 
     fn record_routine_run(
-        &mut self,
+        &self,
+        run_id: &str,
         routine_id: &str,
         trigger: &str,
         state: &str,
@@ -1831,7 +1862,6 @@ impl DurableStore {
         outcome_note: &str,
         now_ms: i64,
     ) -> Result<RoutineRunView, ContractError> {
-        let run_id = self.next_id("run", now_ms, &format!("{routine_id}:{trigger}"));
         let finished = if state == "queued" { None } else { Some(now_ms) };
         self.conn
             .execute(
