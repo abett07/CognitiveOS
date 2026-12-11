@@ -44,7 +44,7 @@ use cognitive_memory::research_and_projects::{
 };
 use cognitive_memory::routines::{
     DeletionReceipt, FixtureTestReport, ResponsibilityVersionView, ResponsibilityView,
-    RoutineDefinition, RoutineRunView, RoutineVersionView, RoutineView, ValidationReport,
+    RoutineDefinition, RoutineRunView, RoutineVersionView, RoutineView, TaskBriefingActivation, ValidationReport,
 };
 use cognitive_memory::sync_assistant::NotificationView;
 use cognitive_memory::workspace_ui::{
@@ -158,6 +158,9 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
         routine_id: &str,
         now_ms: i64,
     ) -> Result<RoutineView, ContractError>;
+    fn activate_task_briefing(&mut self, id: &str, grant: &TaskBriefingActivation, now_ms: i64)
+        -> Result<RoutineView, ContractError>;
+    fn tick_task_briefings(&mut self, now_ms: i64) -> Result<(), ContractError>;
     fn pause_routine(
         &mut self,
         routine_id: &str,
@@ -703,6 +706,7 @@ pub(crate) fn extended_v1_routes() -> Router<ApiServerState> {
         )
         .route("/v1/routines/{id}/validate", post(handle_v1_validate_routine))
         .route("/v1/routines/{id}/test", post(handle_v1_test_routine))
+        .route("/v1/routines/{id}/activate-task-briefing", post(handle_activate_task_briefing))
         .route("/v1/routines/{id}/activate", post(handle_v1_activate_routine))
         .route("/v1/routines/{id}/pause", post(handle_v1_pause_routine))
         .route("/v1/routines/{id}/resume", post(handle_v1_resume_routine))
@@ -2420,6 +2424,16 @@ async fn handle_v1_activate_routine(
     ctl.activate_routine(&id, now_ms)
         .map(Json)
         .map_err(map_error_response)
+}
+
+async fn handle_activate_task_briefing(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+    Json(grant): Json<TaskBriefingActivation>,
+) -> Result<Json<RoutineView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.activate_task_briefing(&id, &grant, clock_or_system_ms(None))
+        .map(Json).map_err(map_error_response)
 }
 
 async fn handle_v1_pause_routine(

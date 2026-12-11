@@ -61,7 +61,7 @@ pub struct NotificationView {
     pub dismissed_at_ms: Option<i64>,
 }
 
-fn in_quiet_hours(hour: u8, start: u8, end: u8) -> bool {
+pub(crate) fn in_quiet_hours(hour: u8, start: u8, end: u8) -> bool {
     if start < end {
         (start..end).contains(&hour)
     } else if start > end {

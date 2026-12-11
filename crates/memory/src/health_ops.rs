@@ -305,6 +305,7 @@ impl DurableStore {
                 "SELECT required_capability
                  FROM tasks
                  WHERE status IN ('queued', 'retry_wait')
+                   AND task_id NOT GLOB 'task-briefing-*'
                    AND next_eligible_at_ms <= ?1
                  ORDER BY next_eligible_at_ms ASC, created_at_ms ASC
                  LIMIT 1",

@@ -1356,6 +1356,16 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
         self.store.activate_routine(routine_id, now_ms)
     }
 
+    fn activate_task_briefing(
+        &mut self, id: &str, grant: &cognitive_memory::routines::TaskBriefingActivation, now_ms: i64,
+    ) -> Result<cognitive_memory::routines::RoutineView, ContractError> {
+        self.store.activate_task_briefing(id, grant, now_ms)
+    }
+
+    fn tick_task_briefings(&mut self, now_ms: i64) -> Result<(), ContractError> {
+        self.store.tick_task_briefings(now_ms)
+    }
+
     fn pause_routine(
         &mut self,
         routine_id: &str,
