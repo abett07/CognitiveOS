@@ -11,7 +11,7 @@ use cognitive_contracts::ops::{
     ReviewDecisionRequest, ReviewDecisionResult, ReviewQueueItem,
 };
 use cognitive_contracts::{ContractError, ProposedAction, TaskStatus};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
 use crate::{DurableStore, MemoryEntryInput};
 
@@ -845,13 +845,17 @@ impl DurableStore {
                 fallback_capability,
                 decided_by,
             } => {
-                // §16.3 Row 4: Preserve goal and record who selected the fallback route or cancelled.
-                let cur: (String, i64, String, Option<String>) = self
+                // Hold the write reservation from the version check through the decision.
+                let tx = self
                     .conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|e| ContractError::Storage(e.to_string()))?;
+                let cur: (String, i64, String, Option<String>, i64) = tx
                     .query_row(
-                        "SELECT status, version, required_capability, status_reason FROM tasks WHERE task_id = ?1",
+                        "SELECT status, version, required_capability, status_reason, lease_generation
+                         FROM tasks WHERE task_id = ?1",
                         params![task_id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                     )
                     .optional()
                     .map_err(|e| ContractError::Storage(e.to_string()))?
@@ -869,12 +873,32 @@ impl DurableStore {
                     return Err(ContractError::InvalidState("resolve this task with cogctl acquisition".into()));
                 }
 
+                let status = TaskStatus::parse(&cur.0)?;
+                if !matches!(status, TaskStatus::Queued | TaskStatus::Blocked) {
+                    return Err(ContractError::InvalidState(format!(
+                        "task '{task_id}' is no longer eligible for capability review"
+                    )));
+                }
+
+                if action == "cancel" {
+                    let reason = format!("cancelled_by:{decided_by}");
+                    Self::persist_task_cancellation(
+                        &tx, task_id, status, cur.4, &reason, now_ms,
+                    )?;
+                    tx.execute(
+                        "UPDATE tasks SET route_selected_by = ?1 WHERE task_id = ?2",
+                        params![decided_by, task_id],
+                    )
+                    .map_err(|e| ContractError::Storage(e.to_string()))?;
+                    tx.commit().map_err(|e| ContractError::Storage(e.to_string()))?;
+                    return Ok(ReviewDecisionResult {
+                        committed: true,
+                        current_state_note: reason,
+                        task_status: Some(TaskStatus::Cancelled),
+                    });
+                }
+
                 let (next_status, next_cap, reason) = match action.as_str() {
-                    "cancel" => (
-                        TaskStatus::Cancelled,
-                        cur.2,
-                        format!("cancelled_by:{decided_by}"),
-                    ),
                     "select_fallback" => {
                         let cap = fallback_capability
                             .clone()
@@ -892,8 +916,7 @@ impl DurableStore {
                     ),
                 };
 
-                let updated = self
-                    .conn
+                let updated = tx
                     .execute(
                         "UPDATE tasks
                          SET status = ?1,
@@ -914,6 +937,7 @@ impl DurableStore {
                         ],
                     )
                     .map_err(|e| ContractError::Storage(e.to_string()))?;
+                tx.commit().map_err(|e| ContractError::Storage(e.to_string()))?;
 
                 Ok(ReviewDecisionResult {
                     committed: updated == 1,

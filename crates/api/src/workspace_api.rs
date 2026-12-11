@@ -173,6 +173,7 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
         &mut self,
         routine_id: &str,
         def: &RoutineDefinition,
+        expected_version: Option<i64>,
         now_ms: i64,
     ) -> Result<RoutineView, ContractError>;
     fn list_routine_versions(
@@ -209,15 +210,14 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
         routine_id: &str,
         now_ms: i64,
     ) -> Result<DeletionReceipt, ContractError>;
-    /// `Automate` thread-send path: creates an incomplete `draft` routine
-    /// from a bare owner message (objective + thread scope only). The only
-    /// path that creates an incomplete record, by design.
-    fn create_routine_draft_from_message(
+    /// Persists the Automate message, routine draft and replay receipt together.
+    fn send_automate_draft(
         &mut self,
         thread_id: &str,
         content: &str,
+        idempotency_key: &str,
         now_ms: i64,
-    ) -> Result<RoutineView, ContractError>;
+    ) -> Result<(ConversationMessageView, String, bool), ContractError>;
 
     fn create_responsibility(
         &mut self,
@@ -269,6 +269,7 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
         &mut self,
         responsibility_id: &str,
         def: &RoutineDefinition,
+        expected_version: Option<i64>,
         now_ms: i64,
     ) -> Result<ResponsibilityView, ContractError>;
     fn list_responsibility_versions(
@@ -485,7 +486,13 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
         now_ms: i64,
     ) -> Result<(), ContractError>;
     fn list_decisions(&self, scope: &str) -> Result<Vec<DecisionJournalEntry>, ContractError>;
-    fn generate_period_review(&self, scope: &str) -> Result<PeriodReviewSummary, ContractError>;
+    fn generate_period_review(
+        &self,
+        scope: &str,
+        period: &str,
+        timezone: &str,
+        now_ms: i64,
+    ) -> Result<PeriodReviewSummary, ContractError>;
     fn sync_external_connector(
         &mut self,
         connector_id: &str,
@@ -905,6 +912,13 @@ struct RoutineListQuery {
     limit: Option<usize>,
 }
 
+/// Supply the version read from the record to reject a stale definition edit.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DefinitionEditQuery {
+    expected_version: Option<i64>,
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct WorkspaceQuery {
     thread_id: Option<String>,
@@ -916,6 +930,14 @@ struct WorkspaceQuery {
 struct ScopeQuery {
     scope: Option<String>,
     topic: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PeriodReviewQuery {
+    scope: Option<String>,
+    topic: Option<String>,
+    period: Option<String>,
+    timezone: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2144,6 +2166,8 @@ fn render_intelligence_for(
     ctl: &dyn ExtendedWorkspaceHost,
     scope: &str,
     topic: &str,
+    period: &str,
+    timezone: &str,
     announcement: Option<&str>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let sources = ctl
@@ -2157,7 +2181,8 @@ fn render_intelligence_for(
         .build_cited_research_report(scope, topic, &claims)
         .map_err(map_error_response)?;
     let decisions = ctl.list_decisions(scope).map_err(map_error_response)?;
-    let review = ctl.generate_period_review(scope).map_err(map_error_response)?;
+    let review = ctl.generate_period_review(scope, period, timezone, clock_or_system_ms(None))
+        .map_err(map_error_response)?;
     Ok(Html(render_intelligence_html(
         scope,
         &report,
@@ -2170,12 +2195,19 @@ fn render_intelligence_for(
 
 async fn handle_dash_intelligence(
     State(state): State<ApiServerState>,
-    Query(q): Query<ScopeQuery>,
+    Query(q): Query<PeriodReviewQuery>,
 ) -> Result<Html<String>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let scope = q.scope.as_deref().unwrap_or("personal");
     let topic = q.topic.as_deref().unwrap_or("Workspace Synthesis");
     let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
-    render_intelligence_for(ctl.as_ref(), scope, topic, None)
+    render_intelligence_for(
+        ctl.as_ref(),
+        scope,
+        topic,
+        q.period.as_deref().unwrap_or("weekly"),
+        q.timezone.as_deref().unwrap_or("Etc/UTC"),
+        None,
+    )
 }
 
 async fn handle_dash_ingest_research(
@@ -2191,6 +2223,8 @@ async fn handle_dash_ingest_research(
         ctl.as_ref(),
         &form.scope,
         "Workspace Synthesis",
+        "weekly",
+        "Etc/UTC",
         Some(&format!("Ingested {} rev {}", res.source_id, res.revision)),
     )
 }
@@ -2218,6 +2252,8 @@ async fn handle_dash_record_decision(
         ctl.as_ref(),
         &form.scope,
         "Workspace Synthesis",
+        "weekly",
+        "Etc/UTC",
         Some(&format!("Recorded decision {}", form.decision_id)),
     )
 }
@@ -2296,7 +2332,8 @@ async fn handle_v1_dismiss_notification(
 // All lifecycle posts use server time only: no client clock is accepted
 // (SEC-P2-01). Creates/edits take a structured `RoutineDefinition`; the
 // store rejects incomplete or ambiguous definitions (422, nothing
-// persisted) and nothing here auto-activates.
+// persisted) and nothing here auto-activates. A PUT with
+// `?expected_version=N` also rejects a stale definition with 422.
 
 async fn handle_v1_create_routine(
     State(state): State<ApiServerState>,
@@ -2331,11 +2368,12 @@ async fn handle_v1_get_routine(
 async fn handle_v1_edit_routine(
     State(state): State<ApiServerState>,
     AxumPath(id): AxumPath<String>,
+    Query(query): Query<DefinitionEditQuery>,
     Json(body): Json<RoutineDefinition>,
 ) -> Result<Json<RoutineView>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(None);
     let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
-    ctl.edit_routine(&id, &body, now_ms)
+    ctl.edit_routine(&id, &body, query.expected_version, now_ms)
         .map(Json)
         .map_err(map_error_response)
 }
@@ -2496,11 +2534,12 @@ async fn handle_v1_get_responsibility(
 async fn handle_v1_edit_responsibility(
     State(state): State<ApiServerState>,
     AxumPath(id): AxumPath<String>,
+    Query(query): Query<DefinitionEditQuery>,
     Json(body): Json<RoutineDefinition>,
 ) -> Result<Json<ResponsibilityView>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let now_ms = clock_or_system_ms(None);
     let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
-    ctl.edit_responsibility(&id, &body, now_ms)
+    ctl.edit_responsibility(&id, &body, query.expected_version, now_ms)
         .map(Json)
         .map_err(map_error_response)
 }
@@ -2832,39 +2871,27 @@ async fn handle_v1_thread_send(
             let n = THREAD_SEND_AUTO_KEY_COUNTER.fetch_add(1, Ordering::Relaxed);
             format!("auto-{id}-{nanos}-{n}")
         });
-    // Phase 3 slice A: `automate` creates a routine DRAFT only. The owner
-    // message is persisted, a draft routine is recorded with the message as
-    // its objective, and NO task is submitted, nothing is scheduled, and
-    // nothing is activated. The draft must be completed, fixture-tested,
-    // and explicitly activated before anything runs. Automate sends are not
-    // idempotency-replayed in this slice: each POST records a distinct
-    // draft (the idempotency table assumes a goal/task pair).
     if mode == ThreadMode::Automate {
-        if body.content.trim().is_empty() {
-            return Err(map_error_response(ContractError::InvalidState(
-                "thread message content must not be empty".to_string(),
-            )));
-        }
         let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
-        let message = ctl
-            .append_thread_message(&id, "owner", &body.content, None, now_ms)
+        let (message, draft_id, replayed) = ctl
+            .send_automate_draft(&id, &body.content, &idempotency_key, now_ms)
             .map_err(map_error_response)?;
-        let draft = ctl
-            .create_routine_draft_from_message(&id, &body.content, now_ms)
-            .map_err(map_error_response)?;
-        let draft_id = draft.routine_id.clone();
         return Ok(Json(ThreadSendResponse {
             message,
             goal_id: String::new(),
             task_id: String::new(),
             task_status: TaskStatus::Blocked,
-            replayed: false,
+            replayed,
             idempotency_key,
             mode: mode.as_str().to_string(),
             routine_draft_id: Some(draft_id.clone()),
-            note: format!(
-                "automate mode: created routine draft {draft_id} (state draft, definition incomplete -- complete it, fixture-test it, and explicitly activate it before anything runs); no task was submitted and nothing is scheduled"
-            ),
+            note: if replayed {
+                format!("automate mode: replayed the original send for routine draft {draft_id}")
+            } else {
+                format!(
+                    "automate mode: created routine draft {draft_id} (state draft, definition incomplete -- complete it, fixture-test it, and explicitly activate it before anything runs); no task was submitted and nothing is scheduled"
+                )
+            },
         }));
     }
     let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
@@ -3151,11 +3178,16 @@ async fn handle_v1_record_decision(
 
 async fn handle_v1_period_review(
     State(state): State<ApiServerState>,
-    Query(q): Query<ScopeQuery>,
+    Query(q): Query<PeriodReviewQuery>,
 ) -> Result<Json<PeriodReviewSummary>, (StatusCode, Json<ApiErrorEnvelope>)> {
     let scope = q.scope.as_deref().unwrap_or("personal");
     let ctl = lock_controller(&state.controller).map_err(map_error_response)?;
-    ctl.generate_period_review(scope)
+    ctl.generate_period_review(
+        scope,
+        q.period.as_deref().unwrap_or("weekly"),
+        q.timezone.as_deref().unwrap_or("Etc/UTC"),
+        clock_or_system_ms(None),
+    )
         .map(Json)
         .map_err(map_error_response)
 }

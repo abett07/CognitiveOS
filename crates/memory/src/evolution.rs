@@ -616,17 +616,22 @@ impl DurableStore {
         run_id: &str,
         now_ms: i64,
     ) -> Result<DreamRunView, ContractError> {
-        let updated = self
+        self.ensure_storage_writable()?;
+        let tx = self
             .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+        // Consumers claim queued work and persist its output in one write
+        // transaction. A cancel can win before the claim, never after it.
+        tx
             .execute(
-                "UPDATE dream_runs SET status = 'cancelled', updated_at_ms = ?1 WHERE run_id = ?2",
+                "UPDATE dream_runs SET status = 'cancelled', updated_at_ms = ?1,
+                    summary = 'cancelled_by_owner_before_claim'
+                 WHERE run_id = ?2 AND status = 'queued'",
                 params![now_ms, run_id],
             )
             .map_err(|e| ContractError::Storage(e.to_string()))?;
-        if updated == 0 {
-            return Err(ContractError::NotFound(format!("dream run '{run_id}'")));
-        }
-        self.conn
+        let run = tx
             .query_row(
                 "SELECT run_id, idempotency_key, kind, scope, status, budget_tokens, tokens_used,
                         summary, created_at_ms, updated_at_ms
@@ -647,7 +652,17 @@ impl DurableStore {
                     })
                 },
             )
-            .map_err(|e| ContractError::Storage(e.to_string()))
+            .optional()
+            .map_err(|e| ContractError::Storage(e.to_string()))?
+            .ok_or_else(|| ContractError::NotFound(format!("dream run '{run_id}'")))?;
+        if run.status != "cancelled" {
+            return Err(ContractError::InvalidState(format!(
+                "dream run '{run_id}' cannot be cancelled from status '{}'",
+                run.status
+            )));
+        }
+        tx.commit().map_err(|e| ContractError::Storage(e.to_string()))?;
+        Ok(run)
     }
 
     pub fn list_dream_runs(&self, scope: Option<&str>) -> Result<Vec<DreamRunView>, ContractError> {

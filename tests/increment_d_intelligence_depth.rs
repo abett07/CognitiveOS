@@ -382,7 +382,7 @@ fn research_citations_change_diffs_project_boards_reviews_and_career_analytics()
                 confirm_request_id: "conf-rev".into(),
                 inbox_id: inbox.inbox_id,
                 title: "Publish report".into(),
-                due_local_date: Some("2026-12-12".into()),
+                due_local_date: Some("1970-01-02".into()),
                 due_at_ms: None,
                 is_all_day: true,
                 timezone: "America/Chicago".into(),
@@ -400,7 +400,7 @@ fn research_citations_change_diffs_project_boards_reviews_and_career_analytics()
     store.move_project_item_lane("pi-1", "done", 1_050).unwrap();
     assert_eq!(store.get_project_board("proj-cog").unwrap().items[0].lane, "done");
 
-    let review = store.generate_period_review("projects.cog").unwrap();
+    let review = store.generate_period_review("projects.cog", "weekly", "Etc/UTC", 2_000).unwrap();
     assert_eq!(review.open_goal_ids, vec![g.goal_id]);
     assert_eq!(review.open_commitment_ids.len(), 1);
 

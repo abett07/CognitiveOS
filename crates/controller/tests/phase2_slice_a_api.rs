@@ -30,6 +30,11 @@ fn now_ms() -> i64 {
 
 fn test_router() -> (TempDir, Router, ApiServerState) {
     let tmp = TempDir::new().expect("tempdir");
+    let (router, state) = reopen_router(&tmp);
+    (tmp, router, state)
+}
+
+fn reopen_router(tmp: &TempDir) -> (Router, ApiServerState) {
     let db_path = tmp.path().join("controller.db");
     let sandbox = tmp.path().join("sandbox");
     let svc = ControllerService::open(
@@ -39,7 +44,7 @@ fn test_router() -> (TempDir, Router, ApiServerState) {
     .expect("open controller");
     let state = ApiServerState::new(svc, TOKEN.to_string());
     let router = build_authenticated_router(state.clone());
-    (tmp, router, state)
+    (router, state)
 }
 
 /// Router with one pending-review approval already seeded in the store
@@ -374,6 +379,158 @@ async fn commitments_list_snooze_reschedule_cancel_roundtrip() {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn impossible_commitment_dates_leave_inbox_and_due_state_intact_after_reopen() {
+    let (tmp, router, state) = test_router();
+    let captured_at = 1_950_000_000_000_i64;
+    let (status, inbox) = call(
+        router.clone(),
+        authed("POST", "/v1/inbox", json!({
+            "request": {
+                "request_id": "calendar-capture", "raw_text": "Renew lab permit",
+                "source": "test", "scope": "calendar.personal", "owner_timezone": "America/Chicago"
+            },
+            "now_ms": captured_at
+        })),
+    ).await;
+    assert_eq!(status, StatusCode::OK);
+    let confirm = |date: &str, instant| json!({
+        "request": {
+            "confirm_request_id": "calendar-confirm", "inbox_id": inbox["inbox_id"],
+            "title": "Renew lab permit", "due_local_date": date, "due_at_ms": instant,
+            "is_all_day": true, "timezone": "America/Chicago"
+        },
+        "now_ms": captured_at + 1
+    });
+    for date in ["2031-02-29", "2100-02-29", "2032-09-31", "2032-01-00", "2032-13-01", "2032-02-29-extra"] {
+        let (status, error) = call(router.clone(), authed("POST", "/v1/inbox/confirm", confirm(date, None::<i64>))).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{date}: {error}");
+        assert!(error.to_string().contains("YYYY-MM-DD"));
+    }
+    drop(router);
+    drop(state);
+    let (router, state) = reopen_router(&tmp);
+    let (_, items) = call(router.clone(), authed_empty("GET", "/v1/inbox")).await;
+    assert_eq!(items, json!([inbox]));
+    let (_, commitments) = call(router.clone(), authed_empty("GET", "/v1/commitments")).await;
+    assert_eq!(commitments, json!([]));
+
+    let valid = confirm("2032-02-29", None);
+    let (status, commitment) = call(router.clone(), authed("POST", "/v1/inbox/confirm", valid.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{commitment}");
+    assert_eq!(commitment["due_local_date"], "2032-02-29");
+    assert_eq!(commitment["due_at_ms"], 1_961_679_600_000_i64);
+    assert_eq!(commitment["scope"], "calendar.personal");
+    let id = commitment["commitment_id"].as_str().unwrap();
+    let reschedule = format!("/v1/commitments/{id}/reschedule");
+    for explicit_instant in [None, Some(4_000_000_000_000_i64)] {
+        let (status, _) = call(router.clone(), authed("POST", &reschedule, json!({
+            "due_local_date": "2032-11-31", "due_at_ms": explicit_instant
+        }))).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let (status, _) = call(router.clone(), authed("POST", "/v1/inbox/confirm",
+        confirm("2032-02-30", Some(1_961_679_600_000_i64)))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    drop(router);
+    drop(state);
+
+    let (router, _) = reopen_router(&tmp);
+    let (status, replay) = call(router.clone(), authed("POST", "/v1/inbox/confirm", valid)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(replay, commitment);
+    let (_, items) = call(router.clone(), authed_empty("GET", "/v1/inbox")).await;
+    assert_eq!(items[0]["linked_commitment_id"], id);
+    let (_, commitments) = call(router, authed_empty("GET", "/v1/commitments")).await;
+    assert_eq!(commitments, json!([commitment]));
+}
+
+#[tokio::test]
+async fn capability_review_cancellation_matches_direct_route_after_reopen() {
+    let (tmp, router, state) = test_router();
+    let submit = |key: &str, scope: &str| authed("POST", "/v1/goals", json!({
+        "request": {
+            "request_id": key, "owner": "owner", "scope": scope, "goal_kind": "classify_note",
+            "input_ref": "note:lab", "input_bytes": [76, 97, 98], "priority": 50
+        },
+        "now_ms": 1_000
+    }));
+    let (status, review_goal) = call(router.clone(), submit("goal-review-cancel", "notes.local")).await;
+    assert_eq!(status, StatusCode::OK, "{review_goal}");
+    let (status, direct_goal) = call(router.clone(), submit("goal-direct-cancel", "notes.local")).await;
+    assert_eq!(status, StatusCode::OK, "{direct_goal}");
+    let (status, other_goal) = call(router.clone(), submit("goal-unrelated", "notes.other")).await;
+    assert_eq!(status, StatusCode::OK, "{other_goal}");
+    let task_id = review_goal["task_id"].as_str().unwrap();
+    let (status, queue) = call(router.clone(), authed_empty("GET", "/v1/review")).await;
+    assert_eq!(status, StatusCode::OK);
+    let item = queue["items"].as_array().unwrap().iter()
+        .find(|item| item["review_id"] == task_id).unwrap();
+    let (status, second_queue) = call(router.clone(), authed_empty("GET", "/v1/review")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(second_queue["items"].as_array().unwrap().contains(item));
+    let decision = |action: &str, timestamp| json!({
+        "decision": {
+            "decision_kind": "reroute_or_cancel_task", "task_id": task_id,
+            "expected_version": item["version"], "action": action, "decided_by": "owner"
+        },
+        "now_ms": timestamp
+    });
+    let mut unauthenticated = authed("POST", "/v1/review/decide", decision("cancel", 2_000));
+    unauthenticated.headers_mut().remove("authorization");
+    assert_eq!(call(router.clone(), unauthenticated).await.0, StatusCode::UNAUTHORIZED);
+    let version = item["version"].as_i64().unwrap();
+    let dashboard_cancel = || Request::builder()
+        .method("POST")
+        .uri("/dashboard/review/decide")
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .header("host", "127.0.0.1")
+        .header("origin", "http://127.0.0.1")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(format!(
+            "category=blocked_worker_capability&review_id={task_id}&expected_version={version}&choice=cancel&now_ms=2000"
+        )))
+        .unwrap();
+    let (status, page) = call(router.clone(), dashboard_cancel()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page["raw"].as_str().unwrap().contains("committed=true"));
+    let direct_id = direct_goal["task_id"].as_str().unwrap();
+    let (status, result) = call(router.clone(), authed("POST", &format!("/v1/tasks/{direct_id}/cancel"), json!({
+        "reason": "owner cancelled comparable task", "now_ms": 2_500
+    }))).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["already_terminal"], false);
+    drop(router);
+    drop(state);
+
+    let (router, _) = reopen_router(&tmp);
+    let (status, page) = call(router.clone(), dashboard_cancel()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page["raw"].as_str().unwrap().contains("committed=false"));
+    for action in ["cancel", "select_fallback"] {
+        let (status, stale) = call(router.clone(), authed("POST", "/v1/review/decide", decision(action, 3_000))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(stale["committed"], false);
+        assert_eq!(stale["task_status"], "cancelled");
+    }
+    for before in [&review_goal, &direct_goal] {
+        let goal_id = before["goal_id"].as_str().unwrap();
+        let (status, goal) = call(router.clone(), authed_empty("GET", &format!("/v1/goals/{goal_id}"))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(goal["goal_status"], "cancelled");
+        assert_eq!(goal["task_status"], "cancelled");
+        assert_eq!(goal["attempt_count"], 0);
+    }
+    let (_, tasks) = call(router.clone(), authed_empty("GET", "/v1/tasks?status=cancelled")).await;
+    let task = tasks.as_array().unwrap().iter().find(|task| task["task_id"] == task_id).unwrap();
+    assert_eq!(task["version"], version + 1);
+    assert_eq!(task["last_event"]["to_status"], "cancelled");
+    assert_eq!(task["last_event"]["recorded_at_ms"], 2_000);
+    let other_id = other_goal["goal_id"].as_str().unwrap();
+    let (_, other_after) = call(router, authed_empty("GET", &format!("/v1/goals/{other_id}"))).await;
+    assert_eq!(other_after, other_goal);
 }
 
 #[tokio::test]

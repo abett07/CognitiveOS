@@ -1376,9 +1376,10 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
         &mut self,
         routine_id: &str,
         def: &cognitive_memory::routines::RoutineDefinition,
+        expected_version: Option<i64>,
         now_ms: i64,
     ) -> Result<cognitive_memory::routines::RoutineView, ContractError> {
-        self.store.edit_routine(routine_id, def, now_ms)
+        self.store.edit_routine(routine_id, def, expected_version, now_ms)
     }
 
     fn list_routine_versions(
@@ -1429,13 +1430,14 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
         self.store.delete_routine(routine_id, now_ms)
     }
 
-    fn create_routine_draft_from_message(
+    fn send_automate_draft(
         &mut self,
         thread_id: &str,
         content: &str,
+        idempotency_key: &str,
         now_ms: i64,
-    ) -> Result<cognitive_memory::routines::RoutineView, ContractError> {
-        self.store.create_routine_draft_from_message(thread_id, content, now_ms)
+    ) -> Result<(cognitive_memory::workspace_ui::ConversationMessageView, String, bool), ContractError> {
+        self.store.send_automate_draft(thread_id, content, idempotency_key, now_ms)
     }
 
     fn create_responsibility(
@@ -1513,9 +1515,10 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
         &mut self,
         responsibility_id: &str,
         def: &cognitive_memory::routines::RoutineDefinition,
+        expected_version: Option<i64>,
         now_ms: i64,
     ) -> Result<cognitive_memory::routines::ResponsibilityView, ContractError> {
-        self.store.edit_responsibility(responsibility_id, def, now_ms)
+        self.store.edit_responsibility(responsibility_id, def, expected_version, now_ms)
     }
 
     fn list_responsibility_versions(
@@ -1869,8 +1872,11 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
     fn generate_period_review(
         &self,
         scope: &str,
+        period: &str,
+        timezone: &str,
+        now_ms: i64,
     ) -> Result<cognitive_memory::research_and_projects::PeriodReviewSummary, ContractError> {
-        self.store.generate_period_review(scope)
+        self.store.generate_period_review(scope, period, timezone, now_ms)
     }
 
     fn sync_external_connector(

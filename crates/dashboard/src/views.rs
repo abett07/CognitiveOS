@@ -707,13 +707,40 @@ pub fn render_intelligence_html(
 
     html.push_str("<section aria-labelledby=\"rev-heading\">\n<h2 id=\"rev-heading\">Source-Linked Period Review</h2>\n");
     html.push_str(&format!(
-        "<p>Scope: <strong>{sc}</strong> | Completed Goals: {cg} | Open Goals: {og} | Completed Commitments: {cc} | Open Commitments: {oc}</p>\n",
-        sc = html_escape(&period_review.scope),
-        cg = period_review.completed_goal_ids.len(),
-        og = period_review.open_goal_ids.len(),
-        cc = period_review.completed_commitment_ids.len(),
-        oc = period_review.open_commitment_ids.len(),
+        "<form method=\"get\" action=\"/dashboard/intelligence\">\
+         <input type=\"hidden\" name=\"scope\" value=\"{scope}\">\
+         <input type=\"hidden\" name=\"topic\" value=\"{topic}\">\
+         <label>Period <select name=\"period\">\
+         <option value=\"weekly\"{week}>This week</option>\
+         <option value=\"monthly\"{month}>This month</option></select></label>\
+         <label>Time zone (IANA) <input name=\"timezone\" value=\"{zone}\" required></label>\
+         <button type=\"submit\">Update review</button></form>\n\
+         <p>{start} to {end} (end date excluded), {zone}. Unresolved overdue commitments carry forward.</p>\n",
+        scope = html_escape(&period_review.scope),
+        topic = html_escape(&report.topic),
+        week = if period_review.period == "weekly" { " selected" } else { "" },
+        month = if period_review.period == "monthly" { " selected" } else { "" },
+        zone = html_escape(&period_review.timezone),
+        start = html_escape(&period_review.start_local_date),
+        end = html_escape(&period_review.end_local_date_exclusive),
     ));
+    for (label, ids) in [
+        ("Overdue commitments", &period_review.overdue_commitment_ids),
+        ("Upcoming commitments", &period_review.upcoming_commitment_ids),
+        ("Undated commitments added this period", &period_review.undated_commitment_ids),
+        ("Completed commitments", &period_review.completed_commitment_ids),
+        ("Completed goals", &period_review.completed_goal_ids),
+        ("Open goals added this period", &period_review.open_goal_ids),
+    ] {
+        html.push_str(&format!("<h3>{label} ({})</h3>\n", ids.len()));
+        if !ids.is_empty() {
+            html.push_str("<ul>\n");
+            for id in ids {
+                html.push_str(&format!("<li><code>{}</code></li>\n", html_escape(id)));
+            }
+            html.push_str("</ul>\n");
+        }
+    }
     html.push_str("</section>\n");
     html.push_str(&page_tail("/dashboard/intelligence"));
     html

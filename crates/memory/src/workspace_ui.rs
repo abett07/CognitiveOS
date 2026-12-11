@@ -233,7 +233,7 @@ impl DurableStore {
     /// Phase 1 slice B: `mode` is the request mode (`ask` / `research` /
     /// `work` / `automate` / `learn` / `auto`, parsed by
     /// `ThreadMode::parse`). Unknown modes are rejected. `automate` and
-    /// `learn` are *stored* here — the send endpoint rejects them at intake
+    /// `learn` can be stored here — the send endpoint handles them separately
     /// and the worker fails such tasks closed — so this store primitive
     /// stays usable if a future backend ever implements them.
     pub fn submit_thread_message_task(
@@ -257,20 +257,7 @@ impl DurableStore {
         }
         let mode = ThreadMode::parse(mode)?;
         let thread = self.get_thread(thread_id)?;
-        self.conn
-            .execute(
-                "CREATE TABLE IF NOT EXISTS thread_send_idempotency (
-                    thread_id TEXT NOT NULL,
-                    idempotency_key TEXT NOT NULL,
-                    message_id TEXT NOT NULL,
-                    goal_id TEXT NOT NULL,
-                    task_id TEXT NOT NULL,
-                    created_at_ms INTEGER NOT NULL,
-                    PRIMARY KEY (thread_id, idempotency_key)
-                )",
-                [],
-            )
-            .map_err(storage)?;
+        self.ensure_thread_send_tables()?;
         self.ensure_thread_message_mode_table()?;
 
         if let Some((message_id, goal_id, task_id)) = self
@@ -329,7 +316,22 @@ impl DurableStore {
         let event_id = self.next_id("evt", now_ms, &task_id);
         let link_id = self.next_id("link", now_ms, &task_id);
 
-        let tx = self.conn.transaction().map_err(storage)?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        // Serialize a new task send with Automate before either path writes.
+        let has_draft_send: bool = tx.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM automate_draft_sends
+                 WHERE thread_id = ?1 AND scope = ?2 AND idempotency_key = ?3
+             )",
+            params![thread_id, thread.scope, idempotency_key],
+            |r| r.get(0),
+        ).map_err(storage)?;
+        if has_draft_send {
+            return Err(ContractError::ConflictingRequestId {
+                request_id: idempotency_key.into(),
+            });
+        }
         tx.execute(
             "INSERT INTO conversation_messages (message_id, thread_id, role, content, model_id, created_at_ms)
              VALUES (?1, ?2, 'owner', ?3, NULL, ?4)",
@@ -373,6 +375,32 @@ impl DurableStore {
             replayed: false,
             mode: mode.as_str().to_string(),
         })
+    }
+
+    pub(crate) fn ensure_thread_send_tables(&self) -> Result<(), ContractError> {
+        // Keep existing schema versions readable, as with thread_message_modes.
+        self.conn
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS thread_send_idempotency (
+                    thread_id TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL,
+                    message_id TEXT NOT NULL,
+                    goal_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    created_at_ms INTEGER NOT NULL,
+                    PRIMARY KEY (thread_id, idempotency_key)
+                );
+                 CREATE TABLE IF NOT EXISTS automate_draft_sends (
+                    thread_id TEXT NOT NULL REFERENCES conversation_threads(thread_id) ON DELETE CASCADE,
+                    scope TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL,
+                    message_id TEXT NOT NULL REFERENCES conversation_messages(message_id) ON DELETE CASCADE,
+                    routine_id TEXT NOT NULL,
+                    content_sha256 TEXT NOT NULL,
+                    PRIMARY KEY (thread_id, scope, idempotency_key)
+                );",
+            )
+            .map_err(storage)
     }
 
     fn ensure_thread_message_mode_table(&self) -> Result<(), ContractError> {
