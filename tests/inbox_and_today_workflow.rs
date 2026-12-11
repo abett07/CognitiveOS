@@ -394,3 +394,67 @@ fn recurring_reminders_dst_transitions_snooze_quiet_hours_and_outage_digest() {
     assert!(post_restart_tick.delivered_occurrences.is_empty());
     assert!(post_restart_tick.catchup_digest.is_none());
 }
+
+#[test]
+fn international_due_dates_match_independent_zoneinfo_oracle_after_restart() {
+    let root = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let db = root.path().join("international.db");
+    let now = 1_797_000_000_000;
+    let fixtures = [
+        ("Pacific/Auckland", 1_835_380_800_000, 1_846_011_600_000),
+        ("Pacific/Kiritimati", 1_835_377_200_000, 1_846_004_400_000),
+        ("Europe/Berlin", 1_835_424_000_000, 1_846_047_600_000),
+        ("Asia/Kolkata", 1_835_407_800_000, 1_846_035_000_000),
+        ("Australia/Lord_Howe", 1_835_388_000_000, 1_846_017_000_000),
+    ];
+    let mut ids = Vec::new();
+    {
+        let mut store = DurableStore::open(&db).unwrap();
+        for (i, (tz, feb, jul)) in fixtures.iter().enumerate() {
+            let inbox = store.capture_inbox_item(&CaptureInboxRequest {
+                request_id: format!("tz-inbox-{i}"), raw_text: "Synthetic follow-up".into(),
+                source: "synthetic".into(), scope: "career.inbox".into(), url_ref: None,
+                owner_timezone: (*tz).into(),
+            }, now).unwrap();
+            let req = ConfirmCommitmentRequest {
+                confirm_request_id: format!("tz-confirm-{i}"), inbox_id: inbox.inbox_id,
+                title: "Synthetic follow-up".into(), due_local_date: Some("2028-02-29".into()),
+                due_at_ms: None, is_all_day: true, timezone: (*tz).into(),
+            };
+            let record = store.confirm_inbox_commitment(&req, now).unwrap();
+            assert_eq!(record.due_at_ms, Some(*feb), "{tz}");
+            assert_eq!(store.confirm_inbox_commitment(&req, now).unwrap().commitment_id, record.commitment_id);
+            let updated = store.reschedule_commitment(&record.commitment_id, Some("2028-07-01"), None, now).unwrap();
+            assert_eq!(updated.due_at_ms, Some(*jul), "{tz}");
+            ids.push((record.commitment_id, *jul));
+        }
+        let bad = store.capture_inbox_item(&CaptureInboxRequest {
+            request_id: "bad-tz".into(), raw_text: "Synthetic invalid timezone".into(),
+            source: "synthetic".into(), scope: "career.inbox".into(), url_ref: None,
+            owner_timezone: "Invalid/Zone".into(),
+        }, now);
+        assert!(bad.is_err());
+    }
+    let store = DurableStore::open(&db).unwrap();
+    for (id, instant) in ids {
+        let record = store.get_commitment(&id).unwrap();
+        assert_eq!(record.due_at_ms, Some(instant));
+        assert_eq!(record.due_local_date.as_deref(), Some("2028-07-01"));
+    }
+}
+
+#[test]
+fn international_wall_clock_gap_fold_and_invalid_zone() {
+    let resolve = |y,m,d,h,min,tz,skip,fold| local_wall_to_utc_ms(y,m,d,h,min,tz,skip,fold);
+    assert_eq!(resolve(2026,3,29,2,30,"Europe/Berlin","skip","first_occurrence"), None);
+    let shifted = resolve(2026,3,29,2,30,"Europe/Berlin","shift_forward","first_occurrence");
+    assert_eq!(shifted, resolve(2026,3,29,3,0,"Europe/Berlin","skip","first_occurrence"));
+    assert!(shifted.is_some());
+    let early = resolve(2026,10,25,2,30,"Europe/Berlin","skip","first_occurrence").unwrap();
+    let late = resolve(2026,10,25,2,30,"Europe/Berlin","skip","second_occurrence").unwrap();
+    assert_eq!(late-early, 3_600_000);
+    let early = resolve(2026,4,5,1,45,"Australia/Lord_Howe","skip","first_occurrence").unwrap();
+    let late = resolve(2026,4,5,1,45,"Australia/Lord_Howe","skip","second_occurrence").unwrap();
+    assert_eq!(late-early, 1_800_000);
+    assert_eq!(resolve(2028,2,29,9,0,"Invalid/Zone","skip","first_occurrence"), None);
+}

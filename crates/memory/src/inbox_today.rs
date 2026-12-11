@@ -7,9 +7,8 @@ use cognitive_contracts::ops::{
 use cognitive_contracts::ContractError;
 use rusqlite::{params, OptionalExtension};
 
-use crate::DurableStore;
+use crate::{routines::TzInfo, DurableStore};
 
-const MS_PER_MINUTE: i64 = 60_000;
 const MS_PER_HOUR: i64 = 3_600_000;
 const MS_PER_DAY: i64 = 86_400_000;
 
@@ -45,7 +44,8 @@ impl DurableStore {
         self.ensure_storage_writable()?;
 
         let (proposed_title, proposed_local_date, date_ambiguous) =
-            propose_deterministic_title_and_date(&req.raw_text, &req.owner_timezone, now_ms);
+            propose_deterministic_title_and_date(&req.raw_text,
+                utc_ms_to_local_date_and_weekday(now_ms, &req.owner_timezone)?);
 
         let inbox_id = self.next_id("inb", now_ms, &req.request_id);
         self.conn
@@ -147,6 +147,7 @@ impl DurableStore {
         req: &ConfirmCommitmentRequest,
         now_ms: i64,
     ) -> Result<CommitmentRecord, ContractError> {
+        load_zone(&req.timezone)?;
         let due_date = req
             .due_local_date
             .as_deref()
@@ -363,7 +364,7 @@ impl DurableStore {
             )));
         }
         let new_due_ms = now_ms + snooze_ms;
-        let (y, m, d, _) = utc_ms_to_local_date_and_weekday(new_due_ms, &current.timezone);
+        let (y, m, d, _) = utc_ms_to_local_date_and_weekday(new_due_ms, &current.timezone)?;
         let new_date = format!("{y:04}-{m:02}-{d:02}");
         self.conn
             .execute(
@@ -412,7 +413,7 @@ impl DurableStore {
         }
         let (new_date, new_ms) = match (due_at_ms, due_date) {
             (Some(ms), _) => {
-                let (y, m, d, _) = utc_ms_to_local_date_and_weekday(ms, &current.timezone);
+                let (y, m, d, _) = utc_ms_to_local_date_and_weekday(ms, &current.timezone)?;
                 (format!("{y:04}-{m:02}-{d:02}"), Some(ms))
             }
             (None, Some((y, m, d))) => {
@@ -505,6 +506,7 @@ impl DurableStore {
         spec: &RecurringReminderSpec,
         now_ms: i64,
     ) -> Result<(), ContractError> {
+        load_zone(&spec.timezone)?;
         self.conn
             .execute(
                 "INSERT INTO recurring_reminders (
@@ -650,7 +652,8 @@ impl DurableStore {
         let mut digest_candidates: Vec<(String, String)> = Vec::new();
 
         for (occ_key, title, tz, catchup_policy, q_start, q_end, sched_ms, _snooze_ms) in due_rows {
-            let cur_local_hour = utc_ms_to_local_hour(now_ms, &tz);
+            // Legacy invalid zone records remain undelivered rather than guessing UTC.
+            let Ok(cur_local_hour) = utc_ms_to_local_hour(now_ms, &tz) else { continue; };
             if in_quiet_hours(cur_local_hour, q_start, q_end) {
                 self.conn
                     .execute(
@@ -790,7 +793,7 @@ impl DurableStore {
         owner_timezone: &str,
         now_ms: i64,
     ) -> Result<TodayView, ContractError> {
-        let (y, m, d, _) = utc_ms_to_local_date_and_weekday(now_ms, owner_timezone);
+        let (y, m, d, _) = utc_ms_to_local_date_and_weekday(now_ms, owner_timezone)?;
         let owner_local_date = format!("{y:04}-{m:02}-{d:02}");
 
         let mut scheduled_items = Vec::new();
@@ -967,7 +970,7 @@ impl DurableStore {
     }
 }
 
-// --- Pure Rust Civil Calendar & US IANA Timezone / DST Helpers ---
+// --- Pure Rust Civil Calendar & IANA Timezone / DST Helpers ---
 
 pub(crate) fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
     let y = i64::from(y) - if m <= 2 { 1 } else { 0 };
@@ -998,130 +1001,45 @@ fn weekday_from_days(days: i64) -> u32 {
     (days + 4).rem_euclid(7) as u32
 }
 
-fn nth_sunday_of_month(year: i32, month: u32, nth: u32) -> u32 {
-    let first_days = days_from_civil(year, month, 1);
-    let first_wd = weekday_from_days(first_days);
-    let first_sunday = 1 + (7 - first_wd) % 7;
-    first_sunday + (nth - 1) * 7
+fn load_zone(tz: &str) -> Result<TzInfo, ContractError> {
+    TzInfo::load(tz).map_err(ContractError::InvalidState)
 }
 
-#[derive(Clone, Copy)]
-struct ZoneRule {
-    std_offset_minutes: i64,
-    us_dst: bool,
-}
-
-fn parse_zone_rule(tz: &str) -> ZoneRule {
-    match tz {
-        "America/Chicago" => ZoneRule {
-            std_offset_minutes: -360,
-            us_dst: true,
-        },
-        "America/New_York" => ZoneRule {
-            std_offset_minutes: -300,
-            us_dst: true,
-        },
-        "America/Denver" => ZoneRule {
-            std_offset_minutes: -420,
-            us_dst: true,
-        },
-        "America/Los_Angeles" => ZoneRule {
-            std_offset_minutes: -480,
-            us_dst: true,
-        },
-        _ => ZoneRule {
-            std_offset_minutes: 0,
-            us_dst: false,
-        },
-    }
-}
-
-fn utc_offset_minutes_at(utc_ms: i64, rule: ZoneRule) -> i64 {
-    if !rule.us_dst {
-        return rule.std_offset_minutes;
-    }
-    let approx_year = civil_from_days(utc_ms.div_euclid(MS_PER_DAY)).0;
-    let spring_day = nth_sunday_of_month(approx_year, 3, 2);
-    // 02:00 local standard time -> UTC
-    let dst_start_utc = days_from_civil(approx_year, 3, spring_day) * MS_PER_DAY
-        + 2 * MS_PER_HOUR
-        - rule.std_offset_minutes * MS_PER_MINUTE;
-
-    let fall_day = nth_sunday_of_month(approx_year, 11, 1);
-    // 02:00 local DST time (std + 60m) -> UTC
-    let dst_end_utc = days_from_civil(approx_year, 11, fall_day) * MS_PER_DAY
-        + 2 * MS_PER_HOUR
-        - (rule.std_offset_minutes + 60) * MS_PER_MINUTE;
-
-    if utc_ms >= dst_start_utc && utc_ms < dst_end_utc {
-        rule.std_offset_minutes + 60
-    } else {
-        rule.std_offset_minutes
-    }
-}
-
-fn utc_ms_to_local_date_and_weekday(utc_ms: i64, tz: &str) -> (i32, u32, u32, u32) {
-    let rule = parse_zone_rule(tz);
-    let offset_min = utc_offset_minutes_at(utc_ms, rule);
-    let local_ms = utc_ms + offset_min * MS_PER_MINUTE;
+fn utc_ms_to_local_date_and_weekday(utc_ms: i64, tz: &str)
+    -> Result<(i32, u32, u32, u32), ContractError>
+{
+    let zone = load_zone(tz)?;
+    let local_ms = utc_ms.checked_add(i64::from(zone.offset_at(utc_ms.div_euclid(1000))) * 1000)
+        .ok_or_else(|| ContractError::InvalidState("local timestamp overflow".into()))?;
     let local_days = local_ms.div_euclid(MS_PER_DAY);
     let (y, m, d) = civil_from_days(local_days);
-    (y, m, d, weekday_from_days(local_days))
+    Ok((y, m, d, weekday_from_days(local_days)))
 }
 
-fn utc_ms_to_local_hour(utc_ms: i64, tz: &str) -> u8 {
-    let rule = parse_zone_rule(tz);
-    let offset_min = utc_offset_minutes_at(utc_ms, rule);
-    let local_ms = utc_ms + offset_min * MS_PER_MINUTE;
-    let ms_of_day = local_ms.rem_euclid(MS_PER_DAY);
-    (ms_of_day / MS_PER_HOUR) as u8
+fn utc_ms_to_local_hour(utc_ms: i64, tz: &str) -> Result<u8, ContractError> {
+    let zone = load_zone(tz)?;
+    let local_ms = utc_ms.checked_add(i64::from(zone.offset_at(utc_ms.div_euclid(1000))) * 1000)
+        .ok_or_else(|| ContractError::InvalidState("local timestamp overflow".into()))?;
+    Ok((local_ms.rem_euclid(MS_PER_DAY) / MS_PER_HOUR) as u8)
 }
 
-/// Converts local `(y, m, d, hour, minute)` into UTC epoch ms, explicitly applying
-/// `skipped_hour_policy` (`shift_forward` | `skip`) and `repeated_hour_policy`
-/// (`first_occurrence` | `second_occurrence`) on US DST transition Sundays (§16.2).
+/// Converts a valid local civil time using the installed IANA TZif data.
+/// Gaps shift to the first valid instant or skip, and folds select the
+/// earlier or later instant, according to the explicit reminder policies.
 pub fn local_wall_to_utc_ms(
-    y: i32,
-    m: u32,
-    d: u32,
-    hour: u8,
-    minute: u8,
-    tz: &str,
-    skipped_policy: &str,
-    repeated_policy: &str,
+    y: i32, m: u32, d: u32, hour: u8, minute: u8, tz: &str,
+    skipped_policy: &str, repeated_policy: &str,
 ) -> Option<i64> {
-    let rule = parse_zone_rule(tz);
-    let base_day_ms = days_from_civil(y, m, d) * MS_PER_DAY;
-    let wall_ms =
-        base_day_ms + i64::from(hour) * MS_PER_HOUR + i64::from(minute) * MS_PER_MINUTE;
-
-    if rule.us_dst {
-        let spring_sunday = nth_sunday_of_month(y, 3, 2);
-        if m == 3 && d == spring_sunday && hour == 2 {
-            // 02:00..02:59 does not exist on spring-forward Sunday
-            if skipped_policy == "skip" {
-                return None;
-            }
-            // `shift_forward`: jump to 03:00 DST instant (which equals 02:00 standard -> UTC)
-            return Some(base_day_ms + 2 * MS_PER_HOUR - rule.std_offset_minutes * MS_PER_MINUTE);
-        }
-
-        let fall_sunday = nth_sunday_of_month(y, 11, 1);
-        if m == 11 && d == fall_sunday && hour == 1 {
-            // 01:00..01:59 occurs twice: first in DST (std + 60m), then in standard
-            let offset_min = if repeated_policy == "second_occurrence" {
-                rule.std_offset_minutes
-            } else {
-                rule.std_offset_minutes + 60
-            };
-            return Some(wall_ms - offset_min * MS_PER_MINUTE);
-        }
-    }
-
-    // Standard single-valued instant: test DST offset first, verify round-trip
-    let cand_std = wall_ms - rule.std_offset_minutes * MS_PER_MINUTE;
-    let actual_off = utc_offset_minutes_at(cand_std, rule);
-    Some(wall_ms - actual_off * MS_PER_MINUTE)
+    if parse_ymd(&format!("{y:04}-{m:02}-{d:02}")) != Some((y,m,d))
+        || hour > 23 || minute > 59
+        || !matches!(skipped_policy, "shift_forward" | "skip")
+        || !matches!(repeated_policy, "first_occurrence" | "second_occurrence")
+    { return None; }
+    let wall = days_from_civil(y,m,d).checked_mul(86_400)?
+        .checked_add(i64::from(hour)*3600 + i64::from(minute)*60)?;
+    load_zone(tz).ok()?.resolve_wall_seconds(wall,
+        skipped_policy == "shift_forward", repeated_policy == "second_occurrence")?
+        .checked_mul(1000)
 }
 
 fn in_quiet_hours(cur_hour: u8, start: Option<u8>, end: Option<u8>) -> bool {
@@ -1160,7 +1078,7 @@ pub(crate) fn validate_due_local_date(s: &str) -> Result<(i32, u32, u32), Contra
     })
 }
 
-fn resolve_due_local_date(date: (i32, u32, u32), timezone: &str) -> Result<i64, ContractError> {
+pub(crate) fn resolve_due_local_date(date: (i32, u32, u32), timezone: &str) -> Result<i64, ContractError> {
     let (y, m, d) = date;
     local_wall_to_utc_ms(y, m, d, 9, 0, timezone, "shift_forward", "first_occurrence").ok_or_else(
         || ContractError::InvalidState("could not resolve due_local_date at 09:00 local time".into()),
@@ -1169,8 +1087,7 @@ fn resolve_due_local_date(date: (i32, u32, u32), timezone: &str) -> Result<i64, 
 
 fn propose_deterministic_title_and_date(
     raw_text: &str,
-    owner_timezone: &str,
-    now_ms: i64,
+    local_date_and_weekday: (i32, u32, u32, u32),
 ) -> (String, Option<String>, bool) {
     let trimmed = raw_text.trim().trim_end_matches('.');
     let title = if trimmed.len() > 80 {
@@ -1180,7 +1097,7 @@ fn propose_deterministic_title_and_date(
     };
 
     let lower = raw_text.to_ascii_lowercase();
-    let (y, m, d, cur_wd) = utc_ms_to_local_date_and_weekday(now_ms, owner_timezone);
+    let (y, m, d, cur_wd) = local_date_and_weekday;
     let cur_days = days_from_civil(y, m, d);
 
     // Check explicit YYYY-MM-DD token

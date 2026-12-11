@@ -989,6 +989,29 @@ impl TzInfo {
         candidates.chain(skips).min()?.checked_mul(1_000)
     }
 
+    /// Resolve a local wall clock using all actual zone offsets. A fold selects
+    /// its earlier/later UTC instant; a gap shifts to the transition instant
+    /// only when explicitly requested. No guessed UTC fallback.
+    pub(crate) fn resolve_wall_seconds(
+        &self, wall: i64, shift_forward: bool, second_occurrence: bool,
+    ) -> Option<i64> {
+        let candidates = self.types.iter().filter_map(|&(offset, _)| {
+            let utc = wall.checked_sub(i64::from(offset))?;
+            (self.offset_at(utc) == offset).then_some(utc)
+        });
+        let chosen = if second_occurrence { candidates.max() } else { candidates.min() };
+        if chosen.is_some() || !shift_forward {
+            return chosen;
+        }
+        self.transitions.iter().filter_map(|&(utc, _)| {
+            if utc.abs_diff(wall) > 2 * 86_400 { return None; }
+            let prev = utc.checked_sub(1)?;
+            let before = prev.checked_add(i64::from(self.offset_at(prev)))?;
+            let after = utc.checked_add(i64::from(self.offset_at(utc)))?;
+            (before < wall && wall < after).then_some(utc)
+        }).min()
+    }
+
     /// UTC instant as civil time in this zone.
     pub fn utc_to_civil(&self, utc_secs: i64) -> Civil {
         civil_from_unix(utc_secs + i64::from(self.offset_at(utc_secs)))

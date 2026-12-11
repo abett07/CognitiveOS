@@ -2,6 +2,10 @@
 
 The canonical checkout is the repository root. Read [AGENTS.md](AGENTS.md), the [task board](docs/task-board.md), and the [master specification](CognitiveOS_v3_Coding_Agent_Master_Prompt%20%281%29.md). Use one writer per worktree.
 
+## DOT-QA-032 international civil dates · 2026-12-11
+
+[Host: Ubuntu 26.04.1 Workstation] Isolated branch lab/timezone-repair-next-20261211 starts at qualified 9c513e7. Systematic debugging found that inbox_today silently treated every zone outside four US zones as UTC. Ponytail/Karpathy: reuse the existing installed TZif parser and resolve a local wall clock by matching real offsets, including gaps and folds. Reject unknown zones, validate Career date+zone before capturing an Inbox row, and retain existing explicit reminder policies. Napkin: disposable ext4 fixtures and reopened records. Independent Python zoneinfo oracle generated fixed epoch expectations for Auckland, Kiritimati, Berlin, Kolkata and Lord Howe; add non-US folds/gaps and persisted confirmation/reschedule regression. Existing TZif reader ignores the POSIX footer beyond explicit transitions; this slice does not claim support beyond that coverage. Qualification pending; no deploy. Continue responsibility execution, remote Strata and Dream/Evolution as separate slices after test gate.
+
 ## Isolated routine scheduler · 2026-12-11
 
 [Host: Ubuntu 26.04.1 Workstation] Branch `lab/routines-next-20261211` began clean at `fd9b595`. Owner-selected Slice B is the first execution slice. The canonical Dot repair queue was inspected read-only. The integrated regression job is outside the visible PID namespace. This session reserves the build window for that job.
