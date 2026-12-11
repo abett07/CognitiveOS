@@ -1489,6 +1489,16 @@ impl cognitive_api::ExtendedWorkspaceHost for ControllerService {
         self.store.activate_responsibility(responsibility_id, now_ms)
     }
 
+    fn activate_responsibility_followup(&mut self, id: &str,
+        grant: &cognitive_memory::routines::ResponsibilityFollowupActivation, now_ms: i64)
+        -> Result<cognitive_memory::routines::ResponsibilityView, ContractError> {
+        self.store.activate_responsibility_followup(id,grant,now_ms)
+    }
+
+    fn tick_responsibility_followups(&mut self, now_ms: i64) -> Result<(), ContractError> {
+        self.store.tick_responsibility_followups(now_ms)
+    }
+
     fn pause_responsibility(
         &mut self,
         responsibility_id: &str,

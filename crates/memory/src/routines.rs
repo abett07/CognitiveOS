@@ -47,6 +47,8 @@
 //!   to 366 days; a schedule with no run inside that window is rejected.
 
 mod task_briefing;
+mod responsibility_followup;
+pub use responsibility_followup::ResponsibilityFollowupActivation;
 pub use task_briefing::TaskBriefingActivation;
 
 use cognitive_contracts::{sha256_hex, ContractError};
@@ -329,8 +331,7 @@ pub struct ResponsibilityView {
     pub version: i64,
     pub definition_complete: bool,
     pub validation_notes: Vec<String>,
-    /// Always `false` in this slice: responsibilities execute nothing yet.
-    /// Scheduling/execution wiring is a later slice.
+    /// True only for an active or paused explicitly granted local follow-up.
     pub execution_wired: bool,
     pub next_run_ms: Option<i64>,
     pub last_run_ms: Option<i64>,
@@ -2077,7 +2078,7 @@ impl DurableStore {
         &self,
         responsibility_id: &str,
     ) -> Result<ResponsibilityView, ContractError> {
-        self.conn
+        let mut view = self.conn
             .query_row(
                 &format!(
                     "SELECT {RESPONSIBILITY_COLUMNS} FROM responsibilities WHERE responsibility_id = ?1"
@@ -2089,7 +2090,9 @@ impl DurableStore {
             .map_err(storage)?
             .ok_or_else(|| {
                 ContractError::NotFound(format!("responsibility {responsibility_id}"))
-            })
+            })?;
+        view.execution_wired = self.followup_wired(&view)?;
+        Ok(view)
     }
 
     /// Lists responsibilities, newest-updated first. Deleted records are
@@ -2113,7 +2116,7 @@ impl DurableStore {
             ),
         };
         let mut stmt = self.conn.prepare(&sql).map_err(storage)?;
-        let rows = if state.is_some() {
+        let mut rows = if state.is_some() {
             stmt.query_map(params![param, limit as i64], responsibility_view_from_row)
         } else {
             stmt.query_map([limit as i64], responsibility_view_from_row)
@@ -2121,6 +2124,7 @@ impl DurableStore {
         .map_err(storage)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(storage)?;
+        for view in &mut rows { view.execution_wired = self.followup_wired(view)?; }
         Ok(rows)
     }
 
@@ -2154,6 +2158,8 @@ impl DurableStore {
         now_ms: i64,
     ) -> Result<ResponsibilityView, ContractError> {
         self.ensure_storage_writable()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(storage)?;
         let view = self.get_responsibility(responsibility_id)?;
         if view.state != "draft" {
             return Err(invalid(format!(
@@ -2169,13 +2175,15 @@ impl DurableStore {
             )));
         }
         let next_run_ms = routine_next_run_ms(&view.definition(), now_ms)?;
-        self.conn
+        tx
             .execute(
                 "UPDATE responsibilities SET state = 'active', next_run_ms = ?1, updated_at_ms = ?2 WHERE responsibility_id = ?3",
                 params![next_run_ms, now_ms, responsibility_id],
             )
             .map_err(storage)?;
-        self.get_responsibility(responsibility_id)
+        let result = self.get_responsibility(responsibility_id)?;
+        tx.commit().map_err(storage)?;
+        Ok(result)
     }
 
     pub fn pause_responsibility(
@@ -2184,6 +2192,8 @@ impl DurableStore {
         now_ms: i64,
     ) -> Result<ResponsibilityView, ContractError> {
         self.ensure_storage_writable()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(storage)?;
         let view = self.get_responsibility(responsibility_id)?;
         if view.state != "active" {
             return Err(invalid(format!(
@@ -2191,13 +2201,15 @@ impl DurableStore {
                 view.state
             )));
         }
-        self.conn
+        tx
             .execute(
                 "UPDATE responsibilities SET state = 'paused', paused_from = 'active', updated_at_ms = ?1 WHERE responsibility_id = ?2",
                 params![now_ms, responsibility_id],
             )
             .map_err(storage)?;
-        self.get_responsibility(responsibility_id)
+        let result = self.get_responsibility(responsibility_id)?;
+        tx.commit().map_err(storage)?;
+        Ok(result)
     }
 
     pub fn resume_responsibility(
@@ -2206,6 +2218,8 @@ impl DurableStore {
         now_ms: i64,
     ) -> Result<ResponsibilityView, ContractError> {
         self.ensure_storage_writable()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(storage)?;
         let view = self.get_responsibility(responsibility_id)?;
         if view.state != "paused" {
             return Err(invalid(format!(
@@ -2214,13 +2228,15 @@ impl DurableStore {
             )));
         }
         let next_run_ms = routine_next_run_ms(&view.definition(), now_ms)?;
-        self.conn
+        tx
             .execute(
                 "UPDATE responsibilities SET state = 'active', paused_from = NULL, next_run_ms = ?1, updated_at_ms = ?2 WHERE responsibility_id = ?3",
                 params![next_run_ms, now_ms, responsibility_id],
             )
             .map_err(storage)?;
-        self.get_responsibility(responsibility_id)
+        let result = self.get_responsibility(responsibility_id)?;
+        tx.commit().map_err(storage)?;
+        Ok(result)
     }
 
     pub fn complete_responsibility(
@@ -2229,6 +2245,8 @@ impl DurableStore {
         now_ms: i64,
     ) -> Result<ResponsibilityView, ContractError> {
         self.ensure_storage_writable()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(storage)?;
         let view = self.get_responsibility(responsibility_id)?;
         if view.state != "active" && view.state != "paused" {
             return Err(invalid(format!(
@@ -2236,13 +2254,15 @@ impl DurableStore {
                 view.state
             )));
         }
-        self.conn
+        tx
             .execute(
                 "UPDATE responsibilities SET state = 'completed', updated_at_ms = ?1 WHERE responsibility_id = ?2",
                 params![now_ms, responsibility_id],
             )
             .map_err(storage)?;
-        self.get_responsibility(responsibility_id)
+        let result = self.get_responsibility(responsibility_id)?;
+        tx.commit().map_err(storage)?;
+        Ok(result)
     }
 
     pub fn disable_responsibility(
@@ -2251,6 +2271,8 @@ impl DurableStore {
         now_ms: i64,
     ) -> Result<ResponsibilityView, ContractError> {
         self.ensure_storage_writable()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(storage)?;
         let view = self.get_responsibility(responsibility_id)?;
         if !matches!(
             view.state.as_str(),
@@ -2261,13 +2283,15 @@ impl DurableStore {
                 view.state
             )));
         }
-        self.conn
+        tx
             .execute(
                 "UPDATE responsibilities SET state = 'disabled', updated_at_ms = ?1 WHERE responsibility_id = ?2",
                 params![now_ms, responsibility_id],
             )
             .map_err(storage)?;
-        self.get_responsibility(responsibility_id)
+        let result = self.get_responsibility(responsibility_id)?;
+        tx.commit().map_err(storage)?;
+        Ok(result)
     }
 
     /// Edit replaces the definition wholesale: the prior version is
@@ -2410,13 +2434,15 @@ impl DurableStore {
         now_ms: i64,
     ) -> Result<DeletionReceipt, ContractError> {
         self.ensure_storage_writable()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(storage)?;
         let view = self.get_responsibility(responsibility_id)?;
         if view.state == "deleted" {
             return Err(invalid(format!(
                 "responsibility {responsibility_id} is already deleted"
             )));
         }
-        self.conn
+        tx
             .execute(
                 "UPDATE responsibilities SET state = 'deleted', updated_at_ms = ?1 WHERE responsibility_id = ?2",
                 params![now_ms, responsibility_id],
@@ -2431,13 +2457,18 @@ impl DurableStore {
             )
             .map_err(storage)?
             + 1;
+        let runs_retained = if self.current_schema_version()? >= 20 {
+            tx.query_row("SELECT count(*) FROM responsibility_followup_runs WHERE responsibility_id=?1",
+                [responsibility_id], |r| r.get::<_,i64>(0)).map_err(storage)?
+        } else { 0 };
+        tx.commit().map_err(storage)?;
         Ok(DeletionReceipt {
             record_id: responsibility_id.to_string(),
             kind: "responsibility".to_string(),
             deleted_at_ms: now_ms,
             versions_retained,
-            runs_retained: 0,
-            note: "soft-deleted: the record and its prior versions are retained for audit; responsibilities record no runs in this slice, so runs_retained is 0".to_string(),
+            runs_retained,
+            note: "soft-deleted: record, prior versions and any follow-up receipts are retained for audit".to_string(),
         })
     }
 }

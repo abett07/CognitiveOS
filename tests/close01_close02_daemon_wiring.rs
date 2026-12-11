@@ -129,7 +129,7 @@ async fn close01_close02_controller_capability_sync_no_llm_execution_and_revocat
         .json()
         .await
         .expect("decode WorkerCapabilitiesResponse");
-    assert_eq!(caps.schema_version, 19);
+    assert_eq!(caps.schema_version, 20);
     assert!(!caps.global_paused);
     assert!(caps.evolution_paused);
     assert_eq!(caps.asda_registry_revision, 1);
@@ -237,7 +237,7 @@ async fn close01_close02_controller_capability_sync_no_llm_execution_and_revocat
         .json()
         .await
         .expect("decode refreshed capabilities");
-    assert_eq!(refreshed_caps.schema_version, 19);
+    assert_eq!(refreshed_caps.schema_version, 20);
     assert_eq!(refreshed_caps.asda_registry_revision, 2);
     assert!(refreshed_caps.active_asda_skills.is_empty());
 

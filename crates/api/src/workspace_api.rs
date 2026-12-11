@@ -248,6 +248,10 @@ pub trait ExtendedWorkspaceHost: Send + 'static {
         responsibility_id: &str,
         now_ms: i64,
     ) -> Result<ResponsibilityView, ContractError>;
+    fn activate_responsibility_followup(&mut self, id: &str,
+        grant: &cognitive_memory::routines::ResponsibilityFollowupActivation, now_ms: i64)
+        -> Result<ResponsibilityView, ContractError>;
+    fn tick_responsibility_followups(&mut self, now_ms: i64) -> Result<(), ContractError>;
     fn pause_responsibility(
         &mut self,
         responsibility_id: &str,
@@ -738,6 +742,10 @@ pub(crate) fn extended_v1_routes() -> Router<ApiServerState> {
         .route(
             "/v1/responsibilities/{id}/activate",
             post(handle_v1_activate_responsibility),
+        )
+        .route(
+            "/v1/responsibilities/{id}/activate-followup",
+            post(handle_activate_responsibility_followup),
         )
         .route(
             "/v1/responsibilities/{id}/pause",
@@ -2589,6 +2597,16 @@ async fn handle_v1_activate_responsibility(
     ctl.activate_responsibility(&id, now_ms)
         .map(Json)
         .map_err(map_error_response)
+}
+
+async fn handle_activate_responsibility_followup(
+    State(state): State<ApiServerState>,
+    AxumPath(id): AxumPath<String>,
+    Json(grant): Json<cognitive_memory::routines::ResponsibilityFollowupActivation>,
+) -> Result<Json<ResponsibilityView>, (StatusCode, Json<ApiErrorEnvelope>)> {
+    let mut ctl = lock_controller(&state.controller).map_err(map_error_response)?;
+    ctl.activate_responsibility_followup(&id, &grant, clock_or_system_ms(None))
+        .map(Json).map_err(map_error_response)
 }
 
 async fn handle_v1_pause_responsibility(

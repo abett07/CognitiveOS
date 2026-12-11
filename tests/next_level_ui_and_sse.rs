@@ -177,7 +177,7 @@ fn sse_events_stream_enforces_auth_and_honors_last_event_id() {
         "missing Last-Event-ID echo in body: {body}"
     );
     assert!(
-        body.contains("\"schema_version\":19"),
+        body.contains("\"schema_version\":20"),
         "missing schema_version in body: {body}"
     );
 

@@ -1209,3 +1209,30 @@ async fn task_briefing_requires_authenticated_exact_tested_definition() {
     assert_eq!(status, StatusCode::OK, "{activated}");
     assert_eq!(activated["state"], "scheduled");
 }
+
+#[tokio::test]
+async fn responsibility_followup_grant_requires_authentication_scope_and_revision() {
+    let (_tmp, router) = test_router();
+    let definition = routine_def_with(json!({
+        "allowed_sources":["inbox"],"requires_approval_for":[],
+        "expected_output":"local_overdue_commitment_followup_v1",
+        "approval_boundary":"read-only scoped commitments; local notification only"
+    }));
+    let (status, created) = call(router.clone(),authed("POST","/v1/responsibilities",definition)).await;
+    assert_eq!(status,StatusCode::OK,"{created}");
+    let path=format!("/v1/responsibilities/{}",created["responsibility_id"].as_str().unwrap());
+    let activate=format!("{path}/activate-followup");
+    let grant=json!({"expected_version":1,"scope":"personal","quiet_start_hour":22,"quiet_end_hour":7});
+    assert_eq!(call(router.clone(),unauthed("POST",&activate)).await.0,StatusCode::UNAUTHORIZED);
+    for (key,value) in [("scope",json!("other")),("expected_version",json!(2)),("quiet_end_hour",json!(24))] {
+        let mut denied=grant.clone();denied[key]=value;
+        assert_eq!(call(router.clone(),authed("POST",&activate,denied)).await.0,StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let (status,active)=call(router.clone(),authed("POST",&activate,grant)).await;
+    assert_eq!(status,StatusCode::OK,"{active}");
+    assert_eq!(active["execution_wired"],true);
+    assert_eq!(active["state"],"active");
+    let (status,paused)=call(router,authed_empty("POST",&format!("{path}/pause"))).await;
+    assert_eq!(status,StatusCode::OK,"{paused}");
+    assert_eq!(paused["state"],"paused");
+}

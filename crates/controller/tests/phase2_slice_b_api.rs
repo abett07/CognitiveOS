@@ -607,7 +607,7 @@ fn search_like_fallback_on_pre_v17_store_and_backfill_on_upgrade() {
     // Reopen at latest (v19): the migration backfills the FTS indexes, so
     // the pre-migration rows are searchable through the FTS path too.
     let store = DurableStore::open(&db_path).expect("upgrade to v19");
-    assert_eq!(store.current_schema_version().expect("v19 schema"), 19);
+    assert_eq!(store.current_schema_version().expect("v20 schema"), 20);
     let hits = store.universal_search(&["personal"], "quokka", 10).expect("v17 search");
     assert!(
         hits.iter().any(|h| h.entity_kind == "artifact" && h.entity_id == "art-v16"),

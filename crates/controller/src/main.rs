@@ -91,6 +91,12 @@ async fn run_standing_scheduler(state: ApiServerState, seconds: u64) -> Result<(
         if let Err(error) = routine_result {
             tracing::warn!(%error, "scheduled task briefing failed");
         }
+        let followup_result = state.controller.lock()
+            .map_err(|_| anyhow!("controller lock poisoned"))?
+            .tick_responsibility_followups(now_unix_ms());
+        if let Err(error) = followup_result {
+            tracing::warn!(%error, "responsibility follow-up tick failed");
+        }
         let dream_result = state
             .controller
             .lock()
