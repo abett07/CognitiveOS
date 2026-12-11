@@ -132,6 +132,69 @@ fn routine_def_with(patch: Value) -> Value {
 }
 
 #[tokio::test]
+async fn stale_definition_edits_are_rejected_after_controller_reopen() {
+    let (tmp, router) = test_router();
+    let mut paths = Vec::new();
+    for (collection, id_field) in [
+        ("/v1/routines", "routine_id"),
+        ("/v1/responsibilities", "responsibility_id"),
+    ] {
+        let (status, created) = call(router.clone(), authed("POST", collection, routine_def())).await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        let path = format!("{collection}/{}", created[id_field].as_str().unwrap());
+        let edit = format!("{path}?expected_version=1");
+        let (status, saved) = call(
+            router.clone(),
+            authed(
+                "PUT",
+                &edit,
+                routine_def_with(json!({"title": "Saved by first tab"})),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["version"], 2);
+        paths.push(path);
+    }
+
+    drop(router);
+    let svc = ControllerService::open(
+        &tmp.path().join("controller.db"),
+        PolicyConfig::strict_local_slice(tmp.path().join("sandbox"), false),
+    )
+    .unwrap();
+    let router = build_authenticated_router(ApiServerState::new(svc, TOKEN.to_string()));
+    for path in paths {
+        let edit = format!("{path}?expected_version=1");
+        let stale = routine_def_with(json!({
+            "title": "Stale tab",
+            "scope": "work",
+            "approval_boundary": "A different approval boundary",
+        }));
+        let (status, error) = call(router.clone(), authed("PUT", &edit, stale)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{error}");
+        assert!(error
+            .to_string()
+            .contains("expected version 1, current version 2"));
+
+        let (status, history) =
+            call(router.clone(), authed_empty("GET", &format!("{path}/versions"))).await;
+        assert_eq!(status, StatusCode::OK, "{history}");
+        let history = history.as_array().unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0]["version"], 2);
+        assert_eq!(history[0]["snapshot"]["title"], "Saved by first tab");
+        assert_eq!(history[0]["snapshot"]["scope"], routine_def()["scope"]);
+        assert_eq!(
+            history[0]["snapshot"]["approval_boundary"],
+            routine_def()["approval_boundary"]
+        );
+        assert_eq!(history[1]["version"], 1);
+        assert_eq!(history[1]["snapshot"]["title"], routine_def()["title"]);
+    }
+}
+
+#[tokio::test]
 async fn routines_full_lifecycle_persists() {
     let (_tmp, router) = test_router();
 
@@ -899,6 +962,53 @@ async fn notifications_dismiss_persists() {
 }
 
 #[tokio::test]
+async fn automate_header_key_replays_after_controller_reopen() {
+    let (tmp, router) = test_router();
+    let send = |mode: &str, content: &str| {
+        let mut req = authed(
+            "POST",
+            "/v1/threads/thr-auto/send",
+            json!({"content": content, "idempotency_key": "ignored-body-key", "mode": mode}),
+        );
+        req.headers_mut().insert("idempotency-key", "retained-header-key".parse().unwrap());
+        req
+    };
+    let (status, first) = call(router, send("automate", "Plan a briefing")).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["replayed"], false);
+    assert_eq!(first["idempotency_key"], "retained-header-key");
+
+    let svc = ControllerService::open(
+        &tmp.path().join("controller.db"),
+        PolicyConfig::strict_local_slice(tmp.path().join("sandbox"), false),
+    ).unwrap();
+    let router = build_authenticated_router(ApiServerState::new(svc, TOKEN.to_string()));
+    let (status, replay) = call(router.clone(), send("automate", "Plan a briefing")).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["message"], first["message"]);
+    assert_eq!(replay["routine_draft_id"], first["routine_draft_id"]);
+    for (mode, content) in [
+        ("automate", "Change the briefing"),
+        ("automate", ""),
+        ("ask", "Plan a briefing"),
+    ] {
+        let (status, error) = call(router.clone(), send(mode, content)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    }
+
+    let mut task = send("ask", "Ordinary message");
+    task.headers_mut().insert("idempotency-key", "task-key".parse().unwrap());
+    let (status, queued) = call(router.clone(), task).await;
+    assert_eq!(status, StatusCode::OK, "{queued}");
+    assert_eq!(queued["task_status"], "queued");
+    let mut automate = send("automate", "Ordinary message");
+    automate.headers_mut().insert("idempotency-key", "task-key".parse().unwrap());
+    let (status, error) = call(router, automate).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+}
+
+#[tokio::test]
 async fn automate_mode_creates_draft_only() {
     let (_tmp, router, _, _) = test_router_seeded();
 
@@ -994,5 +1104,79 @@ async fn automate_mode_creates_draft_only() {
             err["error"].to_string().contains(needle),
             "mode {mode}: {err}"
         );
+    }
+}
+
+#[tokio::test]
+async fn period_review_selects_calendar_and_shows_scoped_source_ids_after_reopen() {
+    use cognitive_contracts::ops::{CaptureInboxRequest, ConfirmCommitmentRequest};
+
+    let tmp = TempDir::new().expect("run with TMPDIR on local ext4");
+    let db = tmp.path().join("controller.db");
+    let policy = || PolicyConfig::strict_local_slice(tmp.path().join("sandbox"), false);
+    let mut svc = ControllerService::open(&db, policy()).unwrap();
+    let start = now_ms();
+    let mut seed_overdue = |scope: &str| {
+        let store = svc.store_mut();
+        let inbox = store.capture_inbox_item(
+            &CaptureInboxRequest {
+                request_id: format!("review-capture-{scope}"),
+                scope: scope.into(),
+                source: "cli".into(),
+                raw_text: "Past due".into(),
+                url_ref: None,
+                owner_timezone: "America/Chicago".into(),
+            },
+            start - 56 * 86_400_000,
+        ).unwrap();
+        store.confirm_inbox_commitment(
+            &ConfirmCommitmentRequest {
+                confirm_request_id: format!("review-confirm-{scope}"),
+                inbox_id: inbox.inbox_id,
+                title: "Past due".into(),
+                due_local_date: None,
+                due_at_ms: Some(start - 55 * 86_400_000),
+                is_all_day: false,
+                timezone: "America/Chicago".into(),
+            },
+            start - 56 * 86_400_000,
+        ).unwrap().commitment_id
+    };
+    let personal = seed_overdue("personal");
+    let work = seed_overdue("work");
+    drop(svc);
+    let svc = ControllerService::open(&db, policy()).unwrap();
+    let router = build_authenticated_router(ApiServerState::new(svc, TOKEN.to_string()));
+
+    for period in ["weekly", "monthly"] {
+        let query = format!("scope=personal&period={period}&timezone=America%2FChicago");
+        let api_path = format!("/v1/review/period?{query}");
+        let (status, summary) = call(router.clone(), authed_empty("GET", &api_path)).await;
+        assert_eq!(status, StatusCode::OK, "{summary}");
+        assert_eq!(summary["period"], period);
+        assert_eq!(summary["timezone"], "America/Chicago");
+        assert_eq!(summary["overdue_commitment_ids"], json!([personal]));
+        assert_eq!(summary["upcoming_commitment_ids"], json!([]));
+        let days = (summary["end_at_ms_exclusive"].as_i64().unwrap()
+            - summary["start_at_ms"].as_i64().unwrap()) as f64 / 86_400_000.0;
+        if period == "weekly" {
+            assert!((6.9..=7.1).contains(&days));
+        } else {
+            assert!((27.9..=31.1).contains(&days));
+        }
+
+        let page_path = format!("/dashboard/intelligence?{query}");
+        let (status, page) = call(router.clone(), authed_empty("GET", &page_path)).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let page = page["raw"].as_str().unwrap();
+        assert!(page.contains(&format!("value=\"{period}\" selected")));
+        assert!(page.contains(&format!("<h3>Overdue commitments (1)</h3>\n<ul>\n<li><code>{personal}</code>")));
+        assert!(page.contains("<h3>Upcoming commitments (0)</h3>"));
+        assert!(!page.contains(&work));
+    }
+    for query in ["period=fortnightly", "timezone=Not%2FAZone"] {
+        let path = format!("/v1/review/period?{query}");
+        let (status, _) = call(router.clone(), authed_empty("GET", &path)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     }
 }

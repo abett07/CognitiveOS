@@ -101,6 +101,7 @@ impl DurableStore {
         timezone: &str,
         now_ms: i64,
     ) -> Result<CommitmentRecord, ContractError> {
+        crate::inbox_today::validate_due_local_date(due_local_date)?;
         let snapshot = self.application_snapshot(snapshot_id)?;
         let title = custom_title
             .map(str::trim)

@@ -47,11 +47,11 @@
 //!   minute-by-minute in local time, so DST is honoured. Search is bounded
 //!   to 366 days; a schedule with no run inside that window is rejected.
 
-use cognitive_contracts::ContractError;
-use rusqlite::{params, OptionalExtension, Row};
+use cognitive_contracts::{sha256_hex, ContractError};
+use rusqlite::{params, OptionalExtension, Row, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
-use crate::DurableStore;
+use crate::{workspace_ui::ConversationMessageView, DurableStore};
 
 /// Sources a routine or responsibility may read from. Closed list: an
 /// unknown source is an ambiguous definition and is rejected at create.
@@ -108,6 +108,15 @@ fn storage(error: rusqlite::Error) -> ContractError {
 
 fn invalid(message: String) -> ContractError {
     ContractError::InvalidState(message)
+}
+
+fn check_definition_version(expected: Option<i64>, current: i64) -> Result<(), ContractError> {
+    match expected {
+        Some(expected) if expected != current => Err(invalid(format!(
+            "definition changed: expected version {expected}, current version {current}"
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// Trigger of a routine or responsibility: a clock schedule (cron +
@@ -793,7 +802,7 @@ pub struct Civil {
 }
 
 /// Howard Hinnant's civil-from-days algorithm (public domain).
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
+pub(crate) fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = z - era * 146_097;
@@ -957,6 +966,25 @@ impl TzInfo {
             self.transitions[idx - 1].1
         };
         self.types.get(type_idx).map(|t| t.0).unwrap_or(0)
+    }
+
+    /// Choose the first occurrence of midnight, or the first instant after
+    /// a forward transition that skips it.
+    pub(crate) fn start_of_local_day_ms(&self, local_day: i64) -> Option<i64> {
+        let midnight = local_day * 86_400;
+        let candidates = self.types.iter().filter_map(|&(offset, _)| {
+            let utc = midnight - i64::from(offset);
+            (self.offset_at(utc) == offset).then_some(utc)
+        });
+        let skips = self.transitions.iter().filter_map(|&(utc, _)| {
+            if utc.abs_diff(midnight) > 2 * 86_400 {
+                return None;
+            }
+            let before = utc - 1 + i64::from(self.offset_at(utc - 1));
+            let after = utc + i64::from(self.offset_at(utc));
+            (before < midnight && after >= midnight).then_some(utc)
+        });
+        candidates.chain(skips).min()?.checked_mul(1_000)
     }
 
     /// UTC instant as civil time in this zone.
@@ -1201,7 +1229,7 @@ impl DurableStore {
     }
 
     fn insert_routine_row(
-        &mut self,
+        &self,
         routine_id: &str,
         def: &RoutineDefinition,
         state: &str,
@@ -1496,10 +1524,15 @@ impl DurableStore {
         &mut self,
         routine_id: &str,
         def: &RoutineDefinition,
+        expected_version: Option<i64>,
         now_ms: i64,
     ) -> Result<RoutineView, ContractError> {
         self.ensure_storage_writable()?;
+        // Read the live row on this connection while the write reservation is held.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(storage)?;
         let current = self.get_routine(routine_id)?;
+        check_definition_version(expected_version, current.version)?;
         if !matches!(current.state.as_str(), "draft" | "tested" | "scheduled" | "paused") {
             return Err(invalid(format!(
                 "routine {routine_id} cannot be edited from state '{}'",
@@ -1513,18 +1546,22 @@ impl DurableStore {
                 problems.join("; ")
             )));
         }
+        let next_run_ms = routine_next_run_ms(def, now_ms)?;
         let snapshot = serde_json::to_string(&current)
             .map_err(|e| ContractError::Storage(format!("snapshot routine: {e}")))?;
-        self.conn
+        // A failed edit from older builds may have left a snapshot at the live version.
+        tx
             .execute(
-                "INSERT INTO routine_versions (routine_id, version, snapshot_json, created_at_ms) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO routine_versions (routine_id, version, snapshot_json, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (routine_id, version) DO UPDATE SET
+                     snapshot_json = excluded.snapshot_json, created_at_ms = excluded.created_at_ms",
                 params![routine_id, current.version, snapshot, now_ms],
             )
             .map_err(storage)?;
-        let next_run_ms = routine_next_run_ms(def, now_ms)?;
         let (trigger_kind, schedule, timezone, event_source, event_name, event_filter) =
             trigger_columns(def);
-        self.conn
+        tx
             .execute(
                 "UPDATE routines SET title = ?1, objective = ?2, scope = ?3, owner = ?4,
                  trigger_kind = ?5, schedule = ?6, timezone = ?7, event_source = ?8,
@@ -1563,7 +1600,9 @@ impl DurableStore {
                 ],
             )
             .map_err(storage)?;
-        self.get_routine(routine_id)
+        let edited = self.get_routine(routine_id)?;
+        tx.commit().map_err(storage)?;
+        Ok(edited)
     }
 
     /// Version list: the current version first, then prior snapshots newest
@@ -1574,6 +1613,7 @@ impl DurableStore {
     ) -> Result<Vec<RoutineVersionView>, ContractError> {
         let current = self.get_routine(routine_id)?;
         let current_updated = current.updated_at_ms;
+        let live_version = current.version;
         let mut out = vec![RoutineVersionView {
             routine_id: routine_id.to_string(),
             version: current.version,
@@ -1584,11 +1624,11 @@ impl DurableStore {
             .conn
             .prepare(
                 "SELECT version, snapshot_json, created_at_ms FROM routine_versions
-                 WHERE routine_id = ?1 ORDER BY version DESC",
+                 WHERE routine_id = ?1 AND version < ?2 ORDER BY version DESC",
             )
             .map_err(storage)?;
         let rows = stmt
-            .query_map([routine_id], |r| {
+            .query_map(params![routine_id, live_version], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
@@ -1758,8 +1798,8 @@ impl DurableStore {
         let versions_retained: i64 = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM routine_versions WHERE routine_id = ?1",
-                [routine_id],
+                "SELECT COUNT(*) FROM routine_versions WHERE routine_id = ?1 AND version < ?2",
+                params![routine_id, view.version],
                 |r| r.get::<_, i64>(0),
             )
             .map_err(storage)?
@@ -1819,23 +1859,58 @@ impl DurableStore {
             .map_err(storage)
     }
 
-    /// `Automate` thread-send path: creates a `draft` routine from a bare
-    /// owner message. Only the objective (the message) and scope (the
-    /// thread's scope) are known; everything else is missing, so the draft
-    /// is born incomplete with its gaps listed in `validation_notes`. It can
-    /// never activate until edited complete and fixture-tested. This is the
-    /// ONLY path that creates an incomplete record, by design.
-    pub fn create_routine_draft_from_message(
+    /// Atomically creates an owner message and incomplete routine draft, or
+    /// replays the original IDs for the same thread, scope, key and content.
+    pub fn send_automate_draft(
         &mut self,
         thread_id: &str,
         content: &str,
+        idempotency_key: &str,
         now_ms: i64,
-    ) -> Result<RoutineView, ContractError> {
+    ) -> Result<(ConversationMessageView, String, bool), ContractError> {
         self.ensure_storage_writable()?;
+        if idempotency_key.trim().is_empty() {
+            return Err(invalid("idempotency_key must not be empty".to_string()));
+        }
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        let thread = self.get_thread(thread_id)?;
+        self.ensure_thread_send_tables()?;
+        let conflict = || ContractError::ConflictingRequestId {
+            request_id: idempotency_key.into(),
+        };
+        let has_task_send: bool = tx.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM thread_send_idempotency i
+                 JOIN conversation_messages m ON m.message_id = i.message_id
+                 JOIN goals g ON g.goal_id = i.goal_id
+                 WHERE i.thread_id = ?1 AND i.idempotency_key = ?2
+                   AND m.thread_id = ?1 AND g.scope = ?3
+             )",
+            params![thread_id, idempotency_key, thread.scope],
+            |r| r.get(0),
+        ).map_err(storage)?;
+        if has_task_send {
+            return Err(conflict());
+        }
+        let content_digest = sha256_hex(content.as_bytes());
+        let receipt: Option<(String, String, String)> = tx.query_row(
+            "SELECT message_id, routine_id, content_sha256 FROM automate_draft_sends
+             WHERE thread_id = ?1 AND scope = ?2 AND idempotency_key = ?3",
+            params![thread_id, thread.scope, idempotency_key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional().map_err(storage)?;
+        if let Some((message_id, routine_id, original_digest)) = receipt {
+            let message = self.get_thread_message(&message_id)?;
+            if original_digest != content_digest || message.content != content {
+                return Err(conflict());
+            }
+            return Ok((message, routine_id, true));
+        }
+
         if content.trim().is_empty() {
             return Err(invalid("thread message content must not be empty".to_string()));
         }
-        let thread = self.get_thread(thread_id)?;
         let title: String = content
             .lines()
             .next()
@@ -1849,19 +1924,31 @@ impl DurableStore {
         } else {
             title
         };
+        // Distinct connections can receive different keys with the same clock.
+        let (message_id, routine_id): (String, String) = tx.query_row(
+            "SELECT 'msg-' || lower(hex(randomblob(16))),
+                    'routine-' || lower(hex(randomblob(16)))",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).map_err(storage)?;
         let def = RoutineDefinition::empty_draft(title, content.trim().to_string(), thread.scope);
         let problems = validate_definition(&def);
-        let routine_id = self.next_id("routine", now_ms, "automate-draft");
-        self.insert_routine_row(
-            &routine_id,
-            &def,
-            "draft",
-            false,
-            &problems,
-            None,
-            now_ms,
-        )?;
-        self.get_routine(&routine_id)
+        tx.execute(
+            "INSERT INTO conversation_messages
+             (message_id, thread_id, role, content, model_id, created_at_ms)
+             VALUES (?1, ?2, 'owner', ?3, NULL, ?4)",
+            params![message_id, thread_id, content, now_ms],
+        ).map_err(storage)?;
+        self.insert_routine_row(&routine_id, &def, "draft", false, &problems, None, now_ms)?;
+        tx.execute(
+            "INSERT INTO automate_draft_sends
+             (thread_id, scope, idempotency_key, message_id, routine_id, content_sha256)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![thread_id, def.scope, idempotency_key, message_id, routine_id, content_digest],
+        ).map_err(storage)?;
+        let message = self.get_thread_message(&message_id)?;
+        tx.commit().map_err(storage)?;
+        Ok((message, routine_id, false))
     }
 }
 
@@ -2136,10 +2223,15 @@ impl DurableStore {
         &mut self,
         responsibility_id: &str,
         def: &RoutineDefinition,
+        expected_version: Option<i64>,
         now_ms: i64,
     ) -> Result<ResponsibilityView, ContractError> {
         self.ensure_storage_writable()?;
+        // Read the live row on this connection while the write reservation is held.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(storage)?;
         let current = self.get_responsibility(responsibility_id)?;
+        check_definition_version(expected_version, current.version)?;
         if !matches!(
             current.state.as_str(),
             "draft" | "active" | "paused" | "completed"
@@ -2156,18 +2248,22 @@ impl DurableStore {
                 problems.join("; ")
             )));
         }
+        let next_run_ms = routine_next_run_ms(def, now_ms)?;
         let snapshot = serde_json::to_string(&current)
             .map_err(|e| ContractError::Storage(format!("snapshot responsibility: {e}")))?;
-        self.conn
+        // A failed edit from older builds may have left a snapshot at the live version.
+        tx
             .execute(
-                "INSERT INTO responsibility_versions (responsibility_id, version, snapshot_json, created_at_ms) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO responsibility_versions (responsibility_id, version, snapshot_json, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (responsibility_id, version) DO UPDATE SET
+                     snapshot_json = excluded.snapshot_json, created_at_ms = excluded.created_at_ms",
                 params![responsibility_id, current.version, snapshot, now_ms],
             )
             .map_err(storage)?;
-        let next_run_ms = routine_next_run_ms(def, now_ms)?;
         let (trigger_kind, schedule, timezone, event_source, event_name, event_filter) =
             trigger_columns(def);
-        self.conn
+        tx
             .execute(
                 "UPDATE responsibilities SET title = ?1, objective = ?2, scope = ?3, owner = ?4,
                  trigger_kind = ?5, schedule = ?6, timezone = ?7, event_source = ?8,
@@ -2205,7 +2301,9 @@ impl DurableStore {
                 ],
             )
             .map_err(storage)?;
-        self.get_responsibility(responsibility_id)
+        let edited = self.get_responsibility(responsibility_id)?;
+        tx.commit().map_err(storage)?;
+        Ok(edited)
     }
 
     pub fn list_responsibility_versions(
@@ -2213,6 +2311,7 @@ impl DurableStore {
         responsibility_id: &str,
     ) -> Result<Vec<ResponsibilityVersionView>, ContractError> {
         let current = self.get_responsibility(responsibility_id)?;
+        let live_version = current.version;
         let mut out = vec![ResponsibilityVersionView {
             responsibility_id: responsibility_id.to_string(),
             version: current.version,
@@ -2223,11 +2322,11 @@ impl DurableStore {
             .conn
             .prepare(
                 "SELECT version, snapshot_json, created_at_ms FROM responsibility_versions
-                 WHERE responsibility_id = ?1 ORDER BY version DESC",
+                 WHERE responsibility_id = ?1 AND version < ?2 ORDER BY version DESC",
             )
             .map_err(storage)?;
         let rows = stmt
-            .query_map([responsibility_id], |r| {
+            .query_map(params![responsibility_id, live_version], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
@@ -2273,8 +2372,8 @@ impl DurableStore {
         let versions_retained: i64 = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM responsibility_versions WHERE responsibility_id = ?1",
-                [responsibility_id],
+                "SELECT COUNT(*) FROM responsibility_versions WHERE responsibility_id = ?1 AND version < ?2",
+                params![responsibility_id, view.version],
                 |r| r.get::<_, i64>(0),
             )
             .map_err(storage)?
@@ -2318,6 +2417,201 @@ mod tests {
             missed_execution_policy: "report".to_string(),
             requires_approval_for: vec!["send".to_string()],
         }
+    }
+
+    #[test]
+    fn definition_edits_leave_no_partial_history_and_recover_legacy_rows() {
+        const NOW: i64 = 1_780_272_000_000; // 2026-06-01 UTC
+        let tmp = tempfile::tempdir().expect("run with TMPDIR on local ext4");
+        let db = tmp.path().join("routines.db");
+        let mut store = DurableStore::open(&db).unwrap();
+        let original = complete_definition();
+        let routine_id = store.create_routine(&original, NOW).unwrap().routine_id;
+        let responsibility_id = store
+            .create_responsibility(&original, NOW)
+            .unwrap()
+            .responsibility_id;
+        assert!(store.test_routine(&routine_id, NOW + 1).unwrap().passed);
+        store.activate_routine(&routine_id, NOW + 2).unwrap();
+        store
+            .activate_responsibility(&responsibility_id, NOW + 2)
+            .unwrap();
+
+        let mut leap_day = original.clone();
+        leap_day.trigger = Some(RoutineTrigger::Schedule {
+            schedule: "0 9 29 2 *".into(),
+            timezone: "Etc/UTC".into(),
+        });
+        assert!(validate_definition(&leap_day).is_empty());
+        for error in [
+            store
+                .edit_routine(&routine_id, &leap_day, Some(1), NOW + 3)
+                .unwrap_err(),
+            store
+                .edit_responsibility(&responsibility_id, &leap_day, Some(1), NOW + 3)
+                .unwrap_err(),
+        ] {
+            assert!(matches!(
+                error, ContractError::InvalidState(message) if message.contains("within 366 days")
+            ));
+        }
+
+        // Fail the live update after the edit has attempted to write history.
+        store
+            .conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER abort_routine_edit BEFORE UPDATE OF version ON routines
+                 BEGIN SELECT RAISE(ABORT, 'fixture rejects routine update'); END;
+                 CREATE TEMP TRIGGER abort_responsibility_edit BEFORE UPDATE OF version ON responsibilities
+                 BEGIN SELECT RAISE(ABORT, 'fixture rejects responsibility update'); END;",
+            )
+            .unwrap();
+        let mut edited = original.clone();
+        edited.title = "Revised local briefing".into();
+        edited.approval_boundary = Some("Draft in memory. Ask before any send.".into());
+        assert!(matches!(
+            store.edit_routine(&routine_id, &edited, Some(1), NOW + 4),
+            Err(ContractError::Storage(message)) if message.contains("fixture rejects routine update")
+        ));
+        assert!(matches!(
+            store.edit_responsibility(&responsibility_id, &edited, Some(1), NOW + 4),
+            Err(ContractError::Storage(message)) if message.contains("fixture rejects responsibility update")
+        ));
+
+        drop(store);
+        let mut store = DurableStore::open(&db).unwrap();
+        for table in ["routine_versions", "responsibility_versions"] {
+            let count: i64 = store
+                .conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(count, 0, "a rejected edit left a row in {table}");
+        }
+        assert_eq!(store.get_routine(&routine_id).unwrap().state, "scheduled");
+        assert_eq!(
+            store.get_responsibility(&responsibility_id).unwrap().state,
+            "active"
+        );
+
+        // Model the redundant version-1 snapshots left by the previous implementation.
+        let routine = store.get_routine(&routine_id).unwrap();
+        let responsibility = store.get_responsibility(&responsibility_id).unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO routine_versions VALUES (?1, 1, ?2, ?3)",
+                params![routine_id, json(&routine), NOW + 3],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO responsibility_versions VALUES (?1, 1, ?2, ?3)",
+                params![responsibility_id, json(&responsibility), NOW + 3],
+            )
+            .unwrap();
+        assert_eq!(store.list_routine_versions(&routine_id).unwrap().len(), 1);
+        assert_eq!(store.list_responsibility_versions(&responsibility_id).unwrap().len(), 1);
+
+        store
+            .edit_routine(&routine_id, &edited, Some(1), NOW + 5)
+            .unwrap();
+        store
+            .edit_responsibility(&responsibility_id, &edited, Some(1), NOW + 5)
+            .unwrap();
+        drop(store);
+        let mut store = DurableStore::open(&db).unwrap();
+        let versions = store.list_routine_versions(&routine_id).unwrap();
+        assert_eq!(versions.iter().map(|v| v.version).collect::<Vec<_>>(), [2, 1]);
+        assert_eq!(versions[0].snapshot.definition(), edited);
+        assert_eq!(versions[0].snapshot.state, "draft");
+        assert!(!versions[0].snapshot.fixture_test_passed);
+        assert_eq!(versions[1].snapshot.definition(), original);
+        assert_eq!(versions[1].snapshot.state, "scheduled");
+        assert_eq!(versions[1].created_at_ms, NOW + 5);
+        assert!(store.activate_routine(&routine_id, NOW + 6).is_err());
+        assert!(store.run_routine_now(&routine_id, NOW + 6).is_err());
+        assert_eq!(store.list_routine_runs(&routine_id, 10).unwrap().len(), 1);
+        let versions = store.list_responsibility_versions(&responsibility_id).unwrap();
+        assert_eq!(versions.iter().map(|v| v.version).collect::<Vec<_>>(), [2, 1]);
+        assert_eq!(versions[0].snapshot.definition(), edited);
+        assert_eq!(versions[0].snapshot.state, "draft");
+        assert!(!versions[0].snapshot.execution_wired);
+        assert_eq!(versions[1].snapshot.definition(), original);
+        assert_eq!(versions[1].snapshot.state, "active");
+        assert_eq!(versions[1].created_at_ms, NOW + 5);
+        assert!(store.list_notifications(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn automate_draft_replays_across_connections_and_rolls_back_on_failure() {
+        use std::sync::{Arc, Barrier};
+
+        let tmp = tempfile::tempdir().expect("run with TMPDIR on local ext4");
+        let db = tmp.path().join("automate.db");
+        let mut store = DurableStore::open(&db).unwrap();
+        store.create_thread("owner-thread", "personal", "Owner", "none", 1).unwrap();
+        store.create_thread("work-thread", "work", "Work", "none", 1).unwrap();
+        store.ensure_thread_send_tables().unwrap();
+        store.conn.execute_batch(
+            "CREATE TEMP TRIGGER reject_automate_receipt BEFORE INSERT ON automate_draft_sends
+             BEGIN SELECT RAISE(ABORT, 'fixture rejects receipt'); END;",
+        ).unwrap();
+        assert!(matches!(
+            store.send_automate_draft("owner-thread", "Draft briefing", "key", 2),
+            Err(ContractError::Storage(msg)) if msg.contains("fixture rejects receipt")
+        ));
+        drop(store);
+
+        let mut first = DurableStore::open(&db).unwrap();
+        let mut second = DurableStore::open(&db).unwrap();
+        let ready = Arc::new(Barrier::new(2));
+        let other_ready = ready.clone();
+        let other = std::thread::spawn(move || {
+            other_ready.wait();
+            second.send_automate_draft("owner-thread", "Draft briefing", "key", 3).unwrap()
+        });
+        ready.wait();
+        let first_result = first.send_automate_draft("owner-thread", "Draft briefing", "key", 3).unwrap();
+        let second_result = other.join().unwrap();
+        assert_eq!(first_result.0, second_result.0);
+        assert_eq!(first_result.1, second_result.1);
+        assert_ne!(first_result.2, second_result.2);
+        drop(first);
+
+        let mut reopened = DurableStore::open(&db).unwrap();
+        assert_eq!(
+            reopened.send_automate_draft("owner-thread", "Draft briefing", "key", 4).unwrap(),
+            (first_result.0.clone(), first_result.1.clone(), true)
+        );
+        assert!(matches!(
+            reopened.send_automate_draft("owner-thread", "Draft briefing ", "key", 4),
+            Err(ContractError::ConflictingRequestId { .. })
+        ));
+        let separate = reopened.send_automate_draft("work-thread", "Work briefing", "key", 4).unwrap();
+        assert!(!separate.2);
+        assert_ne!(first_result.1, separate.1);
+        assert_eq!(reopened.get_routine(&separate.1).unwrap().scope, "work");
+        let distinct = reopened.send_automate_draft("owner-thread", "Draft briefing", "other-key", 3).unwrap();
+        assert!(!distinct.2);
+        assert_ne!(first_result.1, distinct.1);
+        for (table, expected) in [
+            ("conversation_messages", 3), ("routines", 3), ("automate_draft_sends", 3),
+            ("goals", 0), ("tasks", 0), ("routine_runs", 0), ("notifications", 0),
+        ] {
+            let count: i64 = reopened.conn.query_row(
+                &format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)
+            ).unwrap();
+            assert_eq!(count, expected, "{table}");
+        }
+
+        // A recreated thread ID in another scope must never recover an old receipt.
+        reopened.delete_thread("owner-thread").unwrap();
+        reopened.create_thread("owner-thread", "different-scope", "New", "none", 5).unwrap();
+        let recreated = reopened.send_automate_draft("owner-thread", "New briefing", "key", 6).unwrap();
+        assert!(!recreated.2);
+        assert_ne!(recreated.0.message_id, first_result.0.message_id);
+        assert_ne!(recreated.1, first_result.1);
     }
 
     #[test]

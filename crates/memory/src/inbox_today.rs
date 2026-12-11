@@ -147,6 +147,11 @@ impl DurableStore {
         req: &ConfirmCommitmentRequest,
         now_ms: i64,
     ) -> Result<CommitmentRecord, ContractError> {
+        let due_date = req
+            .due_local_date
+            .as_deref()
+            .map(validate_due_local_date)
+            .transpose()?;
         if let Some(existing_cid) = self
             .conn
             .query_row(
@@ -173,12 +178,11 @@ impl DurableStore {
 
         self.ensure_storage_writable()?;
 
-        let resolved_due_ms = match (&req.due_at_ms, &req.due_local_date) {
-            (Some(ms), _) => Some(*ms),
-            (None, Some(date_str)) => {
-                parse_ymd(date_str).map(|(y, m, d)| local_wall_to_utc_ms(y, m, d, 9, 0, &req.timezone, "shift_forward", "first_occurrence").unwrap_or(now_ms))
-            }
-            (None, None) => None,
+        let resolved_due_ms = match req.due_at_ms {
+            Some(ms) => Some(ms),
+            None => due_date
+                .map(|date| resolve_due_local_date(date, &req.timezone))
+                .transpose()?,
         };
 
         let commitment_id = self.next_id("cmt", now_ms, &req.confirm_request_id);
@@ -232,20 +236,9 @@ impl DurableStore {
         now_ms: i64,
     ) -> Result<CommitmentRecord, ContractError> {
         let current = self.get_commitment(commitment_id)?;
-        let new_due_ms = new_due_local_date.and_then(|ds| {
-            parse_ymd(ds).and_then(|(y, m, d)| {
-                local_wall_to_utc_ms(
-                    y,
-                    m,
-                    d,
-                    9,
-                    0,
-                    &current.timezone,
-                    "shift_forward",
-                    "first_occurrence",
-                )
-            })
-        });
+        let new_due_ms = new_due_local_date
+            .map(|date| resolve_due_local_date(validate_due_local_date(date)?, &current.timezone))
+            .transpose()?;
 
         self.conn
             .execute(
@@ -409,6 +402,7 @@ impl DurableStore {
                 "reschedule requires due_local_date or due_at_ms".into(),
             ));
         }
+        let due_date = due_local_date.map(validate_due_local_date).transpose()?;
         if let Some(ms) = due_at_ms {
             if ms <= now_ms {
                 return Err(ContractError::InvalidState(
@@ -416,26 +410,14 @@ impl DurableStore {
                 ));
             }
         }
-        let (new_date, new_ms) = match (due_at_ms, due_local_date) {
+        let (new_date, new_ms) = match (due_at_ms, due_date) {
             (Some(ms), _) => {
                 let (y, m, d, _) = utc_ms_to_local_date_and_weekday(ms, &current.timezone);
                 (format!("{y:04}-{m:02}-{d:02}"), Some(ms))
             }
-            (None, Some(ds)) => {
-                let (y, m, d) = parse_ymd(ds).ok_or_else(|| {
-                    ContractError::InvalidState(format!("invalid due_local_date '{ds}'"))
-                })?;
-                let ms = local_wall_to_utc_ms(
-                    y,
-                    m,
-                    d,
-                    9,
-                    0,
-                    &current.timezone,
-                    "shift_forward",
-                    "first_occurrence",
-                );
-                (ds.to_string(), ms)
+            (None, Some((y, m, d))) => {
+                let ms = resolve_due_local_date((y, m, d), &current.timezone)?;
+                (format!("{y:04}-{m:02}-{d:02}"), Some(ms))
             }
             (None, None) => unreachable!("guarded above"),
         };
@@ -964,7 +946,7 @@ impl DurableStore {
 
 // --- Pure Rust Civil Calendar & US IANA Timezone / DST Helpers ---
 
-fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+pub(crate) fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
     let y = i64::from(y) - if m <= 2 { 1 } else { 0 };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = (y - era * 400) as u32;
@@ -1138,10 +1120,28 @@ fn parse_ymd(s: &str) -> Option<(i32, u32, u32)> {
     let y = parts.next()?.parse::<i32>().ok()?;
     let m = parts.next()?.parse::<u32>().ok()?;
     let d = parts.next()?.parse::<u32>().ok()?;
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+    if !(1..=9999).contains(&y)
+        || !(1..=12).contains(&m)
+        || !(1..=31).contains(&d)
+        || s != format!("{y:04}-{m:02}-{d:02}")
+        || civil_from_days(days_from_civil(y, m, d)) != (y, m, d)
+    {
         return None;
     }
     Some((y, m, d))
+}
+
+pub(crate) fn validate_due_local_date(s: &str) -> Result<(i32, u32, u32), ContractError> {
+    parse_ymd(s).ok_or_else(|| {
+        ContractError::InvalidState("due_local_date must be a valid Gregorian date (YYYY-MM-DD)".into())
+    })
+}
+
+fn resolve_due_local_date(date: (i32, u32, u32), timezone: &str) -> Result<i64, ContractError> {
+    let (y, m, d) = date;
+    local_wall_to_utc_ms(y, m, d, 9, 0, timezone, "shift_forward", "first_occurrence").ok_or_else(
+        || ContractError::InvalidState("could not resolve due_local_date at 09:00 local time".into()),
+    )
 }
 
 fn propose_deterministic_title_and_date(

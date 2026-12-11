@@ -30,6 +30,8 @@
 | `GET /dashboard/observatory` | System Observatory | Live controller/worker node health, storage, backup/restore timestamps, pause state, Pi soak telemetry summary |
 | `GET /v1/events/stream` | Live SSE Stream | Authenticated `text/event-stream` status push with `id:` cursor & `Last-Event-ID` resync |
 
+Period Review under **Research & decisions** defaults to the current Monday-start week in `Etc/UTC`. Choose **This month** or enter another IANA time zone, such as `America/Chicago`, to change the calendar window. API clients can use `GET /v1/review/period?scope=personal&period=monthly&timezone=America%2FChicago`. The response includes start-inclusive and end-exclusive bounds, with stable record IDs. Unresolved overdue commitments carry forward. Upcoming work uses its stored due instant, and completed work appears in the period when it was completed.
+
 ## 3. WCAG 2.2 AA Accessibility Checklist
 
 - `<html lang="en">` and responsive `<meta name="viewport" content="width=device-width, initial-scale=1">` on every view.

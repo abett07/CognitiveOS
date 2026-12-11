@@ -364,3 +364,77 @@ fn batch_b2_durable_failure_recording_on_impossible_accuracy_gate() {
         .expect("second consume after failure");
     assert!(second.is_none());
 }
+
+#[test]
+fn queued_dream_cancellation_serializes_with_consumer() {
+    use std::sync::{Arc, Barrier};
+
+    let dir = tempdir().expect("run with TMPDIR on local ext4");
+    let db = dir.path().join("dream-race.db");
+    let mut store = DurableStore::open(&db).unwrap();
+    let scope = "notes.local";
+    let now = 50_000_000;
+    seed_verified_labeled_episodes(&mut store, scope, now);
+    store.set_evolution_pause(false, Some("fixture"), now + 2_000).unwrap();
+    let run_id = store
+        .tick_scheduled_dreams_multi(8, now + 3_000)
+        .unwrap()
+        .into_iter()
+        .find(|run| run.kind == "classical_ml_learning" && run.status == "queued")
+        .unwrap()
+        .run_id;
+    drop(store);
+
+    let barrier = Arc::new(Barrier::new(2));
+    let mut consumer = DurableStore::open(&db).unwrap();
+    let ready = barrier.clone();
+    let worker = std::thread::spawn(move || {
+        ready.wait();
+        consumer.consume_next_queued_classical_dream(&independent_held_out_eval(), 0.80, now + 4_000)
+    });
+    let mut canceller = DurableStore::open(&db).unwrap();
+    barrier.wait();
+    let cancel = canceller.cancel_dream_run(&run_id, now + 4_001);
+    let consumed = worker.join().unwrap().unwrap();
+    drop(canceller);
+
+    let mut reopened = DurableStore::open(&db).unwrap();
+    let run = reopened.list_dream_runs(Some(scope)).unwrap().into_iter()
+        .find(|run| run.run_id == run_id).unwrap();
+    let candidates = reopened.list_evolution_candidates(Some(scope)).unwrap();
+    match consumed {
+        Some(result) => {
+            assert!(matches!(cancel, Err(cognitive_contracts::ContractError::InvalidState(_))));
+            assert_eq!(result.run_id, run_id);
+            assert_eq!(run.status, "completed");
+            assert_eq!(run.updated_at_ms, now + 4_000);
+            assert_eq!(candidates.len(), 1);
+        }
+        None => {
+            assert_eq!(cancel.unwrap(), run);
+            assert_eq!(run.status, "cancelled");
+            assert_eq!(run.summary, "cancelled_by_owner_before_claim");
+            assert_eq!(reopened.cancel_dream_run(&run_id, now + 5_000).unwrap(), run);
+            assert!(candidates.is_empty());
+        }
+    }
+    assert!(reopened.list_learning_proposals(Some(scope)).unwrap().iter()
+        .all(|proposal| proposal.dream_run_id != run_id));
+    assert!(reopened.consume_next_queued_classical_dream(&independent_held_out_eval(), 0.80, now + 6_000)
+        .unwrap().is_none());
+
+    // Force the cancellation-first order too, regardless of the race winner.
+    let next_hour = now + 3_600_000;
+    let next = reopened.tick_scheduled_dreams_multi(8, next_hour).unwrap()
+        .into_iter().find(|run| run.kind == "classical_ml_learning" && run.status == "queued")
+        .unwrap();
+    let cancelled = reopened.cancel_dream_run(&next.run_id, next_hour + 1).unwrap();
+    assert_eq!(cancelled.status, "cancelled");
+    assert_eq!(cancelled.summary, "cancelled_by_owner_before_claim");
+    drop(reopened);
+    let mut reopened = DurableStore::open(&db).unwrap();
+    assert_eq!(reopened.cancel_dream_run(&next.run_id, next_hour + 2).unwrap(), cancelled);
+    assert!(reopened.consume_next_queued_classical_dream(&independent_held_out_eval(), 0.80, next_hour + 3)
+        .unwrap().is_none());
+    assert_eq!(reopened.list_evolution_candidates(Some(scope)).unwrap().len(), candidates.len());
+}

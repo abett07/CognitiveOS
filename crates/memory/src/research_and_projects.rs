@@ -5,7 +5,7 @@ use cognitive_contracts::{sha256_hex, ContractError};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
-use crate::DurableStore;
+use crate::{inbox_today::days_from_civil, routines::{civil_from_days, TzInfo}, DurableStore};
 
 const THIRTY_DAYS_MS: i64 = 30 * 86_400 * 1_000;
 
@@ -67,10 +67,20 @@ pub struct ProjectBoardView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeriodReviewSummary {
     pub scope: String,
+    pub period: String,
+    pub timezone: String,
+    pub start_local_date: String,
+    pub end_local_date_exclusive: String,
+    pub start_at_ms: i64,
+    pub end_at_ms_exclusive: i64,
     pub completed_goal_ids: Vec<String>,
     pub open_goal_ids: Vec<String>,
     pub completed_commitment_ids: Vec<String>,
+    /// All open commitments included in this review, in due order.
     pub open_commitment_ids: Vec<String>,
+    pub overdue_commitment_ids: Vec<String>,
+    pub upcoming_commitment_ids: Vec<String>,
+    pub undated_commitment_ids: Vec<String>,
 }
 
 impl DurableStore {
@@ -295,57 +305,129 @@ impl DurableStore {
         })
     }
 
-    /// Generates a source-linked weekly/monthly goal & commitment review (`PERS-11`).
-    pub fn generate_period_review(&self, scope: &str) -> Result<PeriodReviewSummary, ContractError> {
-        let mut g_stmt = self
-            .conn
-            .prepare("SELECT goal_id, status FROM goals WHERE scope = ?1 ORDER BY created_at_ms ASC")
-            .map_err(storage)?;
-        let goals = g_stmt
-            .query_map([scope], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .map_err(storage)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(storage)?;
+    /// Full scoped inventory for callers such as link/export builders.
+    pub fn list_scoped_goal_ids(&self, scope: &str) -> Result<Vec<String>, ContractError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT goal_id FROM goals WHERE scope = ?1 ORDER BY created_at_ms, goal_id",
+        ).map_err(storage)?;
+        let ids = stmt.query_map([scope], |r| r.get(0)).map_err(storage)?
+            .collect::<Result<Vec<_>, _>>().map_err(storage)?;
+        Ok(ids)
+    }
 
-        let mut completed_goal_ids = Vec::new();
-        let mut open_goal_ids = Vec::new();
-        for (gid, st) in goals {
-            if st == "completed" {
-                completed_goal_ids.push(gid);
-            } else {
-                open_goal_ids.push(gid);
+    /// Reviews the current calendar week (Monday start) or month in the
+    /// selected IANA zone. Unresolved overdue commitments carry forward.
+    pub fn generate_period_review(
+        &self,
+        scope: &str,
+        period: &str,
+        timezone: &str,
+        now_ms: i64,
+    ) -> Result<PeriodReviewSummary, ContractError> {
+        let tz = TzInfo::load(timezone).map_err(ContractError::InvalidState)?;
+        let utc_secs = now_ms.div_euclid(1_000);
+        let local_day = (utc_secs + i64::from(tz.offset_at(utc_secs))).div_euclid(86_400);
+        let (year, month, day) = civil_from_days(local_day);
+        let (start_day, end_day) = match period {
+            "weekly" => {
+                // 1970-01-01 was Thursday, three days after Monday.
+                let monday = local_day - (local_day + 3).rem_euclid(7);
+                (monday, monday + 7)
             }
-        }
-
-        let mut c_stmt = self
-            .conn
-            .prepare(
-                "SELECT commitment_id, status FROM commitments WHERE scope = ?1 ORDER BY created_at_ms ASC",
-            )
-            .map_err(storage)?;
-        let comms = c_stmt
-            .query_map([scope], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .map_err(storage)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(storage)?;
-
-        let mut completed_commitment_ids = Vec::new();
-        let mut open_commitment_ids = Vec::new();
-        for (cid, st) in comms {
-            if st == "completed" {
-                completed_commitment_ids.push(cid);
-            } else {
-                open_commitment_ids.push(cid);
+            "monthly" => {
+                let (next_year, next_month) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
+                (local_day - i64::from(day - 1), days_from_civil(next_year as i32, next_month, 1))
             }
-        }
-
-        Ok(PeriodReviewSummary {
+            _ => return Err(ContractError::InvalidState("period must be weekly or monthly".into())),
+        };
+        let boundary = |day| {
+            tz.start_of_local_day_ms(day).ok_or_else(|| {
+                ContractError::InvalidState("could not resolve review period boundary".into())
+            })
+        };
+        let start = boundary(start_day)?;
+        let end = boundary(end_day)?;
+        let date = |day| {
+            let (y, m, d) = civil_from_days(day);
+            format!("{y:04}-{m:02}-{d:02}")
+        };
+        let mut review = PeriodReviewSummary {
             scope: scope.into(),
-            completed_goal_ids,
-            open_goal_ids,
-            completed_commitment_ids,
-            open_commitment_ids,
-        })
+            period: period.into(),
+            timezone: timezone.into(),
+            start_local_date: date(start_day),
+            end_local_date_exclusive: date(end_day),
+            start_at_ms: start,
+            end_at_ms_exclusive: end,
+            completed_goal_ids: Vec::new(),
+            open_goal_ids: Vec::new(),
+            completed_commitment_ids: Vec::new(),
+            open_commitment_ids: Vec::new(),
+            overdue_commitment_ids: Vec::new(),
+            upcoming_commitment_ids: Vec::new(),
+            undated_commitment_ids: Vec::new(),
+        };
+
+        let tx = self.conn.unchecked_transaction().map_err(storage)?;
+        {
+            // Goals have no due date or completion timestamp. The current
+            // completed row's updated_at_ms records the status transition.
+            let mut stmt = tx.prepare(
+                "SELECT goal_id, status FROM goals
+                 WHERE scope = ?1 AND (
+                   (status = 'completed' AND updated_at_ms >= ?2 AND updated_at_ms < ?3
+                                         AND updated_at_ms <= ?4)
+                   OR (status IN ('active','suspended') AND created_at_ms >= ?2
+                                                       AND created_at_ms < ?3 AND created_at_ms <= ?4)
+                 )
+                 ORDER BY CASE WHEN status = 'completed' THEN updated_at_ms ELSE created_at_ms END,
+                          goal_id",
+            ).map_err(storage)?;
+            let rows = stmt.query_map(params![scope, start, end, now_ms], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            }).map_err(storage)?;
+            for row in rows {
+                let (id, status) = row.map_err(storage)?;
+                if status == "completed" {
+                    review.completed_goal_ids.push(id);
+                } else {
+                    review.open_goal_ids.push(id);
+                }
+            }
+        }
+        {
+            let mut stmt = tx.prepare(
+                "SELECT commitment_id, status, due_at_ms FROM commitments
+                 WHERE scope = ?1 AND (
+                   (status = 'completed' AND completed_at_ms >= ?2 AND completed_at_ms < ?3
+                                         AND completed_at_ms <= ?4)
+                   OR (status = 'upcoming' AND created_at_ms <= ?4 AND (
+                       due_at_ms < ?3 OR (due_at_ms IS NULL AND created_at_ms >= ?2
+                                                           AND created_at_ms < ?3)
+                   ))
+                 )
+                 ORDER BY CASE WHEN status = 'completed' THEN completed_at_ms ELSE due_at_ms END
+                          ASC NULLS LAST, commitment_id",
+            ).map_err(storage)?;
+            let rows = stmt.query_map(params![scope, start, end, now_ms], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?))
+            }).map_err(storage)?;
+            for row in rows {
+                let (id, status, due) = row.map_err(storage)?;
+                if status == "completed" {
+                    review.completed_commitment_ids.push(id);
+                    continue;
+                }
+                review.open_commitment_ids.push(id.clone());
+                match due {
+                    Some(due) if due < now_ms => review.overdue_commitment_ids.push(id),
+                    Some(_) => review.upcoming_commitment_ids.push(id),
+                    None => review.undated_commitment_ids.push(id),
+                }
+            }
+        }
+        tx.commit().map_err(storage)?;
+        Ok(review)
     }
 
     pub fn list_research_sources(
@@ -397,4 +479,117 @@ impl DurableStore {
 
 fn storage(error: rusqlite::Error) -> ContractError {
     ContractError::Storage(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cognitive_contracts::ops::{CaptureInboxRequest, ConfirmCommitmentRequest};
+
+    #[test]
+    fn period_review_partitions_scoped_commitments_across_dst_and_reopen() {
+        const NOW: i64 = 1_772_647_200_000; // March 4, 2026 at noon in Chicago
+        const MONTH_START: i64 = 1_772_344_800_000;
+        const WEEK_START: i64 = 1_772_431_200_000;
+        const WEEK_END: i64 = 1_773_032_400_000;
+        const MONTH_END: i64 = 1_775_019_600_000;
+        const DAY: i64 = 86_400_000;
+        let tmp = tempfile::tempdir().expect("run with TMPDIR on local ext4");
+        let db = tmp.path().join("review.db");
+        let mut store = DurableStore::open(&db).unwrap();
+
+        let mut create = |name: &str, scope: &str, due_at_ms: Option<i64>, created_at_ms: i64| {
+            let captured = store.capture_inbox_item(
+                &CaptureInboxRequest {
+                    request_id: format!("capture-{name}"),
+                    scope: scope.into(),
+                    source: "cli".into(),
+                    raw_text: name.into(),
+                    url_ref: None,
+                    owner_timezone: "America/Chicago".into(),
+                },
+                created_at_ms,
+            ).unwrap();
+            store.confirm_inbox_commitment(
+                &ConfirmCommitmentRequest {
+                    confirm_request_id: format!("confirm-{name}"),
+                    inbox_id: captured.inbox_id,
+                    title: name.into(),
+                    due_local_date: None,
+                    due_at_ms,
+                    is_all_day: false,
+                    timezone: "America/Chicago".into(),
+                },
+                created_at_ms,
+            ).unwrap().commitment_id
+        };
+
+        let carry = create("carry", "personal", Some(NOW - 55 * DAY), NOW - 56 * DAY);
+        let overdue = create("overdue", "personal", Some(NOW - 1), WEEK_START);
+        let due_now = create("due now", "personal", Some(NOW), WEEK_START);
+        let upcoming = create("before weekly end", "personal", Some(WEEK_END - 1), WEEK_START);
+        let monthly = create("exactly weekly end", "personal", Some(WEEK_END), WEEK_START);
+        let excluded = create("exactly monthly end", "personal", Some(MONTH_END), WEEK_START);
+        let undated = create("undated", "personal", None, WEEK_START);
+        let old_undated = create("old undated", "personal", None, MONTH_START - 1);
+        let done_week = create("done this week", "personal", Some(NOW), MONTH_START - 2);
+        let done_month = create("done this month", "personal", Some(NOW), MONTH_START - 2);
+        let old_done = create("done before period", "personal", Some(NOW - 55 * DAY), NOW - 56 * DAY);
+        let cancelled = create("cancelled", "personal", Some(NOW + 1), WEEK_START);
+        let other = create("other scope", "work", Some(NOW - 1), WEEK_START);
+        for (id, completed_at) in [
+            (&done_week, WEEK_START),
+            (&done_month, WEEK_START - 1),
+            (&old_done, MONTH_START - 1),
+        ] {
+            store.complete_commitment(id, "done", completed_at).unwrap();
+        }
+        store.cancel_commitment(&cancelled, NOW).unwrap();
+
+        for (id, scope, status, created, updated) in [
+            ("old-completed-goal", "personal", "completed", MONTH_START - DAY, MONTH_START - 1),
+            ("completed-this-month", "personal", "completed", MONTH_START - DAY, MONTH_START),
+            ("completed-this-week", "personal", "completed", MONTH_START - DAY, WEEK_START),
+            ("open-this-week", "personal", "active", WEEK_START, WEEK_START),
+            ("open-before-period", "personal", "active", MONTH_START - DAY, WEEK_START),
+            ("failed-this-week", "personal", "failed", WEEK_START, NOW),
+            ("other-scope-goal", "work", "completed", WEEK_START, NOW),
+        ] {
+            store.conn.execute(
+                "INSERT INTO goals (goal_id, request_id, request_sha256, owner, scope,
+                    goal_kind, input_ref, input_sha256, status, created_at_ms, updated_at_ms)
+                 VALUES (?1, ?1, 'fixture', 'owner', ?2, 'fixture', 'fixture', 'fixture', ?3, ?4, ?5)",
+                params![id, scope, status, created, updated],
+            ).unwrap();
+        }
+
+        drop(store);
+        let store = DurableStore::open(&db).unwrap();
+        let weekly = store.generate_period_review("personal", "weekly", "America/Chicago", NOW).unwrap();
+        let monthly_review = store.generate_period_review("personal", "monthly", "America/Chicago", NOW).unwrap();
+        assert_eq!((weekly.start_at_ms, weekly.end_at_ms_exclusive), (WEEK_START, WEEK_END));
+        assert_eq!((monthly_review.start_at_ms, monthly_review.end_at_ms_exclusive), (MONTH_START, MONTH_END));
+        assert_eq!(weekly.start_local_date, "2026-03-02");
+        assert_eq!(weekly.end_local_date_exclusive, "2026-03-09");
+        assert_eq!(weekly.completed_goal_ids, ["completed-this-week"]);
+        assert_eq!(weekly.open_goal_ids, ["open-this-week"]);
+        assert_eq!(monthly_review.completed_goal_ids, ["completed-this-month", "completed-this-week"]);
+        assert_eq!(monthly_review.open_goal_ids, ["open-this-week"]);
+        assert_eq!(weekly.overdue_commitment_ids, [carry.clone(), overdue.clone()]);
+        assert_eq!(weekly.upcoming_commitment_ids, [due_now.clone(), upcoming.clone()]);
+        assert_eq!(weekly.undated_commitment_ids, [undated.clone()]);
+        assert_eq!(weekly.completed_commitment_ids, [done_week.clone()]);
+        assert_eq!(monthly_review.overdue_commitment_ids, [carry, overdue]);
+        assert_eq!(monthly_review.upcoming_commitment_ids, [due_now, upcoming, monthly]);
+        assert_eq!(monthly_review.completed_commitment_ids, [done_month, done_week]);
+        assert_eq!(monthly_review.undated_commitment_ids, [undated]);
+        for id in [&excluded, &old_undated, &cancelled, &other] {
+            assert!(!monthly_review.open_commitment_ids.contains(id));
+        }
+        let work = store.generate_period_review("work", "weekly", "America/Chicago", NOW).unwrap();
+        assert_eq!(work.overdue_commitment_ids, [other]);
+        let utc = store.generate_period_review("personal", "weekly", "Etc/UTC", NOW).unwrap();
+        assert_eq!(utc.start_at_ms, WEEK_START - 6 * 3_600_000);
+        assert_eq!(utc.end_at_ms_exclusive, WEEK_END - 5 * 3_600_000);
+    }
 }

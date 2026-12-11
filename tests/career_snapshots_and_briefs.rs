@@ -63,6 +63,42 @@ fn two_application_briefs_use_exact_retained_resume_and_offline_template() {
 }
 
 #[test]
+fn invalid_followup_date_creates_no_inbox_row_and_valid_leap_day_replays() {
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let mut ctl = controller(temp.path());
+    let pid = ctl.store_mut().save_candidate_profile(&profile(), 1).unwrap();
+    let application = ctl.prepare_career_application(&pid, &job("lever"), 2).unwrap();
+    let snapshot_id = &application.snapshot.snapshot_id;
+    let timezone = "America/New_York";
+    let error = ctl.store_mut().record_interview_followup(
+        snapshot_id, None, "2044-06-31", timezone, 3,
+    ).unwrap_err();
+    assert!(matches!(error, ContractError::InvalidState(message) if message.contains("YYYY-MM-DD")));
+    drop(ctl);
+
+    let mut ctl = controller(temp.path());
+    assert!(ctl.store().list_inbox_items().unwrap().is_empty());
+    assert!(ctl.store().list_commitments(None, 20, 0).unwrap().is_empty());
+    let valid = ctl.store_mut().record_interview_followup(
+        snapshot_id, None, "2032-02-29", timezone, 4,
+    ).unwrap();
+    assert_eq!(valid.due_local_date.as_deref(), Some("2032-02-29"));
+    assert_eq!(valid.due_at_ms, Some(1_961_676_000_000));
+    assert_eq!(valid.scope, "career.inbox");
+    drop(ctl);
+
+    let mut ctl = controller(temp.path());
+    let replay = ctl.store_mut().record_interview_followup(
+        snapshot_id, None, "2032-02-29", timezone, 5,
+    ).unwrap();
+    assert_eq!(replay, valid);
+    let inbox = ctl.store().list_inbox_items().unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].linked_commitment_id.as_ref(), Some(&valid.commitment_id));
+    assert_eq!(ctl.store().list_commitments(None, 20, 0).unwrap(), vec![valid]);
+}
+
+#[test]
 fn career_sources_delete_through_derivations_and_backup_replay_without_resurrection() {
     let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
     let mut ctl = controller(temp.path());

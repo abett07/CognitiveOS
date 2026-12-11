@@ -492,8 +492,8 @@ fn build_obsidian_import_baseline(
     }
     let mut seen_goals = std::collections::BTreeSet::new();
     for g_scope in goal_scopes {
-        if let Ok(review) = store.generate_period_review(&g_scope) {
-            for gid in review.completed_goal_ids.iter().chain(review.open_goal_ids.iter()) {
+        if let Ok(goal_ids) = store.list_scoped_goal_ids(&g_scope) {
+            for gid in &goal_ids {
                 if !seen_goals.insert(gid.clone()) {
                     continue;
                 }
@@ -1427,12 +1427,8 @@ fn main() -> Result<()> {
 
                     let mut seen_goal_ids = std::collections::BTreeSet::new();
                     for g_scope in goal_scopes {
-                        if let Ok(review) = store.generate_period_review(&g_scope) {
-                            for gid in review
-                                .completed_goal_ids
-                                .iter()
-                                .chain(review.open_goal_ids.iter())
-                            {
+                        if let Ok(goal_ids) = store.list_scoped_goal_ids(&g_scope) {
+                            for gid in &goal_ids {
                                 if !seen_goal_ids.insert(gid.clone()) {
                                     continue;
                                 }

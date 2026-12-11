@@ -1615,9 +1615,10 @@ impl DurableStore {
     /// Owner-initiated task cancellation (RQ-29, Phase 1 slice A). Eligible
     /// non-terminal tasks (`queued`, `retry_wait`, `leased`, `planning`,
     /// `awaiting_approval`, `executing`, `verifying`, `blocked`) move to
-    /// `cancelled` with a persisted `task_history` row and the goal moves to
-    /// `cancelled`. Terminal tasks (`completed`, `failed`, `cancelled`,
-    /// `unknown_outcome`) are a safe no-op returning `already_terminal: true`.
+    /// `cancelled` with a persisted `task_history` row. The parent settles when
+    /// no sibling work or unresolved outcome remains. Terminal tasks
+    /// (`completed`, `failed`, `cancelled`, `unknown_outcome`) are a safe no-op
+    /// returning `already_terminal: true`.
     /// Unknown tasks are `NotFound`. This deliberately does not touch the
     /// completion paths (`complete_task_with_workbook`) or lease-claim code.
     pub fn cancel_task(
@@ -1657,6 +1658,29 @@ impl DurableStore {
             });
         }
 
+        Self::persist_task_cancellation(
+            &tx, task_id, prev_status, lease_generation, reason, now_ms,
+        )?;
+        tx.commit()
+            .map_err(|e| ContractError::Storage(e.to_string()))?;
+
+        Ok(TaskCancelOutcome {
+            task_id: task_id.to_string(),
+            goal_id,
+            previous_status: prev_status,
+            task_status: TaskStatus::Cancelled,
+            already_terminal: false,
+        })
+    }
+
+    fn persist_task_cancellation(
+        tx: &rusqlite::Transaction<'_>,
+        task_id: &str,
+        prev_status: TaskStatus,
+        lease_generation: i64,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<(), ContractError> {
         tx.execute(
             "UPDATE tasks
              SET status = 'cancelled',
@@ -1670,8 +1694,20 @@ impl DurableStore {
         .map_err(|e| ContractError::Storage(e.to_string()))?;
 
         tx.execute(
-            "UPDATE goals SET status = 'cancelled', updated_at_ms = ?1 WHERE goal_id = ?2",
-            params![now_ms, goal_id],
+            "UPDATE goals
+             SET status = CASE WHEN EXISTS (
+                     SELECT 1 FROM tasks AS sibling
+                     WHERE sibling.goal_id = goals.goal_id AND sibling.status = 'failed'
+                 ) THEN 'failed' ELSE 'cancelled' END,
+                 updated_at_ms = ?1
+             WHERE goal_id = (SELECT goal_id FROM tasks WHERE task_id = ?2)
+               AND status IN ('active', 'suspended')
+               AND NOT EXISTS (
+                   SELECT 1 FROM tasks AS sibling
+                   WHERE sibling.goal_id = goals.goal_id
+                     AND sibling.status NOT IN ('completed', 'failed', 'cancelled')
+               )",
+            params![now_ms, task_id],
         )
         .map_err(|e| ContractError::Storage(e.to_string()))?;
 
@@ -1690,16 +1726,7 @@ impl DurableStore {
         )
         .map_err(|e| ContractError::Storage(e.to_string()))?;
 
-        tx.commit()
-            .map_err(|e| ContractError::Storage(e.to_string()))?;
-
-        Ok(TaskCancelOutcome {
-            task_id: task_id.to_string(),
-            goal_id,
-            previous_status: prev_status,
-            task_status: TaskStatus::Cancelled,
-            already_terminal: false,
-        })
+        Ok(())
     }
 
     /// Phase 2 slice A: durable task list. One row per task with its
@@ -2748,6 +2775,78 @@ mod tests {
         assert_eq!(again.task_status, TaskStatus::Cancelled);
         let still = store.get_goal_summary(&summary.goal_id).unwrap();
         assert_eq!(still.task_status, TaskStatus::Cancelled);
+    }
+
+    #[test]
+    fn review_cancellation_preserves_active_siblings_and_rolls_back_on_history_failure() {
+        use cognitive_contracts::ops::ReviewDecisionRequest;
+
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("controller.db");
+        let mut store = DurableStore::open(&db_path).unwrap();
+        let goal = store.submit_goal(&SubmitGoalRequest {
+            request_id: "review-multi-task".into(),
+            owner: "owner".into(),
+            scope: "notes.local".into(),
+            goal_kind: "classify_note".into(),
+            input_ref: "note:shared-goal".into(),
+            input_bytes: b"synthetic note".to_vec(),
+            priority: 50,
+        }, 1_000).unwrap();
+        let sibling = "sibling-task";
+        store.conn.execute(
+            "INSERT INTO tasks (task_id, goal_id, task_kind, scope, input_ref, input_sha256,
+                                status, next_eligible_at_ms, created_at_ms, updated_at_ms)
+             SELECT ?1, goal_id, task_kind, scope, input_ref, input_sha256,
+                    'queued', next_eligible_at_ms, created_at_ms, updated_at_ms
+             FROM tasks WHERE task_id = ?2",
+            params![sibling, goal.task_id],
+        ).unwrap();
+        let review = ReviewDecisionRequest::RerouteOrCancelTask {
+            task_id: goal.task_id.clone(),
+            expected_version: 1,
+            action: "cancel".into(),
+            fallback_capability: None,
+            decided_by: "owner".into(),
+        };
+        assert!(store.apply_review_decision(&review, 2_000).unwrap().committed);
+        assert_eq!(store.get_goal_summary(&goal.goal_id).unwrap().goal_status, "active");
+        assert_eq!(store.task_status(sibling).unwrap(), TaskStatus::Queued);
+
+        store.conn.execute_batch(
+            "CREATE TRIGGER fail_cancellation_history BEFORE INSERT ON task_history
+             WHEN NEW.task_id = 'sibling-task' AND NEW.to_status = 'cancelled'
+             BEGIN SELECT RAISE(ABORT, 'synthetic history write failure'); END;",
+        ).unwrap();
+        assert!(matches!(
+            store.cancel_task(sibling, "owner requested cancellation", 3_000),
+            Err(ContractError::Storage(_))
+        ));
+        drop(store);
+
+        let mut store = DurableStore::open(&db_path).unwrap();
+        assert_eq!(store.get_goal_summary(&goal.goal_id).unwrap().goal_status, "active");
+        let task = store.get_task(sibling).unwrap();
+        assert_eq!(task.status, TaskStatus::Queued);
+        assert_eq!(task.version, 1);
+        store.conn.execute_batch("DROP TRIGGER fail_cancellation_history").unwrap();
+        store.cancel_task(sibling, "owner requested cancellation", 4_000).unwrap();
+        drop(store);
+
+        let mut store = DurableStore::open(&db_path).unwrap();
+        assert!(!store.apply_review_decision(&review, 5_000).unwrap().committed);
+        assert_eq!(store.get_goal_summary(&goal.goal_id).unwrap().goal_status, "cancelled");
+        for (task_id, at) in [(goal.task_id.as_str(), 2_000), (sibling, 4_000)] {
+            let task = store.get_task(task_id).unwrap();
+            assert_eq!(task.status, TaskStatus::Cancelled);
+            assert_eq!(task.version, 2);
+            assert_eq!(task.last_event.unwrap().recorded_at_ms, at);
+            let count: i64 = store.conn.query_row(
+                "SELECT COUNT(*) FROM task_history WHERE task_id = ?1 AND to_status = 'cancelled'",
+                [task_id], |row| row.get(0),
+            ).unwrap();
+            assert_eq!(count, 1);
+        }
     }
 
     #[test]

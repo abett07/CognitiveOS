@@ -273,14 +273,20 @@ fn e1_e2_experience_to_micro_dream_scope_isolation_injection_deletion_and_two_ta
     let run2_id = d2["dream_run"]["run_id"].as_str().unwrap().to_string();
     let prop2_id = d2["proposal"]["proposal_id"].as_str().unwrap().to_string();
 
-    // EVO-T12: Cancel dream run 2
+    // DOT-QA-013: the already completed run and its proposal survive late cancel.
     let cancel = client
         .post(format!("{base}/v1/evolution/dreams/{run2_id}/cancel"))
         .bearer_auth(TOKEN)
         .send()
         .expect("cancel dream");
-    assert_eq!(cancel.status(), StatusCode::OK);
-    assert_eq!(cancel.json::<serde_json::Value>().unwrap()["status"], "cancelled");
+    assert_eq!(cancel.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let reopened = cognitive_memory::DurableStore::open(&db_path).unwrap();
+    let persisted = reopened.list_dream_runs(Some("fixture-project")).unwrap();
+    let run = persisted.iter().find(|run| run.run_id == run2_id).unwrap();
+    assert_eq!(serde_json::to_value(run).unwrap(), d2["dream_run"]);
+    let proposals = reopened.list_learning_proposals(Some("fixture-project")).unwrap();
+    let proposal = proposals.iter().find(|proposal| proposal.proposal_id == prop2_id).unwrap();
+    assert_eq!(serde_json::to_value(proposal).unwrap(), d2["proposal"]);
 
     // Delete ep2 -> invalidates prop2
     let del: serde_json::Value = client
